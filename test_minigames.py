@@ -43,7 +43,8 @@ class MinigameMenu(unittest.TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertIn("チンチロ", r.get_data(as_text=True))
         csp = r.headers["Content-Security-Policy"]
-        self.assertIn("connect-src 'none'", csp)            # 外へは通信しない
+        self.assertIn("connect-src 'self'", csp)            # 通信は同じサイト（オンライン対戦の /chinchiro/ws）だけ
+        self.assertNotIn("connect-src *", csp)
         self.assertIn("frame-ancestors 'none'", csp)
         self.assertIn("script-src 'unsafe-inline'", csp)     # 1ファイルの中のスクリプトは動かす
         self.assertNotIn("nonce-", csp)                      # お店の画面の方針で上書きされていない

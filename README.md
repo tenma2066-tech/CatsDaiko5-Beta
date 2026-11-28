@@ -17,7 +17,7 @@
 | `/dya/` | ミニゲーム（ダイナマイト野球・暗証番号つき。VPS だけ） | dya-proxy のランチャー | 別コンテナ `dya`（`docs/VPS_DEPLOY.md`） |
 | `/osero/` | ミニゲーム（UltraOSERO・6人まで。VPS だけ） | `osero/` | 別コンテナ `osero` |
 | `/hunt/` | ミニゲーム（彩狩・ひとりでも協力でも。VPS だけ） | `hunt/` | 別コンテナ `hunt`。カードは `HUNT_ENABLED` |
-| `/chinchiro/` | ミニゲーム（チンチロ・1ファイル・通信なし） | `chinchiro/index.html` | お店のアプリがそのまま返す（専用の CSP）。`CHINCHIRO_ENABLED=0` で隠す |
+| `/chinchiro/` | ミニゲーム（チンチロ・1ファイル。オンライン対戦は最大4人の合言葉制） | `chinchiro/index.html` | 画面はお店のアプリが返す（専用の CSP）。`/chinchiro/ws` だけ別コンテナ `chinchiro`。`CHINCHIRO_ENABLED=0` で隠す |
 | `/admin` | 管理画面（PayPay 接続・注文・料金・クーポン・メンテ表示） | `templates/admin.html` | — |
 
 右下の「質問する」は AI の Q&A チャット（`qa_bot.py`）。鍵（`ANTHROPIC_API_KEY`）が無ければ固定の案内文になります。

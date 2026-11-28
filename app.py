@@ -3284,12 +3284,13 @@ def _site() -> str:
     return f"{scheme}://{request.host}"
 
 
-# ミニゲーム「チンチロ」（chinchiro/index.html。1つのファイルで動く。通信はしない）。
-# 中にスクリプトが書かれた作りなので、この画面だけ専用の方針（CSP）にする：中のスクリプトと Google Fonts だけ許し、外への通信・埋め込みは止める。
+# ミニゲーム「チンチロ」（chinchiro/index.html。1つのファイルで動く。オンライン対戦だけ /chinchiro/ws へつなぐ）。
+# 中にスクリプトが書かれた作りなので、この画面だけ専用の方針（CSP）にする：中のスクリプトと Google Fonts だけ許し、
+# 通信は同じサイトだけ（オンライン対戦の /chinchiro/ws）。ほかのサイトへの通信・埋め込みは止める。
 CHINCHIRO_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chinchiro", "index.html")
 CHINCHIRO_CSP = "; ".join((
     "default-src 'none'", "script-src 'unsafe-inline'", "style-src 'unsafe-inline' https://fonts.googleapis.com",
-    "font-src https://fonts.gstatic.com", "img-src data: blob:", "connect-src 'none'", "media-src 'none'",
+    "font-src https://fonts.gstatic.com", "img-src data: blob:", "connect-src 'self'", "media-src 'none'",
     "object-src 'none'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'"))
 
 

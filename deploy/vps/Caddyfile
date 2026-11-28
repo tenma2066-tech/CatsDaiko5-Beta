@@ -12,6 +12,10 @@
 	handle_path /osero/* {
 		reverse_proxy osero:8080
 	}
+	# ミニゲーム（チンチロ）のオンライン対戦。画面（/chinchiro/）はお店のアプリが返し、WebSocket だけ chinchiro コンテナへ。
+	handle /chinchiro/ws {
+		reverse_proxy chinchiro:8080
+	}
 	# ミニゲーム（彩狩）。hunt コンテナが動いていないときは /hunt/ だけ 502 になり、お店には影響しない。
 	redir /hunt /hunt/ 308
 	handle_path /hunt/* {

@@ -254,6 +254,14 @@ else
   echo "HUNT_ENABLED=0" >> .env
   echo "hunt: disabled (no source)"
 fi
+# --- チンチロのオンライン対戦（chinchiro）---
+if [ -f "$APP_DIR/src/chinchiro/server.js" ] && [ -f "$APP_DIR/src/chinchiro/Dockerfile" ]; then
+  PROFILES="${PROFILES:+$PROFILES,}chinchiro"
+  echo "chinchiro: online enabled (/chinchiro/ws)"
+else
+  docker compose --profile chinchiro rm -sf chinchiro >/dev/null 2>&1 || true
+  echo "chinchiro: online disabled (no source)"
+fi
 [ -n "$PROFILES" ] && echo "COMPOSE_PROFILES=$PROFILES" >> .env
 
 # 4.95) ミニゲームが書き込む場所。コンテナは node ユーザ（uid 1000）で動くので、持ち主を合わせておく
