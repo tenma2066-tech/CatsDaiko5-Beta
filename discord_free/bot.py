@@ -48,19 +48,14 @@ def panel_text(game: str, kyash_ready: bool) -> str:
             "・進み具合は「🔄 自分の状況」で確認できます")
 
 
-def panel_view(game: str) -> discord.ui.View:
-    v = discord.ui.View(timeout=None)
-    v.add_item(discord.ui.Button(label="🎮 注文する", style=discord.ButtonStyle.primary, custom_id=f"free:start:{game}"))
-    v.add_item(discord.ui.Button(label="🔄 自分の状況", style=discord.ButtonStyle.secondary, custom_id="free:mystatus"))
-    return v
+class _PanelBase(discord.ui.View):
+    """パネルのボタン。押したときの処理を必ず持たせる。
+    ※ 送信・編集に使ったビューは、そのメッセージ専用として常駐ビューより優先される。処理の無いボタンを付けると
+      押しても何も起きず「応答しませんでした」になる（2026-11-29 の不具合）。"""
 
-
-class PersistentPanel(discord.ui.View):
-    """再起動後にボタンを効かせるための常駐ビュー（全ゲーム分の custom_id を登録しておく）。"""
-
-    def __init__(self):
+    def __init__(self, games):
         super().__init__(timeout=None)
-        for game in core.GAMES:
+        for game in games:
             b = discord.ui.Button(label="🎮 注文する", style=discord.ButtonStyle.primary, custom_id=f"free:start:{game}")
             b.callback = self._mk_start(game)
             self.add_item(b)
@@ -68,13 +63,27 @@ class PersistentPanel(discord.ui.View):
         s.callback = self._mystatus
         self.add_item(s)
 
-    def _mk_start(self, game):
+    @staticmethod
+    def _mk_start(game):
         async def cb(interaction: discord.Interaction):
             await interaction.client.begin(interaction, game)
         return cb
 
-    async def _mystatus(self, interaction: discord.Interaction):
+    @staticmethod
+    async def _mystatus(interaction: discord.Interaction):
         await interaction.client.show_my_status(interaction)
+
+
+def panel_view(game: str) -> discord.ui.View:
+    """1つのゲームのパネル（チャンネルに置く・書き換えるときに使う）。"""
+    return _PanelBase([game])
+
+
+class PersistentPanel(_PanelBase):
+    """再起動直後（どのメッセージのビューもまだ無いとき）に全ゲームのボタンを受ける常駐ビュー。"""
+
+    def __init__(self):
+        super().__init__(core.GAMES)
 
 
 # ================================================================ 段階フロー（本人にしか見えない）

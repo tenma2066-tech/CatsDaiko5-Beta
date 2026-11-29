@@ -195,5 +195,30 @@ class ThroughApp(unittest.TestCase):
             self.assertIsNotNone(self.free.price(core.puni_body([m])))
 
 
+class PanelButtons(unittest.TestCase):
+    """パネルのボタンを押すと、本当に処理が呼ばれる（処理の無いボタンだと「応答しませんでした」になる）。"""
+
+    def test_panel_buttons_call_bot(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from discord_free import bot as B
+
+        async def run():
+            for game in core.GAMES:
+                client = SimpleNamespace(begin=AsyncMock(), show_my_status=AsyncMock())
+                ia = SimpleNamespace(client=client)
+                views = [B.panel_view(game), B.PersistentPanel()]
+                for v in views:
+                    buttons = {b.custom_id: b for b in v.children}
+                    await buttons[f"free:start:{game}"].callback(ia)
+                    await buttons["free:mystatus"].callback(ia)
+                self.assertEqual(client.begin.await_count, 2, game)
+                self.assertEqual(client.begin.await_args.args[1], game)
+                self.assertEqual(client.show_my_status.await_count, 2, game)
+        asyncio.run(run())
+
+
 if __name__ == "__main__":
     unittest.main()
