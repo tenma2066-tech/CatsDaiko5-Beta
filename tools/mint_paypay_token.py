@@ -111,6 +111,20 @@ def _code_from_url(url: str):
     return url.split("code=", 1)[1].split("&", 1)[0] or None
 
 
+def _otl_id_from_input(s: str) -> str:
+    """SMSに届くのは数字コードではなく「ワンタイムリンク」。まるごと貼られても、id= の値を取り出す。
+    例: https://www.paypay.ne.jp/portal/oauth2/l?id=AbCd1234...  → AbCd1234..."""
+    s = (s or "").strip().strip("<>\"'　 ")
+    if not s:
+        return ""
+    if "id=" in s:
+        s = s.split("id=", 1)[1]
+    s = s.split("&", 1)[0].split("#", 1)[0].strip()
+    if "/" in s:                      # まるごとURLだが id= が無い形への保険（末尾を使う）
+        s = s.rsplit("/", 1)[-1]
+    return s if re.fullmatch(r"[A-Za-z0-9_\-]{4,}", s) else ""
+
+
 def _headers(device_uuid: str) -> dict:
     h = dict(HEADERS)
     h["Device-UUID"] = device_uuid
@@ -304,6 +318,7 @@ def _verify_otp_get_code(session, cookies, otp, otp_info, headers):
                               "Referer": f"{BASE_PORTAL}/portal/oauth2/otl-request?client_id={CLIENT_ID}&mode=navigation-2fa"},
                      allow_redirects=False, timeout=HTTP_TIMEOUT)
     _update_cookies(cookies, rg)
+    _dbg("otl-link", rg)
     if rg.status_code in (301, 302, 303, 307, 308):
         loc = rg.headers.get("location", "")
         if loc.startswith("/"):
@@ -330,6 +345,7 @@ def _verify_otp_get_code(session, cookies, otp, otp_info, headers):
                          json={"params": {"extension_id": "user-main-2fa-v1", "data": data_body}}, headers=hdrs, timeout=HTTP_TIMEOUT)
         data = _json(r)
         _update_cookies(cookies, r)
+        _dbg(f"otl-complete({data_body.get('type')})", r)
         payload = data.get("payload") if isinstance(data, dict) else {}
         code = (payload.get("code") if isinstance(payload, dict) else None) or _deep_find(data, "code")
         if code:
@@ -345,6 +361,7 @@ def _verify_otp_get_code(session, cookies, otp, otp_info, headers):
                          json={"waitUntil": "PT5S"}, headers=hdrs, timeout=HTTP_TIMEOUT)
         data = _json(r)
         _update_cookies(cookies, r)
+        _dbg("otl-poll", r)
         payload = data.get("payload") if isinstance(data, dict) else {}
         code = (payload.get("code") if isinstance(payload, dict) else None) or _deep_find(data, "code")
         if code:
@@ -389,10 +406,10 @@ def mint(phone: str, password: str, ask_otp) -> dict:
     res = _do_password(session, cookies, phone, password, headers)
     if res["otp_required"]:
         _trigger_sms(session, cookies, headers)
-        otp = ask_otp()
-        if not re.fullmatch(r"[0-9]{4,8}", (otp or "").strip()):
-            raise LoginError("bad_otp", "SMSのコード（数字）を入れてください。")
-        code = _verify_otp_get_code(session, cookies, otp.strip(), {"otp_ref": res.get("otp_ref"), "otp_prefix": res.get("otp_prefix")}, headers)
+        link_id = _otl_id_from_input(ask_otp())
+        if not link_id:
+            raise LoginError("bad_otp", "SMSに届いた「リンク」を、まるごと貼り付けてください（数字コードではありません）。")
+        code = _verify_otp_get_code(session, cookies, link_id, {"otp_ref": res.get("otp_ref"), "otp_prefix": res.get("otp_prefix")}, headers)
     else:
         code = res["code"]
     at, rt = _exchange_token(session, cookies, cv, code, headers)
@@ -406,7 +423,8 @@ def main() -> int:
     try:
         phone = input("PayPayの電話番号（例 09012345678）: ").strip()
         password = getpass.getpass("PayPayのパスワード（入力は表示されません）: ")
-        out = mint(phone, password, lambda: input("SMSで届いたコード（数字）: "))
+        print("※ SMSには「数字コード」ではなく「リンク」が届きます。そのリンクをまるごとコピーして貼り付けてください（タップして開かなくてOK）。")
+        out = mint(phone, password, lambda: input("SMSに届いたリンクを貼り付け: "))
     except LoginError as exc:
         print("\n失敗:", exc.message)
         return 1
