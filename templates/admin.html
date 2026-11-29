@@ -276,24 +276,37 @@ HTTP {{ d.http if d.http is not none else '-' }}／resultCode {{ d.rc or '-' }}{
 <label for="kylink">Kyashから届いたメール（SMS）のリンクを、開かずにコピーして貼り付け</label><input id="kylink" name="link" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false">
 <button class="btn full">確認</button></form></div>
 
-<div class="card"><h2>PayPay（モバイル）受取 — 取り込み</h2>
-<p class="sub">別の管理ツールで作ったモバイル（アプリ）のトークンを取り込むと、受け取りをアプリと同じ経路（app4）で行います。Web経路（下の「受取アカウント」）が弾かれる（S9999）ときの本線です。取り込むと手動受け取りは自動に戻ります。</p>
+<div class="card"><h2>PayPay（モバイル）受取 — ログイン</h2>
+<p class="sub">アプリと同じ経路（app4）で受け取るためのログインです。Web経路（下の「受取アカウント」）が弾かれる（S9999）ときの本線。電話番号＋パスワードでログインし、届いたSMSのコードを入れます。ログインしただけでは受け取り方は変わりません（別ボタンで自動をオンにします）。</p>
 {% set mob = pp.mob or {} %}
-<p><span class="chip {{ 'ok' if mob.connected and not mob.error else 'bad' }}">{% if mob.error %}{{ mob.error }}{% elif mob.connected %}取り込み済み{% if mob.device_tail %}（Device …{{ mob.device_tail }}）{% endif %}{% else %}未取り込み{% endif %}</span>
-{% if mob.refreshed_ja %}<span class="chip">最終更新 {{ mob.refreshed_ja }}</span>{% endif %}{% if mob.imported_ja %}<span class="chip">取り込み {{ mob.imported_ja }}</span>{% endif %}</p>
+<p><span class="chip {{ 'ok' if mob.connected and not mob.error else 'bad' }}">{% if mob.error %}{{ mob.error }}{% elif mob.connected %}接続済み{% if mob.device_tail %}（Device …{{ mob.device_tail }}）{% endif %}{% else %}未接続{% endif %}</span>
+{% if mob.refreshed_ja %}<span class="chip">最終更新 {{ mob.refreshed_ja }}</span>{% endif %}{% if mob.imported_ja %}<span class="chip">取得 {{ mob.imported_ja }}</span>{% endif %}</p>
+<p class="sub">⚠️ サーバー（VPS）のIPだと PayPay の保護（WAF）で弾かれやすいです。うまくいかないときは、下の「通信の出口（IP）」に住宅用プロキシを設定してからお試しください。</p>
 <form method="post"><input type="hidden" name="csrf" value="{{ csrf }}">
+<h3>① 電話番号でログイン</h3>
+<label for="mph">電話番号</label><input id="mph" name="phone" type="tel" inputmode="numeric" autocomplete="off" placeholder="09012345678">
+<label for="mpw">パスワード</label><input id="mpw" name="password" type="password" autocomplete="off">
+<button class="btn pri full" name="action" value="pp_mobile_login1" data-confirm="PayPayにログインします（SMSが届きます）。よろしいですか？">ログイン（SMSを送る）</button></form>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}">
+<h3>② SMSコード</h3>
+<label for="motp">SMSで届いたコード</label><input id="motp" name="otp" inputmode="numeric" autocomplete="off" maxlength="8">
+<button class="btn full" name="action" value="pp_mobile_login2">コードでログイン</button></form>
+{% if mob.connected %}<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}">
+<button class="btn full" name="action" value="pp_mobile_verify" formnovalidate>🔌 いまの接続を確かめる（残高を1回見るだけ）</button>
+<button class="btn {{ 'pri' if paym.manual else '' }} full" name="action" value="pp_mobile_autoon" formnovalidate data-confirm="自動受け取りをオンにします。以後リンクは自動で受け取り、保留のままたまっていた注文も順番に受け取り直します。よろしいですか？">{{ '🟢 自動受け取りをオンにする' if paym.manual else '自動受け取りは既にオン' }}</button>
+<button class="btn full" name="action" value="pp_mobile_clear" formnovalidate data-confirm="モバイルの接続を解除し、受け取りをWeb経路に戻します。よろしいですか？">接続を解除する</button></form>{% endif %}
+<details style="margin-top:12px"><summary class="sub" style="cursor:pointer">別の管理ツールで作ったトークンを貼って取り込む（上級者向け）</summary>
+<form method="post" style="margin-top:8px"><input type="hidden" name="csrf" value="{{ csrf }}">
 <label for="mdu">Device-UUID</label>
 <input id="mdu" name="device_uuid" autocomplete="off" spellcheck="false" placeholder="例: b57f484e-893d-3cdb-bf3f-831525685afc">
 <label for="mat">アクセストークン (accessToken)</label>
 <input id="mat" name="access_token" type="password" autocomplete="off" spellcheck="false" placeholder="eyJ... で始まる長い文字列">
 <label for="mrt">リフレッシュトークン (refreshToken)</label>
 <input id="mrt" name="refresh_token" type="password" autocomplete="off" spellcheck="false">
-<button class="btn pri full" name="action" value="pp_mobile_import">取り込んで接続を確認する</button>
-{% if mob.connected %}<button class="btn full" name="action" value="pp_mobile_verify" formnovalidate>🔌 いまの接続を確かめる（残高を1回見るだけ）</button>
-<button class="btn {{ 'pri' if paym.manual else '' }} full" name="action" value="pp_mobile_autoon" formnovalidate data-confirm="自動受け取りをオンにします。以後リンクは自動で受け取り、保留のままたまっていた注文も順番に受け取り直します。よろしいですか？">{{ '🟢 自動受け取りをオンにする' if paym.manual else '自動受け取りは既にオン' }}</button>
-<button class="btn full" name="action" value="pp_mobile_clear" formnovalidate data-confirm="モバイルの取り込みを解除し、受け取りをWeb経路に戻します。よろしいですか？">取り込みを解除する</button>{% endif %}
-<p class="sub">トークンは暗号化して保存し、画面・記録には出しません。90日ほどで切れたら、取り込み直してください。</p>
-</form></div>
+<button class="btn full" name="action" value="pp_mobile_import">このトークンを取り込んで接続を確認する</button>
+<p class="sub">トークンは暗号化して保存し、画面・記録には出しません。</p>
+</form></details>
+<p class="sub">トークンは約90日で切れます。切れたらログインし直してください。</p></div>
 
 <div class="card"><h2>PayPay 受取アカウント{% if pp.mobile %}（モバイル取り込み中は予備）{% endif %}</h2>
 <p><span class="chip {{ 'ok' if pp.ready else ('warn' if pp.connected else 'bad') }}">{% if pp.ready %}接続済み（有効）{% elif pp.connected %}接続済み（セッション期限切れ。次の決済時に再認証）{% else %}未接続{% endif %}</span></p>

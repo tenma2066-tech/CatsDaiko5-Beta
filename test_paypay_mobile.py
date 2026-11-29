@@ -216,7 +216,7 @@ class AdminImport(Base):
         self.assertIn("自動受け取りをオンにする", page)       # 案内するだけ
         self.assertTrue(P.paypay_manual())                    # 接続しただけでは手動のまま（保留を再処理しない）
         self.assertIsNotNone(G.mobile_account())
-        self.assertIn("取り込み済み", self.c.get("/admin").get_data(as_text=True))
+        self.assertIn("接続済み", self.c.get("/admin").get_data(as_text=True))
 
     def test_auto_on_is_a_separate_step(self):
         P.set_switches({"paypay": True, "kyash": True}, paypay_manual_on=True)
