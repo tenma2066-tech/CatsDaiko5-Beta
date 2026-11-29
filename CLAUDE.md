@@ -4,6 +4,14 @@
 `docs/PAYPAY_RECEIVE_MIGRATION.md` を読むこと。補足ルールは `docs/CLAUDE_GUIDE.md` にもある
 （※そこが参照する `AGENTS.md` は削除済み。rootには無い）。
 
+## いまの状態（2026-11-30）
+- **お店は Discord に移転済み**。本番は自宅Macの Discord ボットで、コードは**ブランチ `discord-free`**（`main` には入れていない）。
+  作業するなら `discord-free` の CLAUDE.md と `docs/DISCORD_FREE.md` を読むこと。
+- この `main`（VPS）は**閉店中**（`deploy/vps/docker-compose.yml` の `SHOP_CLOSED: "1"`）。お店のページは移転のお知らせだけで、
+  新しい注文・支払いは 410。支払い済み注文の処理・管理画面・ミニゲームは動く。VPS は止めない方針。
+- 移転のお知らせの文言・リンク先は `site_config.MOVED_*`。招待URL（Discord のドメイン）を docs・コードに直接書かない
+  （販売用ソースの検査に引っかかり、ソース購入のダウンロードが 503 になる）。
+
 ## これは何か
 TN SHOP（にゃんこ大戦争／ツムツム／ぷにぷに の代行、チケット、支援BOX、ミニゲーム）の Flask アプリ。
 お客さんが PayPay で払うと自動で処理して納品する。本番は VPS（`nyanko-daiko-tnshop.duckdns.org`）で 1 コンテナ。
