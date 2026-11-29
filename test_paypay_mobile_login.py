@@ -89,10 +89,13 @@ class Login(unittest.TestCase):
 
 
 class Resp:
-    def __init__(self, data=None, cookies=None):
+    def __init__(self, data=None, cookies=None, status=200):
         self._data = data
         self.cookies = cookies or {}
+        self.status_code = status
     def json(self):
+        if self._data is None:
+            raise ValueError("no json")
         return self._data
 
 
@@ -101,7 +104,7 @@ class WafService(unittest.TestCase):
 
     def test_service_off_when_unset(self):
         with patch.dict(os.environ, {"WAF_SERVICE_URL": ""}, clear=False):
-            self.assertIsNone(M._waf_via_service(None))
+            self.assertEqual(M._waf_via_service(None), {"off": True})
 
     def test_service_ok_returns_cookies(self):
         posts = []
@@ -112,35 +115,65 @@ class WafService(unittest.TestCase):
         with patch.dict(os.environ, {"WAF_SERVICE_URL": "http://waf:8099", "WAF_SERVICE_SECRET": "s3cret"}), \
              patch.object(M.requests, "post", side_effect=fake_post):
             out = M._waf_via_service("http://u:p@1.2.3.4:8080")
-        self.assertEqual(out["aws-waf-token"], "T")
+        self.assertEqual(out["cookies"]["aws-waf-token"], "T")
         self.assertEqual(posts[0][0], "http://waf:8099/waf")
         self.assertEqual(posts[0][1]["proxy"], "http://u:p@1.2.3.4:8080")
         self.assertEqual(posts[0][2]["X-Waf-Secret"], "s3cret")
 
-    def test_service_not_ok_or_no_token_returns_none(self):
-        for body in ({"ok": False, "reason": "waf_blocked"}, {"ok": True, "cookies": {}},
-                     {"ok": True, "cookies": {"other": "x"}}, "garbage"):
+    def test_service_blocked_vs_unreachable_are_distinct(self):
+        cases = {
+            # 箱は開いたが token が取れない / token無し → IPが弾かれた見込み
+            "waf_blocked": Resp({"ok": False, "reason": "waf_blocked", "cookies": {}}),
+            # ブラウザ側の不具合
+            "browser:RuntimeError": Resp({"ok": False, "reason": "browser:RuntimeError"}),
+        }
+        for want, resp in cases.items():
             with patch.dict(os.environ, {"WAF_SERVICE_URL": "http://waf:8099"}), \
-                 patch.object(M.requests, "post", return_value=Resp(body)):
-                self.assertIsNone(M._waf_via_service(None))
-
-    def test_service_network_error_returns_none(self):
+                 patch.object(M.requests, "post", return_value=resp):
+                self.assertEqual(M._waf_via_service(None), {"error": want})
+        # ok:true だが token が無い → waf_blocked 扱い
+        with patch.dict(os.environ, {"WAF_SERVICE_URL": "http://waf:8099"}), \
+             patch.object(M.requests, "post", return_value=Resp({"ok": True, "cookies": {}})):
+            self.assertEqual(M._waf_via_service(None), {"error": "waf_blocked"})
+        # 403 → forbidden（合言葉ずれ）
+        with patch.dict(os.environ, {"WAF_SERVICE_URL": "http://waf:8099"}), \
+             patch.object(M.requests, "post", return_value=Resp({"ok": False}, status=403)):
+            self.assertEqual(M._waf_via_service(None), {"error": "forbidden"})
+        # 箱に繋がらない
         with patch.dict(os.environ, {"WAF_SERVICE_URL": "http://waf:8099"}), \
              patch.object(M.requests, "post", side_effect=OSError("boom")):
-            self.assertIsNone(M._waf_via_service(None))
+            self.assertEqual(M._waf_via_service(None), {"error": "unreachable:OSError"})
 
     def test_waf_cookies_uses_service_when_browserless_fails(self):
         # 素通り（requests.get）は空 → サービスが返す → それを使う（ローカルの Playwright には触れない）
         with patch.dict(os.environ, {"WAF_SERVICE_URL": "http://waf:8099", "PAYPAY_PROXY": ""}), \
              patch.object(M.requests, "get", return_value=Resp(cookies={})), \
-             patch.object(M, "_waf_via_service", return_value={"aws-waf-token": "FROM_SVC", "Lang": "ja"}):
+             patch.object(M, "_waf_via_service", return_value={"cookies": {"aws-waf-token": "FROM_SVC", "Lang": "ja"}}):
             out = M._waf_cookies(None)
         self.assertEqual(out["aws-waf-token"], "FROM_SVC")
+
+    def test_waf_cookies_service_blocked_raises_ip_message(self):
+        # サービスが waf_blocked を返したら、IPが弾かれた旨で止める（開発用 Playwright には落ちない）
+        with patch.dict(os.environ, {"WAF_SERVICE_URL": "http://waf:8099"}), \
+             patch.object(M.requests, "get", return_value=Resp(cookies={})), \
+             patch.object(M, "_waf_via_service", return_value={"error": "waf_blocked"}):
+            with self.assertRaises(M.LoginError) as e:
+                M._waf_cookies(None)
+        self.assertEqual(e.exception.code, "waf_blocked")
+        self.assertIn("IP", e.exception.message)
+
+    def test_waf_cookies_service_unreachable_raises_distinct(self):
+        with patch.dict(os.environ, {"WAF_SERVICE_URL": "http://waf:8099"}), \
+             patch.object(M.requests, "get", return_value=Resp(cookies={})), \
+             patch.object(M, "_waf_via_service", return_value={"error": "unreachable:OSError"}):
+            with self.assertRaises(M.LoginError) as e:
+                M._waf_cookies(None)
+        self.assertEqual(e.exception.code, "waf_unreachable")
 
     def test_waf_cookies_no_service_no_browser_raises(self):
         with patch.dict(os.environ, {"WAF_SERVICE_URL": ""}), \
              patch.object(M.requests, "get", return_value=Resp(cookies={})), \
-             patch.object(M, "_waf_via_service", return_value=None), \
+             patch.object(M, "_waf_via_service", return_value={"off": True}), \
              patch.dict("sys.modules", {"playwright.sync_api": None}):
             with self.assertRaises(M.LoginError) as e:
                 M._waf_cookies(None)

@@ -83,12 +83,18 @@ def _proxies():
     return ({"http": proxy, "https": proxy}, proxy) if proxy else (None, None)
 
 
-def _waf_via_service(proxy: str | None) -> dict | None:
+def _waf_via_service(proxy: str | None) -> dict:
     """お店の本体にはブラウザが無いので、ブラウザ入りの別コンテナ（waf サービス）に WAF 突破だけを頼む。
-    WAF_SERVICE_URL が設定されているときだけ使う。失敗したら None を返し、呼び元が次の手に進む。"""
+    原因を切り分けられるように、結果を区別して返す：
+      成功           -> {"cookies": {...}}
+      WAF未設定      -> {"off": True}            （WAF_SERVICE_URL が空。開発用の分岐へ）
+      弾かれ         -> {"error": "waf_blocked"} （箱は開いたが aws-waf-token が取れない＝IPが弾かれた見込み）
+      箱側の不具合   -> {"error": "browser:..."} （Chromium が起動・遷移できない）
+      箱に繋がらない -> {"error": "unreachable:..."} / {"error": "bad_response:<code>"} / {"error": "forbidden"}
+    """
     base = os.environ.get("WAF_SERVICE_URL", "").strip()
     if not base:
-        return None
+        return {"off": True}
     secret = os.environ.get("WAF_SERVICE_SECRET", "").strip()
     headers = {"Content-Type": "application/json"}
     if secret:
@@ -96,19 +102,39 @@ def _waf_via_service(proxy: str | None) -> dict | None:
     try:
         r = requests.post(base.rstrip("/") + "/waf", json={"proxy": proxy or ""},
                           headers=headers, timeout=90)
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"unreachable:{type(exc).__name__}"}
+    if r.status_code == 403:
+        return {"error": "forbidden"}
+    try:
         data = r.json()
     except Exception:  # noqa: BLE001
-        return None
-    if not isinstance(data, dict) or not data.get("ok"):
-        return None
-    cookies = data.get("cookies") or {}
-    return cookies if isinstance(cookies, dict) and cookies.get("aws-waf-token") else None
+        return {"error": f"bad_response:{r.status_code}"}
+    if isinstance(data, dict) and data.get("ok"):
+        cookies = data.get("cookies") or {}
+        if isinstance(cookies, dict) and cookies.get("aws-waf-token"):
+            return {"cookies": cookies}
+        return {"error": "waf_blocked"}
+    reason = (data.get("reason") if isinstance(data, dict) else None) or f"http_{r.status_code}"
+    return {"error": reason}
+
+
+def _raise_waf_service_error(err: str) -> None:
+    """waf サービスが返した失敗理由を、原因別のメッセージに変えて投げる。"""
+    if err in ("waf_blocked", "no_token"):
+        raise LoginError("waf_blocked", "PayPayの保護（WAF）を通過できませんでした。このサーバーのIPが弾かれています。"
+                         "管理画面の「通信の出口（IP）」に住宅用プロキシを設定してから、もう一度お試しください。")
+    if err.startswith("browser"):
+        raise LoginError("waf_browser", f"WAF突破用のブラウザでサインイン画面を開けませんでした（{err}）。"
+                         "サーバー側の問題の可能性があります。少し待ってからやり直してください。")
+    raise LoginError("waf_unreachable", f"WAF突破用のブラウザサービスに接続できませんでした（{err}）。"
+                     "ブラウザのコンテナが起動しているか、サーバー側をご確認ください。")
 
 
 def _waf_cookies(proxy: str | None) -> dict:
     """WAF の Cookie を取る。まずブラウザなしで試し（きれいなIPなら素で返ることがある）、
-    ダメならブラウザ入りの別コンテナ（waf サービス）に頼む。それも無ければ、このプロセス内の
-    Playwright（開発用）を試す。どれも無理なら、住宅用プロキシを促して止める。"""
+    ダメならブラウザ入りの別コンテナ（waf サービス）に頼む。サービスが未設定（開発）のときだけ、
+    このプロセス内の Playwright を試す。原因別のメッセージで止める。"""
     sign_in = f"{BASE_PORTAL}/portal/oauth2/sign-in?client_id={CLIENT_ID}"
     try:   # ブラウザなし（住宅用IPなら WAF がトークンを素で返すことがある）
         proxies = {"http": proxy, "https": proxy} if proxy else None
@@ -122,13 +148,15 @@ def _waf_cookies(proxy: str | None) -> dict:
     except Exception:  # noqa: BLE001
         pass
     via = _waf_via_service(proxy)   # ブラウザ入りの別コンテナ（本番はこれが本線）
-    if via:
-        return via
+    if "cookies" in via:
+        return via["cookies"]
+    if not via.get("off"):          # サービスは設定されている＝原因別に止める（開発用 Playwright へは落ちない）
+        _raise_waf_service_error(via.get("error", "unknown"))
     try:
         from playwright.sync_api import sync_playwright
     except Exception:  # noqa: BLE001
-        raise LoginError("no_browser", "PayPayの保護（WAF）を通過できませんでした。ブラウザのサービスが応答していないか、"
-                         "このIPが弾かれています。管理画面の「通信の出口（IP）」に住宅用プロキシを設定してから、もう一度お試しください。") from None
+        raise LoginError("no_browser", "このサーバーにはブラウザが入っていないため、PayPayの保護（WAF）を通過できませんでした。"
+                         "管理画面の「通信の出口（IP）」に住宅用プロキシを設定してから、もう一度お試しください。") from None
     pw_proxy = None
     if proxy:
         u = requests.utils.urlparse(proxy)
