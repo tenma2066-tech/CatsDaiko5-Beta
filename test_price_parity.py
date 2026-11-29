@@ -12,6 +12,8 @@ import threading
 import unittest
 from unittest.mock import patch
 
+import site_config
+
 try:
     from playwright.sync_api import sync_playwright
 except ImportError:  # pragma: no cover
@@ -69,6 +71,9 @@ class PriceParity(unittest.TestCase):
     def setUpClass(cls):
         import app as A
         from werkzeug.serving import make_server
+        # 移転のお知らせのポップアップは画面全体を覆い、下のボタンを押せなくする。このテストの対象外なので出さない
+        cls._moved = patch.object(site_config, "MOVED_URL", "")
+        cls._moved.start()
         cls.A = A
         cls.tmp = __import__("tempfile").TemporaryDirectory()
         cls.patches = [patch.object(A, "PAYMENTS_ENABLED", True), patch.object(A, "_persist_orders"),
@@ -83,10 +88,12 @@ class PriceParity(unittest.TestCase):
             cls.browser = cls.pw.chromium.launch(executable_path=CHROME, args=["--no-sandbox"])
         except Exception as exc:  # noqa: BLE001
             cls.tearDownClass()
+            cls._moved.stop()
             raise unittest.SkipTest(f"Chromium を起動できない: {type(exc).__name__}")
 
     @classmethod
     def tearDownClass(cls):
+        cls._moved.stop()
         for name in ("browser", "pw"):
             obj = getattr(cls, name, None)
             if obj is not None:

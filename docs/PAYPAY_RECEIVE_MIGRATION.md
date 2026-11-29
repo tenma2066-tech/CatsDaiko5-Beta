@@ -299,6 +299,9 @@ python3 mint_paypay_token.py
   全体テストの test_source で検出された）。
 - **注意（再発防止）**：記録・ドキュメントにも招待URL（とそのドメイン）を書かないこと。docs も販売用ソースに入り、検査で
   zip が作れなくなる＝本番の「ソースコード購入」のダウンロードが 503 になる。最初の push でこれを踏んだ（CI で検出し即修正）。
+- **CI のブラウザテスト**（`test_ui_results.py`・`test_price_parity.py`）が、全画面のポップアップに覆われてボタンを押せず
+  タイムアウトした。どちらもお知らせとは無関係の画面のテストなので、テスト中だけ `MOVED_URL` を空にする。手元では Chromium が
+  無いとスキップされて気づけなかったが、`XBOT_CHROMIUM` にシステムの Google Chrome を指定すると手元でも回せる（14件通過を確認）。
 - 確認：テストファイル46個を1つずつ実行して全て成功（`test_moved_notice.py` 5件を追加）。手元で iPhone 13 表示を
   スクリーンショットで確認（ポップアップ・閉じたあとの帯・リンク先）。
 - ファイル：`app.py`（_moved_notice）、`site_config.py`、`source_pack.py`、`test_moved_notice.py`。

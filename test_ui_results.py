@@ -48,6 +48,9 @@ class ResultCodesNotMixedUp(unittest.TestCase):
         import app as A
         from werkzeug.serving import make_server
         cls.srv = make_server("127.0.0.1", 0, A.app, threaded=True)
+        # 移転のお知らせのポップアップは画面全体を覆い、下のボタンを押せなくする。このテストの対象外なので出さない
+        cls._moved = patch.object(site_config, "MOVED_URL", "")
+        cls._moved.start()
         cls.url = f"http://127.0.0.1:{cls.srv.server_port}/"
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
         cls.pw = sync_playwright().start()
@@ -56,10 +59,12 @@ class ResultCodesNotMixedUp(unittest.TestCase):
         except Exception as exc:  # noqa: BLE001
             cls.pw.stop()
             cls.srv.shutdown()
+            cls._moved.stop()
             raise unittest.SkipTest(f"Chromium を起動できない: {type(exc).__name__}")
 
     @classmethod
     def tearDownClass(cls):
+        cls._moved.stop()
         cls.browser.close()
         cls.pw.stop()
         cls.srv.shutdown()
