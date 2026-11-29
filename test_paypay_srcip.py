@@ -121,6 +121,42 @@ class Relay(RelayBase):
             self.assertIsNone(P.source_of({"proxy-authorization": "Basic " + base64.b64encode(b"::1:x").decode()}))
 
 
+class RelayMapping(unittest.TestCase):
+    """公開IPがサーバーに直接入っていない（内側のアドレスから出ると公開IPに変わる）ときの探し方。"""
+    def setUp(self):
+        sys.path.insert(0, str(RELAY.parent))
+        try:
+            import paypay_egress_proxy as P
+        finally:
+            sys.path.pop(0)
+        self.P = P
+        P._map.clear()
+
+    def test_finds_inner_address_and_caches(self):
+        P = self.P
+        calls = []
+        seen = {"10.0.0.5": "203.0.113.1", "10.1.0.7": "203.0.113.2"}
+
+        def observed(a):
+            calls.append(a)
+            return seen.get(a)
+        with patch.object(P, "local_addresses", return_value=[("eth0", "10.0.0.5"), ("eth1", "10.1.0.7")]), \
+             patch.object(P, "observed_ip", side_effect=observed), patch.object(P, "bindable", return_value=False):
+            self.assertEqual(P.resolve_source("203.0.113.2"), "10.1.0.7")
+            self.assertEqual(P.resolve_source("203.0.113.2"), "10.1.0.7")       # 覚えている
+            self.assertEqual(calls, ["10.0.0.5", "10.1.0.7"])
+            self.assertIsNone(P.resolve_source("198.51.100.9"))                 # どこから出てもそのIPにならない
+        with patch.object(P, "bindable", return_value=True):
+            self.assertEqual(P.resolve_source("203.0.113.9"), "203.0.113.9")    # サーバーに直接入っている
+
+    def test_local_addresses_skips_docker_and_loopback(self):
+        out = ("1: lo    inet 127.0.0.1/8 scope host lo\n2: eth0    inet 10.0.0.5/24 brd 10.0.0.255 scope global eth0\n"
+               "3: docker0    inet 192.168.0.1/20 scope global docker0\n4: br-ab12    inet 172.18.0.1/16 scope global br-ab12\n"
+               "5: eth1    inet 10.1.0.7/24 scope global eth1\n")
+        with patch.object(self.P.subprocess, "run", return_value=type("R", (), {"stdout": out})()):
+            self.assertEqual(self.P.local_addresses(), [("eth0", "10.0.0.5"), ("eth1", "10.1.0.7")])
+
+
 class SourceIP(RelayBase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
