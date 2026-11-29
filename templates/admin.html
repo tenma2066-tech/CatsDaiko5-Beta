@@ -253,6 +253,18 @@ HTTP {{ d.http if d.http is not none else '-' }}／resultCode {{ d.rc or '-' }}{
 </div></section>
 
 <section class="view" id="sec-paypay">
+{% if pp.mob and pp.mob.connected %}
+<div class="card"><h2>PayPay 残高・取引（モバイル）</h2>
+<p class="sub">お店のPayPayの残高と最近の入金です。<b>確認はここで行ってください。</b>スマホのPayPayアプリを開くと、お店の接続が切れること（同時ログインは1台まで）があります。</p>
+<div style="display:flex;align-items:baseline;gap:6px;margin:10px 0">
+<b id="ppBal" style="font-size:34px;font-weight:800;letter-spacing:.02em">—</b><span style="font-weight:700">円</span>
+<button class="btn mini" id="ppRefresh" type="button" style="margin-left:auto">更新</button>
+</div>
+<div id="ppBalMsg" class="sub"></div>
+<h3 style="margin:14px 0 6px">最近の取引</h3>
+<div id="ppHist" class="sub">決済タブを開くと読み込みます。</div>
+</div>
+{% endif %}
 <div class="card"><h2>受け付ける決済方法</h2>
 <p class="sub">オンにした方法のうち、受取用アカウントが接続済みのものだけがお客さんの支払い画面に出ます。お客さんが貼ったリンク（PayPay／Kyash）で、どちらで受け取るかは自動で決まります。オフにしても、受け付け済みの注文（保留中など）の確認は続けます。</p>
 <form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="paymethods_save">
@@ -578,7 +590,7 @@ Mac のターミナルで <code>python3 mint_paypay_token.py</code> を実行 �
 <div class="dlg" id="odlg" role="dialog" aria-modal="true" aria-labelledby="odttl" hidden><div class="inner">
 <div class="head"><h2 id="odttl">注文の詳細</h2><button class="btn" type="button" id="odclose">閉じる</button></div>
 <div id="odbody"></div></div></div>
-<script src="/static/admin.js?v=1"></script>
+<script src="/static/admin.js?v=2"></script>
 <script>
 /* data-confirm の付いたボタンは、押したときに確認する（CSP のため、HTML に直接 onclick を書かない） */
 document.addEventListener('click',function(e){

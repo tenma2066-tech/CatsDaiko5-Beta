@@ -851,6 +851,78 @@ async def verify_by_history(order_no: str, amount: int, pages: int = 5) -> dict:
     return {"verified": False, "reason": reason}
 
 
+# 取引の日時キー候補（版で揺れる）。文字列（ISO）か、epoch 秒/ミリ秒。
+_HIST_DATE_KEYS = ("completedAt", "requestedAt", "createdAt", "transactionAt", "orderedAt",
+                   "updatedAt", "paymentAt", "date", "timeStamp", "timestamp")
+
+
+def _history_item_date(item: dict) -> str:
+    for key in _HIST_DATE_KEYS:
+        v = item.get(key)
+        if isinstance(v, str) and v:
+            dt = _parse_time(v)
+            if dt:
+                return dt.astimezone().strftime("%m/%d %H:%M")
+            return v[:16]
+        if isinstance(v, (int, float)) and v > 1_000_000_000:   # epoch 秒 or ミリ秒
+            ts = v / 1000 if v > 1_000_000_000_000 else v
+            try:
+                return datetime.fromtimestamp(ts, timezone.utc).astimezone().strftime("%m/%d %H:%M")
+            except (ValueError, OverflowError, OSError):
+                return ""
+    return ""
+
+
+async def mobile_balance() -> dict:
+    """お店のPayPay残高を見る（受け取りはしない）。戻り値 {ok, balance, reason}。"""
+    try:
+        _status, body = await _mobile_get(MOBILE_BALANCE, {"payPayLang": "ja"})
+    except PayPayError as exc:
+        return {"ok": False, "reason": exc.message}
+    header = body.get("header") if isinstance(body, dict) else None
+    if not isinstance(header, dict) or header.get("resultCode") != "S0000":
+        rc = header.get("resultCode") if isinstance(header, dict) else "?"
+        return {"ok": False, "reason": f"残高を確認できません（{rc}）"}
+    payload = body.get("payload") if isinstance(body, dict) else {}
+    total = None
+    for key in ("walletSummary", "balance", "walletBalance"):
+        node = payload.get(key) if isinstance(payload, dict) else None
+        if isinstance(node, dict):
+            v = node.get("total") or node.get("totalBalance") or node.get("balance")
+            if type(v) in (int, float):
+                total = int(v)
+                break
+    return {"ok": True, "reason": "", "balance": total}
+
+
+async def mobile_recent_payments(limit: int = 20) -> dict:
+    """最近の取引履歴を見る（受け取りはしない）。戻り値 {ok, items:[{id,amount,status,when}], keys, reason}。
+    項目名は版で揺れるので候補を多めに見る。解釈できないときは実際の項目キーを keys に添える。"""
+    limit = max(1, min(int(limit) if isinstance(limit, int) else 20, 50))
+    try:
+        _status, body = await _mobile_post(MOBILE_HISTORY, {"payPayLang": "ja"}, {"pageSize": limit})
+    except PayPayError as exc:
+        return {"ok": False, "reason": exc.message, "items": [], "keys": []}
+    header = body.get("header") if isinstance(body, dict) else None
+    if not isinstance(header, dict) or header.get("resultCode") != "S0000":
+        rc = header.get("resultCode") if isinstance(header, dict) else "?"
+        return {"ok": False, "reason": f"取引履歴を確認できません（{rc}）", "items": [], "keys": []}
+    payload = body.get("payload") if isinstance(body, dict) else {}
+    items, keys = [], []
+    for raw in _history_items(payload):
+        item = _history_flatten(raw)
+        if not item:
+            continue
+        if not keys:
+            keys = sorted(item.keys())[:16]
+        amt = _history_item_amount(item)
+        items.append({"id": _history_item_id(item), "amount": amt,
+                      "status": _history_item_status(item), "when": _history_item_date(item)})
+        if len(items) >= limit:
+            break
+    return {"ok": True, "reason": "", "items": items, "keys": keys}
+
+
 def mobile_token_life(imported_at: float, refreshed_at: float = 0.0, now: float | None = None) -> dict:
     """リフレッシュトークンの残り寿命を見積もる。リフレッシュトークンは約90日で切れるが、PayPay は
     更新（refresh）のたびに新しいものに入れ替えるので、更新が通っている間は寿命が延びる。だから起点は

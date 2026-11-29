@@ -457,12 +457,43 @@
     });
   }
 
+  /* ---------- PayPay 残高・取引（読み取りのみ。アプリを開かず確認できるように） ---------- */
+  var payPayLoaded = false;
+  var PP_ST = { COMPLETED: "完了", SUCCESS: "完了", RECEIVED: "受取", DONE: "完了", PENDING: "保留", CANCELED: "取消", CANCELLED: "取消", EXPIRED: "期限切れ", FAILED: "失敗" };
+  async function loadPayPay() {
+    var bal = $("#ppBal"); if (!bal) return;
+    payPayLoaded = true;
+    var msg = $("#ppBalMsg"), hist = $("#ppHist");
+    msg.textContent = "読み込み中…"; hist.textContent = "読み込み中…";
+    var d;
+    try { d = await getJSON("/admin/api/paypay/overview"); } catch (e) { msg.textContent = e.message; hist.textContent = ""; return; }
+    var b = d.balance || {};
+    if (b.ok && b.balance != null) { bal.textContent = num(b.balance); msg.textContent = "更新 " + new Date().toLocaleTimeString("ja-JP"); }
+    else { bal.textContent = "—"; msg.textContent = b.reason || "残高を取得できません"; }
+    var h = d.history || {};
+    hist.textContent = "";
+    if (!h.ok) { hist.append(el("div", { class: "empty" }, h.reason || "取引を取得できません")); return; }
+    if (!h.items || !h.items.length) {
+      var m = "取引がありません"; if (h.keys && h.keys.length) m += "（項目キー: " + h.keys.join(", ") + "）";
+      hist.append(el("div", { class: "empty" }, m)); return;
+    }
+    h.items.forEach(function (it) {
+      var r = el("div", { class: "hl" }), tx = el("div", { class: "tx" }), l1 = el("div", { class: "l1" });
+      l1.append(el("b", null, it.amount != null ? yen(it.amount) : "—"), el("span", { class: "chip" }, PP_ST[it.status] || it.status || "—"));
+      if (it.when) l1.append(el("span", { class: "chip" }, it.when));
+      tx.append(l1);
+      if (it.id) tx.append(el("div", { class: "l2", style: "font-size:11.5px" }, "取引番号 " + String(it.id).slice(0, 24)));
+      r.append(tx); hist.append(r);
+    });
+  }
+
   /* ---------- まとめ ---------- */
   function onTab() {
     setTimeout(function () {
       if ($("#sec-sales") && $("#sec-sales").classList.contains("on") && !sales.loaded) loadSales();
       if ($("#sec-sales") && $("#sec-sales").classList.contains("on") && sales.data) renderSales(sales.data);
       if ($("#sec-ops") && $("#sec-ops").classList.contains("on") && !healthLoaded) { loadHealth(); loadLog(); }
+      if ($("#sec-paypay") && $("#sec-paypay").classList.contains("on") && !payPayLoaded) loadPayPay();
     }, 0);
   }
   function filterList(input, items) {
@@ -485,6 +516,7 @@
     document.addEventListener("keydown", function (e) { if (e.key === "Escape" && !$("#odlg").hidden) closeOrder(); });
     $("#osearch").addEventListener("submit", search);
     $("#healthReload").addEventListener("click", loadHealth);
+    if ($("#ppRefresh")) $("#ppRefresh").addEventListener("click", loadPayPay);
     filterList($("#pmq"), function () { return $$("#pml label"); });
     filterList($("#cq"), function () { return $$("#clist > .h"); });
     var m = /^#o:([A-Za-z0-9_-]{4,40})$/.exec(location.hash);

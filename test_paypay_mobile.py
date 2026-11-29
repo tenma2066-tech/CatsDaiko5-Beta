@@ -158,6 +158,38 @@ class TokenLife(Base):
         self.assertGreater(st["days_left"], G.MOBILE_TOKEN_LIFE_DAYS - 2)
 
 
+class BalanceHistory(Base):
+    def test_balance_ok(self):
+        self.imp()
+        fake = MFake(gets=[{"header": {"resultCode": "S0000"}, "payload": {"walletSummary": {"total": 7900}}}], posts=[])
+        res = self.run_with(fake, G.mobile_balance())
+        self.assertEqual((res["ok"], res["balance"]), (True, 7900))
+
+    def test_balance_error(self):
+        self.imp()
+        fake = MFake(gets=[{"header": {"resultCode": "S5000"}, "payload": None}], posts=[])
+        res = self.run_with(fake, G.mobile_balance())
+        self.assertFalse(res["ok"])
+
+    def test_recent_payments(self):
+        self.imp()
+        body = {"header": {"resultCode": "S0000"}, "payload": {"paymentInfoList": [
+            {"orderId": "PAY-1", "totalAmount": 300, "orderStatus": "COMPLETED", "completedAt": "2026-11-29T10:00:00+09:00"},
+            {"orderId": "PAY-2", "totalAmount": -500, "orderStatus": "RECEIVED", "requestedAt": 1764547200}]}}
+        res = self.run_with(MFake(gets=[], posts=[body]), G.mobile_recent_payments(20))
+        self.assertTrue(res["ok"])
+        self.assertEqual(len(res["items"]), 2)
+        self.assertEqual((res["items"][0]["id"], res["items"][0]["amount"]), ("PAY-1", 300))
+        self.assertTrue(res["items"][0]["when"])            # 日時（ISO）が入る
+        self.assertTrue(res["items"][1]["when"])            # 日時（epoch）も入る
+
+    def test_recent_payments_error(self):
+        self.imp()
+        res = self.run_with(MFake(gets=[], posts=[{"header": {"resultCode": "S5000"}, "payload": None}]), G.mobile_recent_payments())
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["items"], [])
+
+
 class RefreshVerify(Base):
     def test_refresh_updates_token(self):
         self.imp()

@@ -2910,6 +2910,26 @@ def admin_log_api():
                            "target": a["target"] or "", "msg": a["msg"] or "", "ip": a["ip"] or ""} for a in admin_ops.action_log(100)])
 
 
+@app.get("/admin/api/paypay/overview")
+def admin_paypay_overview():
+    """お店のPayPay（モバイル）の残高と最近の取引を返す。読み取りだけ（受け取り・送金はしない）。
+    スマホのPayPayアプリを開かなくても、ここで確認できるようにする（アプリを開くと接続が切れるため）。"""
+    denied = _admin_json_only()
+    if denied:
+        return denied
+    try:
+        bal = asyncio.run(paypay_gateway.mobile_balance())
+    except Exception:  # noqa: BLE001
+        _log_orders.exception("paypay balance failed")
+        bal = {"ok": False, "reason": "残高の取得でエラーが発生しました。"}
+    try:
+        hist = asyncio.run(paypay_gateway.mobile_recent_payments(20))
+    except Exception:  # noqa: BLE001
+        _log_orders.exception("paypay history failed")
+        hist = {"ok": False, "reason": "取引履歴の取得でエラーが発生しました。", "items": [], "keys": []}
+    return jsonify(balance=bal, history=hist)
+
+
 @app.get("/admin/api/health")
 def admin_health():
     denied = _admin_json_only()
