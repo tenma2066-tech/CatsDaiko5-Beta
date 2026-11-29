@@ -680,6 +680,7 @@ def _ensure_cleanup() -> None:
         threading.Thread(target=_hold_watcher, daemon=True).start()
         threading.Thread(target=_kyash_keeper, daemon=True).start()
         threading.Thread(target=_egress_pool_keeper, daemon=True).start()
+        _start_discord_shop()
         _apply_slot_settings()   # 管理画面で変えた実行枠の数（再起動しても続く）
 
 
@@ -2378,6 +2379,18 @@ def _pool_check_now() -> None:
     threading.Thread(target=run, daemon=True).start()
 
 
+def _start_discord_shop() -> None:
+    """Discord で注文を受けるボットを、別スレッドで動かす（DISCORD_SHOP_TOKEN があるときだけ。失敗してもお店には影響しない）。"""
+    if not os.environ.get("DISCORD_SHOP_TOKEN"):
+        return
+    try:
+        import sys
+        import discord_shop.bot as discord_shop_bot
+        discord_shop_bot.start(sys.modules[__name__])
+    except Exception:  # noqa: BLE001
+        _log_orders.exception("discord shop failed to start")
+
+
 def _kyash_keeper() -> None:
     """Kyashの接続を見張る（20分ごと）。期限が近ければ更新し、切れていればパスワードで入り直す。"""
     while True:
@@ -2478,50 +2491,7 @@ def _admin_post(token):
             msg = "実行を開始しました。利用者の画面は自動で切り替わり、完了するとコードが表示されます（3日間保存）。" if rc == 200 else "いま待機枠がいっぱいです。少し待ってからもう一度押してください。"
             _persist_orders()
     elif action in ("order_paid", "order_dead", "order_hold"):
-        oid = request.form.get("order", "")
-        nothing_to_run = False
-        with _orders_lock:
-            o = _orders.get(oid)
-            if not o or o["state"] in ("started", "paying", "starting", "done"):
-                msg = "その注文は変更できません（開始済み・確認中・完了・期限切れ）。"
-            else:
-                if action == "order_paid":
-                    o["state"] = "paid"
-                elif action == "order_dead":
-                    o["state"] = "dead"
-                else:
-                    o["state"] = "hold" if o.get("link_code") else "unpaid"
-                o["diag"] = f"admin:{action} {time.strftime('%m/%d %H:%M')}"
-                msg = "注文を更新しました。"
-                if action == "order_paid" and o.get("arguments") is None and not o.get("product"):
-                    o["state"] = "done"
-                    msg = "この注文は入力内容が残っていない（完了済み）ため、実行できません。"
-                    nothing_to_run = True
-                code_for_ledger = o.get("link_code") if action == "order_paid" else None
-        if nothing_to_run:
-            _persist_orders()
-        if msg == "注文を更新しました。":
-            if code_for_ledger:
-                try:
-                    paypay_gateway.mark_paid_by_admin(code_for_ledger, oid)
-                except Exception:
-                    pass
-            if action == "order_paid":
-                # 支払い済みにしたら、その場で実行を開始する（利用者の操作を待たない）。
-                # 利用者の画面は自動で状態を確認しているので、そのまま進み具合の表示に切り替わる。
-                try:
-                    resp = _start_paid_order(o)
-                    body, rc = (resp if isinstance(resp, tuple) else (resp, 200))
-                    if rc == 200:
-                        msg = "支払い済みにして、実行を開始しました。利用者の画面は自動で進み具合の表示に切り替わります。"
-                    elif rc == 429:
-                        msg = "支払い済みにしました。いま待機枠がいっぱいのため、利用者の画面に「実行を開始する」ボタンが出ます（再送金は不要）。"
-                    else:
-                        msg = "支払い済みにしました。実行の開始に失敗したため、利用者の画面に「実行を開始する」ボタンが出ます。"
-                except Exception:
-                    _log_orders.exception("admin start failed")
-                    msg = "支払い済みにしました。実行の開始に失敗したため、利用者の画面に「実行を開始する」ボタンが出ます。"
-            _persist_orders()
+        msg = _admin_change_order(action, request.form.get("order", ""))
     elif action == "coupon_free_issue":
         try:
             days = int(request.form.get("days") or 30)
@@ -2905,6 +2875,55 @@ def admin_health():
 
 
 FAQ_SHOPS = {"all": "全部の部門", "nyanko": "にゃんこ", "tsum": "ツムツム", "puni": "ぷにぷに"}
+
+
+def _admin_change_order(action: str, oid: str) -> str:
+    """管理者が注文を「支払い済みにする」「停止する」「保留に戻す」。管理画面と Discord のボタンの両方から使う。
+    支払い済みにしたら、その場で実行も始める（Discord のときは、呼ぶ側が app_context を用意する）。戻り値は画面に出す一言。"""
+    nothing_to_run = False
+    with _orders_lock:
+        o = _orders.get(oid)
+        if not o or o["state"] in ("started", "paying", "starting", "done"):
+            msg = "その注文は変更できません（開始済み・確認中・完了・期限切れ）。"
+        else:
+            if action == "order_paid":
+                o["state"] = "paid"
+            elif action == "order_dead":
+                o["state"] = "dead"
+            else:
+                o["state"] = "hold" if o.get("link_code") else "unpaid"
+            o["diag"] = f"admin:{action} {time.strftime('%m/%d %H:%M')}"
+            msg = "注文を更新しました。"
+            if action == "order_paid" and o.get("arguments") is None and not o.get("product"):
+                o["state"] = "done"
+                msg = "この注文は入力内容が残っていない（完了済み）ため、実行できません。"
+                nothing_to_run = True
+            code_for_ledger = o.get("link_code") if action == "order_paid" else None
+    if nothing_to_run:
+        _persist_orders()
+    if msg == "注文を更新しました。":
+        if code_for_ledger:
+            try:
+                paypay_gateway.mark_paid_by_admin(code_for_ledger, oid)
+            except Exception:
+                pass
+        if action == "order_paid":
+            # 支払い済みにしたら、その場で実行を開始する（利用者の操作を待たない）。
+            # 利用者の画面は自動で状態を確認しているので、そのまま進み具合の表示に切り替わる。
+            try:
+                resp = _start_paid_order(o)
+                body, rc = (resp if isinstance(resp, tuple) else (resp, 200))
+                if rc == 200:
+                    msg = "支払い済みにして、実行を開始しました。利用者の画面は自動で進み具合の表示に切り替わります。"
+                elif rc == 429:
+                    msg = "支払い済みにしました。いま待機枠がいっぱいのため、利用者の画面に「実行を開始する」ボタンが出ます（再送金は不要）。"
+                else:
+                    msg = "支払い済みにしました。実行の開始に失敗したため、利用者の画面に「実行を開始する」ボタンが出ます。"
+            except Exception:
+                _log_orders.exception("admin start failed")
+                msg = "支払い済みにしました。実行の開始に失敗したため、利用者の画面に「実行を開始する」ボタンが出ます。"
+        _persist_orders()
+    return msg
 
 
 def _admin_page(msg):

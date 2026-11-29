@@ -11,3 +11,5 @@ pycryptodome>=3.20
 aiohttp-socks>=0.9
 # Q&A チャットボット（ANTHROPIC_API_KEY 設定時のみ使用）
 anthropic>=0.40
+# Discord での注文受付（DISCORD_SHOP_TOKEN があるときだけ使う。docs/DISCORD_SHOP.md）
+discord.py>=2.4,<3

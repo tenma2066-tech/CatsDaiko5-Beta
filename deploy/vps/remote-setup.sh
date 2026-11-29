@@ -5,7 +5,7 @@
 #       $5 = TURNSTILE_SITE_KEY / TURNSTILE_SECRET_KEY を書いたファイル（任意・読んだら削除。空なら .env は変更しない）
 #       $6 = ミニゲーム（ダイナマイト野球）の暗証番号を書いたファイル（任意・読んだら削除。空なら .env は変更しない）
 #       $7 = タイピングを出すホスト名（任意。空なら typing.<SITE_HOST>）
-#       $8 = PayPay ログイン用 Discord ボットの DISCORD_BOT_TOKEN / DISCORD_OWNER_IDS / DISCORD_GUILD_ID を書いたファイル（任意・読んだら削除）
+#       $8 = Discord ボットの設定（DISCORD_SHOP_TOKEN / DISCORD_BOT_TOKEN / DISCORD_OWNER_IDS など）を書いたファイル（任意・読んだら削除）
 set -euo pipefail
 SITE_HOST="$1"
 NEW_SRC="$2"
@@ -87,16 +87,19 @@ if [ -n "$TURNSTILE_FILE" ] && [ -s "$TURNSTILE_FILE" ]; then
   fi
   shred -u "$TURNSTILE_FILE" 2>/dev/null || rm -f "$TURNSTILE_FILE"
 fi
-# PayPay ログイン用 Discord ボットの設定。第8引数のファイル（KEY=値）があれば .env に反映する。
-# DISCORD_BOT_TOKEN と DISCORD_OWNER_IDS（使ってよい人のID）がそろったときだけ有効（下の「ボットの起動」）。
+# Discord ボットの設定。第8引数のファイル（KEY=値）があれば .env に反映する。
+#   DISCORD_SHOP_TOKEN … 注文を Discord で受けるボット（お店の本体の中で動く）。DISCORD_SHOP_GUILD_ID / DISCORD_STAFF_CHANNEL_ID は任意
+#   DISCORD_BOT_TOKEN  … PayPay ログイン用ボット（別コンテナ。下の「ボットの起動」）。DISCORD_GUILD_ID は任意
+#   DISCORD_OWNER_IDS  … 管理者の Discord ユーザーID（どちらのボットにも必要）
+# 形が正しいキーだけを、そのキーの分だけ置き換える（無いキーは、手で書いた .env の値のまま）。
 DISCORD_FILE="${8:-}"
 if [ -n "$DISCORD_FILE" ] && [ -s "$DISCORD_FILE" ]; then
-  DC_LINES="$(tr -d '\r ' < "$DISCORD_FILE" | grep -E '^DISCORD_(BOT_TOKEN=[A-Za-z0-9._-]{20,200}|OWNER_IDS=[0-9,]{15,300}|GUILD_ID=[0-9]{15,22})$' || true)"
-  if printf '%s\n' "$DC_LINES" | grep -q '^DISCORD_BOT_TOKEN=' && printf '%s\n' "$DC_LINES" | grep -q '^DISCORD_OWNER_IDS='; then
-    sed -i '/^DISCORD_BOT_TOKEN=/d; /^DISCORD_OWNER_IDS=/d; /^DISCORD_GUILD_ID=/d' .env
+  DC_LINES="$(tr -d '\r ' < "$DISCORD_FILE" | grep -E '^DISCORD_((BOT|SHOP)_TOKEN=[A-Za-z0-9._-]{20,200}|OWNER_IDS=[0-9,]{15,300}|(SHOP_)?GUILD_ID=[0-9]{15,22}|STAFF_CHANNEL_ID=[0-9]{15,22})$' || true)"
+  if printf '%s\n' "$DC_LINES" | grep -q '^DISCORD_OWNER_IDS=' && printf '%s\n' "$DC_LINES" | grep -Eq '^DISCORD_(BOT|SHOP)_TOKEN='; then
+    for DC_KEY in $(printf '%s\n' "$DC_LINES" | cut -d= -f1); do sed -i "/^${DC_KEY}=/d" .env; done
     printf '%s\n' "$DC_LINES" >> .env
   else
-    echo "::warning::Discord ボットの設定の形が正しくないため、.env は変更しませんでした（トークンはその値を出さずに確認してください）。"
+    echo "::warning::Discord ボットの設定の形が正しくない（または管理者IDが無い）ため、.env は変更しませんでした。"
   fi
   shred -u "$DISCORD_FILE" 2>/dev/null || rm -f "$DISCORD_FILE"
 fi

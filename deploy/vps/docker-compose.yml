@@ -12,6 +12,11 @@ services:
       PAYPAY_DATA_DIR: /data/paypay
       PAYPAY_LEDGER_PATH: /data/paypay/payments.sqlite3
       PAYPAY_PROXY: ${PAYPAY_PROXY:-}  # 任意：PayPay との通信の出口（管理画面で保存した値が優先）
+      # Discord で注文を受ける（docs/DISCORD_SHOP.md）。DISCORD_SHOP_TOKEN が空なら、何も起動しない。
+      DISCORD_SHOP_TOKEN: ${DISCORD_SHOP_TOKEN:-}
+      DISCORD_OWNER_IDS: ${DISCORD_OWNER_IDS:-}
+      DISCORD_SHOP_GUILD_ID: ${DISCORD_SHOP_GUILD_ID:-}
+      DISCORD_STAFF_CHANNEL_ID: ${DISCORD_STAFF_CHANNEL_ID:-}
       TSUM_DATA_DIR: /data/tsum       # ツムツム代行の作業用（引き継ぎ情報の控え・バージョンのキャッシュ）
       PUNI_DATA_DIR: /data/puni       # ぷにぷに代行の作業用（udkey・ログ・マスタのキャッシュ）
       # Q&Aチャットの AI回答を使うなら、/opt/catsdaiko/.env に ANTHROPIC_API_KEY=sk-ant-... を書く。

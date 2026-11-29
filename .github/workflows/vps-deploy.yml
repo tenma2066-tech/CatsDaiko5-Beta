@@ -91,6 +91,9 @@ jobs:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
           DISCORD_OWNER_IDS: ${{ secrets.DISCORD_OWNER_IDS }}
           DISCORD_GUILD_ID: ${{ secrets.DISCORD_GUILD_ID }}
+          DISCORD_SHOP_TOKEN: ${{ secrets.DISCORD_SHOP_TOKEN }}
+          DISCORD_SHOP_GUILD_ID: ${{ secrets.DISCORD_SHOP_GUILD_ID }}
+          DISCORD_STAFF_CHANNEL_ID: ${{ secrets.DISCORD_STAFF_CHANNEL_ID }}
         run: |
           set -eu
           AF="/tmp/.ap-$GITHUB_RUN_ID"
@@ -114,12 +117,17 @@ jobs:
             DF="/tmp/.dp-$GITHUB_RUN_ID"
             printf '%s' "$DYA_PIN" | $SSH_CMD "$TARGET" "umask 077; cat > $DF"
           fi
-          # PayPay ログイン用 Discord ボット（任意）。トークンと「使ってよい人のID」の2つがそろっていれば一時ファイルで渡す（第8引数）。
+          # Discord ボット（任意）。管理者ID（DISCORD_OWNER_IDS）と、どちらかのトークンがあれば、あるものだけ一時ファイルで渡す（第8引数）。
+          #   DISCORD_SHOP_TOKEN … 注文を Discord で受けるボット／DISCORD_BOT_TOKEN … PayPay ログイン用ボット
           DISF=""
-          if [ -n "${DISCORD_BOT_TOKEN:-}" ] && [ -n "${DISCORD_OWNER_IDS:-}" ]; then
+          if [ -n "${DISCORD_OWNER_IDS:-}" ] && { [ -n "${DISCORD_SHOP_TOKEN:-}" ] || [ -n "${DISCORD_BOT_TOKEN:-}" ]; }; then
             DISF="/tmp/.dc-$GITHUB_RUN_ID"
-            { printf 'DISCORD_BOT_TOKEN=%s\nDISCORD_OWNER_IDS=%s\n' "$DISCORD_BOT_TOKEN" "$DISCORD_OWNER_IDS"
-              [ -n "${DISCORD_GUILD_ID:-}" ] && printf 'DISCORD_GUILD_ID=%s\n' "$DISCORD_GUILD_ID"; true; } | $SSH_CMD "$TARGET" "umask 077; cat > $DISF"
+            { printf 'DISCORD_OWNER_IDS=%s\n' "$DISCORD_OWNER_IDS"
+              [ -z "${DISCORD_SHOP_TOKEN:-}" ] || printf 'DISCORD_SHOP_TOKEN=%s\n' "$DISCORD_SHOP_TOKEN"
+              [ -z "${DISCORD_SHOP_GUILD_ID:-}" ] || printf 'DISCORD_SHOP_GUILD_ID=%s\n' "$DISCORD_SHOP_GUILD_ID"
+              [ -z "${DISCORD_STAFF_CHANNEL_ID:-}" ] || printf 'DISCORD_STAFF_CHANNEL_ID=%s\n' "$DISCORD_STAFF_CHANNEL_ID"
+              [ -z "${DISCORD_BOT_TOKEN:-}" ] || printf 'DISCORD_BOT_TOKEN=%s\n' "$DISCORD_BOT_TOKEN"
+              [ -z "${DISCORD_GUILD_ID:-}" ] || printf 'DISCORD_GUILD_ID=%s\n' "$DISCORD_GUILD_ID"; } | $SSH_CMD "$TARGET" "umask 077; cat > $DISF"
           fi
           # sudo を使うユーザーの場合は、同じパスワードを標準入力で渡す（root なら不要）
           if [ -n "$SUDO" ] && [ -n "${USE_SSHPASS:-}" ]; then
