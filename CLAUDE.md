@@ -4,9 +4,28 @@
 `docs/PAYPAY_RECEIVE_MIGRATION.md` を読むこと。補足ルールは `docs/CLAUDE_GUIDE.md` にもある
 （※そこが参照する `AGENTS.md` は削除済み。rootには無い）。
 
+## いまの状態（2026-11-30）— まずここを読む
+- **お店は Discord に移転済み**。本番は**自宅Mac**で動く Discord ボット（このブランチ `discord-free`。`main` には入れていない）。
+  - 中身：`discord_free/`（bot.py・core.py・support.py・records.py・qa.py・terms.py）。お店の本体（app.py）を同じプロセスで動かし、
+    `/run` などを中から呼ぶ。詳しくは **`docs/DISCORD_FREE.md`**、経緯は `docs/PAYPAY_RECEIVE_MIGRATION.md` §16。
+  - お金：100円以内は1人1日1回無料（管理者は常に無料）、超過・2回目以降は **Kyash**（Mac に接続済み）。PayPay は使っていない。
+  - 常駐：launchd `~/Library/LaunchAgents/com.tnshop.discordfree.plist`（落ちたら自動再起動）。再起動は
+    `launchctl kickstart -k gui/$(id -u)/com.tnshop.discordfree`。ログは `~/catsdaiko-host/logs/app.log`。
+  - 設定・秘密：**リポジトリ外**の `~/.catsdaiko5.env`（権限600。Discord トークン・Kyash 用の暗号鍵・ANTHROPIC_API_KEY など）。
+    データ：`~/catsdaiko-host/data/`（注文台帳・クーポン・実績・無料の記録・パネルの記録）。
+  - パネルは Bot 起動のたびに自動で最新になる（置き直し不要）。コードを直したら、テスト → コミット → **このブランチに push** → 再起動。
+- **VPS のお店は閉店**（`main` の `SHOP_CLOSED=1`。お店のページは移転のお知らせだけ・新しい注文と支払いは 410）。
+  支払い済み注文の処理・管理画面・ミニゲームは動いたまま。VPS は止めない方針（オーナーの指示）。
+- `main` を変える（＝VPS に反映する）ときは、Mac の作業ツリーを切り替えず、`git worktree` で別の作業場所を作る
+  （`../catsdaiko-vps-notice` を使った）。Mac のボットは作業ツリーのコードをそのまま動かしているため。
+- テスト：`.venv/bin/python -m pytest -q test_discord_free.py`（台帳はテストごとに `G._LEDGER_FILE` を差し替える）。
+  ブラウザのテストは `XBOT_CHROMIUM="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"` で手元でも回せる。
+- 招待URL（Discord のドメイン）はコード・ドキュメントに書かない（販売用ソースの検査に引っかかり、ソース購入のダウンロードが壊れる）。
+
 ## これは何か
 TN SHOP（にゃんこ大戦争／ツムツム／ぷにぷに の代行、チケット、支援BOX、ミニゲーム）の Flask アプリ。
-お客さんが PayPay で払うと自動で処理して納品する。本番は VPS（`nyanko-daiko-tnshop.duckdns.org`）で 1 コンテナ。
+もとは、お客さんが PayPay で払うと自動で処理して納品する Web のお店（VPS `nyanko-daiko-tnshop.duckdns.org` で 1 コンテナ）。
+いまは上の「いまの状態」のとおり、Discord（自宅Mac）に移っている。以下の PayPay・VPS の節は、移転前の記録として残している。
 
 ## いちばん大事な3つ
 - **`main` への push ＝ 本番反映**（利用者がいる）。下のテストを通してから push する。
@@ -47,6 +66,7 @@ TN SHOP（にゃんこ大戦争／ツムツム／ぷにぷに の代行、チケ
 
 ## 依頼主側の制約（設計で効く）
 - **Mac を直接操作できない**（GUI・ファイルを開く等）。Mac作業は Claude がこのセッション経由で CLI で行う。
+  Discord の操作（コマンドを打つ・ボタンを押す）はオーナーがスマホでする。手順はできるだけ少なく・自動に（「毎回やるのはだるい」）。
 - **SMSログイン（トークン発行）を頻繁にできない**。「切れるたび再発行」は不可。1回で長持ちさせる方針。
 - **VPS に SSH できない**。ただし git push でデプロイ、GitHub Secrets は web で編集できる。
 - Mac は 24時間つけっぱなしにできる。
