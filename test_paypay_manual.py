@@ -95,5 +95,26 @@ class ManualAdmin(unittest.TestCase):
         self.assertNotIn("holdAAA11111", raw)
 
 
+    def test_held_links_tab_shows_first_post_and_latest_check(self):
+        import json
+        first = {"at": int(time.time()) - 600, "n": 1, "http": 200, "rc": "S9999", "msg": "Specific Error with half sheet",
+                 "backend": "42007011", "disp_backend": "42007011", "title": "処理に失敗しました", "desc": "再度お試しください",
+                 "login_age_min": 12, "error": ""}
+        last = dict(first, n=3, backend="P2P_RECEIVER_ABNORMALLY_BLOCKING", title="詐欺にご注意ください", login_age_min=None)
+        self.ledger("diagDDD44444", "D1", "review", accept_count=3, accept_first=json.dumps(first, ensure_ascii=False),
+                    accept_last=json.dumps(last, ensure_ascii=False), check_status="S0000/PENDING", check_at=time.time())
+        page = self.c.get("/admin").get_data(as_text=True)
+        self.assertIn("初回の受け取りPOST", page)
+        self.assertIn("1回目", page)
+        self.assertIn("backendResultCode 42007011", page)
+        self.assertIn("ログインから12分", page)
+        self.assertIn("処理に失敗しました ／ 再度お試しください", page)
+        self.assertIn("最新の受け取りPOST", page)
+        self.assertIn("3回目", page)
+        self.assertIn("P2P_RECEIVER_ABNORMALLY_BLOCKING", page)
+        self.assertIn("最新の照会</b>：S0000/PENDING", page)
+        self.assertIn("受け取りPOST 3回", page)
+
+
 if __name__ == "__main__":
     unittest.main()

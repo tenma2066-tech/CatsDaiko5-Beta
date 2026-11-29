@@ -2895,6 +2895,10 @@ def _admin_page(msg):
                                        else HISTORY_STATE_JA.get(st, st or "（記録なし）"))
                 h["created_ja"] = _jst(h["created"])
                 h["live"] = h["order_id"] in live_states
+                for key in ("first", "last"):   # 受け取りPOSTの診断（初回・最新）
+                    if h.get(key) and h[key].get("at"):
+                        h[key]["at_ja"] = _jst(h[key]["at"])
+                h["check_ja"] = _jst(h["check_at"]) if h.get("check_at") else ""
                 held.append(h)
         except paypay_gateway.PayPayError:
             held = []

@@ -512,7 +512,7 @@ async def begin_login(phone: str, password: str):
         raise PayPayError("cookie_missing", "PayPayログインは応答しましたが、受取セッションを確認できません。")
     _save_account({"phone":phone,"password":password,"uuid":uuid,
                    "access_token":result["access_token"],"session_cookie":result["session_cookie"],
-                   "expires_at":time.time()+result["expires_in"]})
+                   "expires_at":time.time()+result["expires_in"],"login_at":time.time()})
     _pending_otp.clear()
     _relogin_block["until"] = 0.0
     return {"otp_required": False}
@@ -533,7 +533,7 @@ async def finish_login(otp: str):
         raise PayPayError("otp_failed", "SMS認証に失敗しました。")
     _save_account({"phone":p["phone"],"password":p["password"],"uuid":p["uuid"],
                    "access_token":result["access_token"],"session_cookie":result["session_cookie"],
-                   "expires_at":time.time()+result["expires_in"]})
+                   "expires_at":time.time()+result["expires_in"],"login_at":time.time()})
     _pending_otp.clear()
     _relogin_block["until"] = 0.0
     return {"connected": True}
@@ -681,7 +681,9 @@ def _ledger():
             db.execute("CREATE INDEX IF NOT EXISTS order_events_order ON order_events(order_id)")
             for column in ("receiver TEXT", "last_status TEXT", "amount INTEGER", "used INTEGER", "sender_id TEXT", "sender_name TEXT", "accept_status TEXT",
                            "provider TEXT", "extra TEXT", "accept_message TEXT", "accept_at REAL", "manual INTEGER",
-                           "held INTEGER", "link_enc TEXT"):
+                           "held INTEGER", "link_enc TEXT",
+                           # 受け取りPOSTの診断：何回POSTしたか・初回の結果（上書きしない）・最新の結果・最新の照会（GET）の状態
+                           "accept_count INTEGER", "accept_first TEXT", "accept_last TEXT", "check_status TEXT", "check_at REAL"):
                 try:
                     db.execute("ALTER TABLE links ADD COLUMN " + column)
                 except sqlite3.OperationalError:
@@ -746,7 +748,7 @@ async def _fresh_account(force: bool = False, manual: bool = False):
             raise exc
         _relogin_block["until"] = 0.0
         account.update(access_token=renewed["access_token"],session_cookie=renewed["session_cookie"],
-                       expires_at=time.time()+renewed["expires_in"])
+                       expires_at=time.time()+renewed["expires_in"],login_at=time.time())
         _save_account(account)
     return account
 
@@ -779,6 +781,85 @@ def _reply_message(reply) -> str:
     return re.sub(r"\s+", " ", text)[:200]
 
 
+# ---- 受け取りPOSTの診断（許可した項目だけ。応答本文・Cookie・トークン・リンク・パスコード・顧客情報は残さない）
+_DIAG_URL_RE = re.compile(r"(?:https?://|www\.|pay\.paypay\.ne\.jp/)\S*", re.I)
+_DIAG_MAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+_DIAG_NUM_RE = re.compile(r"\d[\d\- ]{7,}\d")          # 電話番号・口座番号などの長い数字
+_DIAG_ID_RE = re.compile(r"[A-Za-z0-9_\-]{16,}")          # トークン・リンクのコードなどの長い英数字
+_DIAG_CODE_RE = re.compile(r"[A-Za-z0-9_.:\-]{1,60}")
+
+
+def _diag_text(value, limit: int) -> str:
+    """表示文言を診断用に整える：リンク・メール・長い数字や英数字は伏せ、制御文字を除き、長さを切る。"""
+    if not isinstance(value, str) or not value.strip():
+        return ""
+    text = re.sub(r"[\x00-\x1f\x7f]+", " ", value)
+    text = _DIAG_URL_RE.sub("[リンク]", text)
+    text = _DIAG_MAIL_RE.sub("[メール]", text)
+    text = _DIAG_NUM_RE.sub("[番号]", text)
+    text = _DIAG_ID_RE.sub("[ID]", text)
+    return re.sub(r"\s+", " ", text).strip()[:limit]
+
+
+def _diag_code(value) -> str:
+    """コード（resultCode・backendResultCode など）。決まった形の短い値だけ残す。"""
+    if type(value) in (int, str) and str(value).strip():
+        v = str(value).strip()
+        return v if _DIAG_CODE_RE.fullmatch(v) else "?"
+    return ""
+
+
+def _login_age_min(account) -> int | None:
+    """使ったWebセッションの、ログインからの経過分（ログイン時刻を控えていない古い接続では分からない）。"""
+    at = account.get("login_at") if isinstance(account, dict) else None
+    if type(at) in (int, float) and 0 < at <= time.time() + 60:
+        return max(0, int((time.time() - at) // 60))
+    return None
+
+
+def _accept_diag(reply, status_code, attempt: int, login_age, error: str = "") -> dict:
+    """受け取りPOST1回ぶんの診断（許可した項目だけ）。"""
+    header = reply.get("header") if isinstance(reply, dict) and isinstance(reply.get("header"), dict) else {}
+    err = reply.get("error") if isinstance(reply, dict) and isinstance(reply.get("error"), dict) else {}
+    disp = err.get("displayErrorResponse") if isinstance(err.get("displayErrorResponse"), dict) else {}
+    return {"at": int(time.time()), "n": int(attempt), "http": status_code if type(status_code) is int else None,
+            "rc": _diag_code(header.get("resultCode")), "msg": _diag_text(header.get("resultMessage"), 160),
+            "backend": _diag_code(err.get("backendResultCode")), "disp_backend": _diag_code(disp.get("backendResultCode")),
+            "title": _diag_text(disp.get("title"), 80), "desc": _diag_text(disp.get("description"), 200),
+            "login_age_min": login_age, "error": _diag_code(error)}
+
+
+def _record_accept_failure(digest: str, diag: dict) -> None:
+    """失敗した受け取りPOSTを記録する。初回の記録（accept_first）は上書きしない。最新（accept_last）は毎回入れ替える。"""
+    try:
+        text = json.dumps(diag, ensure_ascii=False, separators=(",", ":"))[:1200]
+        with _ledger() as db:
+            db.execute("UPDATE links SET accept_first=COALESCE(accept_first, ?), accept_last=? WHERE digest=?", (text, text, digest))
+    except Exception:  # noqa: BLE001  診断が書けなくても、受け取りの流れは変えない
+        _logger.warning("could not record accept diagnostics")
+
+
+def _next_accept_attempt(digest: str) -> int:
+    """この注文（リンク）で何回目の受け取りPOSTか。POSTの直前に数える。"""
+    try:
+        with _ledger() as db:
+            db.execute("UPDATE links SET accept_count=COALESCE(accept_count,0)+1 WHERE digest=?", (digest,))
+            row = db.execute("SELECT accept_count FROM links WHERE digest=?", (digest,)).fetchone()
+        return int(row["accept_count"]) if row and row["accept_count"] else 1
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _record_check(digest: str, result_code, status) -> None:
+    """最新の照会（GET）の状態。受け取りPOSTの記録とは別に持つ。"""
+    try:
+        with _ledger() as db:
+            db.execute("UPDATE links SET check_status=?, check_at=? WHERE digest=?",
+                       (f"{_diag_code(result_code) or '-'}/{_diag_code(status) or '-'}"[:80], time.time(), digest))
+    except Exception:  # noqa: BLE001
+        pass
+
+
 async def _link_blocked_now(session, account, code) -> bool:
     """リンクがいま送金側で保留（ブロック中）か。確かめられなければ False（＝保留とは言わない）。"""
     try:
@@ -799,12 +880,15 @@ async def _accept(session, account, code, verified, digest):
              "senderChannelUrl":verified["chat_id"],"senderMessageId":verified["message_id"],
              "verificationCode":code,"client_uuid":account["uuid"],
              "iosMinimumVersion":"3.45.0","androidMinimumVersion":"3.45.0"}
+    attempt = _next_accept_attempt(digest)   # 診断：この注文で何回目のPOSTか
+    login_age = _login_age_min(account)
     try:
         async with session.post(LINK_ACCEPT_ENDPOINT,json=payload) as r:
             status_code=r.status
             try: reply=await r.json(content_type=None)
             except Exception: reply=None
-    except (aiohttp.ClientError,asyncio.TimeoutError):
+    except (aiohttp.ClientError,asyncio.TimeoutError) as net_exc:
+        _record_accept_failure(digest, _accept_diag(None, None, attempt, login_age, error="network:" + type(net_exc).__name__))
         with _ledger() as db: db.execute("UPDATE links SET state='review' WHERE digest=?",(digest,))
         raise PayPayError("accept_uncertain","受取結果が不明です。同じリンクを再送せず、管理者へお問い合わせください。") from None
     try:  # 診断用: PayPay が添えた説明文（resultMessage など）を記録する（理由を管理画面で見られるように）
@@ -820,6 +904,8 @@ async def _accept(session, account, code, verified, digest):
     ok=(status_code==200 and isinstance(reply,dict) and isinstance(reply.get("header"),dict)
         and reply["header"].get("resultCode")=="S0000" and isinstance(reply.get("payload"),dict)
         and reply["payload"].get("orderStatus")=="COMPLETED" and reply.get("error") is None)
+    if not ok:   # 診断：失敗したPOSTの許可した項目（初回は上書きしない）
+        _record_accept_failure(digest, _accept_diag(reply, status_code, attempt, login_age))
     hold_code = _provider_hold_code(reply)
     state = "paid" if ok else ("pending" if hold_code else "review")
     try:
@@ -872,6 +958,7 @@ async def _receive_once(code: str, amount: int, purchase_id: str, force_login: b
                 except sqlite3.IntegrityError:
                     raise PayPayError("duplicate","このリンクまたは注文はすでに使用済みです。新しい送金リンクを作ってください。") from None
                 _remember_link(db, digest, code)
+            _record_check(digest, "S0000", "PENDING")   # 貼られたときの照会（_verify_link を通った＝S0000・PENDING）
             if manual:   # 手動受け取り：お店は受け取らない（管理者が PayPay アプリで受け取ってから実行する）
                 with _ledger() as db: db.execute("UPDATE links SET manual=1 WHERE digest=?",(digest,))
             if verified["blocked"]:
@@ -913,7 +1000,8 @@ def held_links(open_only: bool = True, limit: int = 200) -> list:
         where += " AND l.state<>'paid'"
     with _ledger() as db:
         rows = db.execute(f"""SELECT l.order_id, l.created, l.amount, l.state, l.last_status, l.accept_status, l.accept_message,
-                                     l.sender_name, l.manual, l.link_enc, h.state AS order_state
+                                     l.sender_name, l.manual, l.link_enc, h.state AS order_state,
+                                     l.accept_count, l.accept_first, l.accept_last, l.check_status, l.check_at
                               FROM links l LEFT JOIN history h ON h.order_id=l.order_id
                               WHERE {where} ORDER BY l.created DESC LIMIT ?""", (int(limit),)).fetchall()
     out = []
@@ -929,8 +1017,18 @@ def held_links(open_only: bool = True, limit: int = 200) -> list:
         out.append({"order_id": r["order_id"], "created": r["created"], "amount": r["amount"], "state": r["state"],
                     "last_status": r["last_status"] or "", "accept_status": r["accept_status"] or "",
                     "message": r["accept_message"] or "", "sender": r["sender_name"] or "", "manual": bool(r["manual"]),
-                    "order_state": r["order_state"] or "", "url": url})
+                    "order_state": r["order_state"] or "", "url": url,
+                    "accept_count": int(r["accept_count"] or 0), "first": _load_diag(r["accept_first"]),
+                    "last": _load_diag(r["accept_last"]), "check_status": r["check_status"] or "", "check_at": r["check_at"] or 0})
     return out
+
+
+def _load_diag(text) -> dict | None:
+    try:
+        d = json.loads(text) if text else None
+    except ValueError:
+        return None
+    return d if isinstance(d, dict) else None
 
 
 def _register_manual_unverified(code: str, amount: int, purchase_id: str) -> None:
@@ -1021,6 +1119,7 @@ async def _confirm_once(code: str, purchase_id: str, amount: int | None, force_l
             result_code = header.get("resultCode") if isinstance(header, dict) else None
             with _ledger() as db:  # 診断用に、PayPayが返した状態名だけを記録（個人情報は含まない）
                 db.execute("UPDATE links SET last_status=? WHERE digest=?", (f"{result_code}/{status}"[:80], digest))
+            _record_check(digest, result_code, status)   # 最新の照会（受け取りPOSTの記録とは別）
             if result_code != "S0000":
                 raise PayPayError("still_pending", "PayPayリンクの状態を確認できませんでした。少し待ってからもう一度お試しください。")
             if status in RECEIVED_STATUSES:

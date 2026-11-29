@@ -228,11 +228,17 @@ table.price{width:100%;border-collapse:collapse;font-size:14px}.price td{padding
 <p class="sub">今までに保留・受け取り待ち・受け取り失敗になった PayPay の送金リンクです。リンクは PayPay アプリで開けます（受け取ったら、その注文を「注文」タブで「支払い済みにする」）。
 この機能より前のリンクは、注文の記録が残っている分（およそ7日）だけ表示できます。</p>
 <p>{% if held_all %}<a class="btn" href="/admin#heldlinks">未払いのものだけ表示</a>{% else %}<a class="btn" href="/admin?held=all#heldlinks">支払い済みになったものも表示</a>{% endif %}</p>
+{% macro accept_diag(label, d) %}<div class="meta"><b>{{ label }}</b>（{{ d.at_ja or '-' }}・{{ d.n or '?' }}回目）
+HTTP {{ d.http if d.http is not none else '-' }}／resultCode {{ d.rc or '-' }}{% if d.backend %}／backendResultCode {{ d.backend }}{% endif %}{% if d.disp_backend %}／表示側コード {{ d.disp_backend }}{% endif %}{% if d.error %}／{{ d.error }}{% endif %}{% if d.login_age_min is not none %}／ログインから{{ d.login_age_min }}分{% endif %}
+{% if d.msg %}<br>resultMessage: 「{{ d.msg }}」{% endif %}{% if d.title or d.desc %}<br>表示: 「{{ d.title }}{% if d.title and d.desc %} ／ {% endif %}{{ d.desc }}」{% endif %}</div>{% endmacro %}
 {% for h in held %}
 <div class="order {{ '' if h.state == 'paid' else 'warn' }}">
 <div class="top"><span class="chip {{ 'ok' if h.state == 'paid' else 'warn' }}">{{ '支払い済み' if h.state == 'paid' else ('手動受け取り' if h.manual else '保留・待ち') }}</span><span class="chip">{{ h.created_ja }}</span><span class="amt">{{ h.amount if h.amount is not none else '?' }}円</span></div>
 <div class="meta">注文番号 <code>{{ h.order_id }}</code>　注文の状態: {{ h.order_state_ja }}{% if h.sender %}　送った人: {{ h.sender }}{% endif %}</div>
-<div class="meta">PayPay: {{ h.last_status or '-' }}{% if h.accept_status %}　受取: {{ h.accept_status }}{% endif %}{% if h.message %}　説明: 「{{ h.message }}」{% endif %}</div>
+{% if h.first %}{{ accept_diag('初回の受け取りPOST', h.first) }}{% endif %}
+{% if h.last and h.accept_count > 1 and h.last.n != h.first.n %}{{ accept_diag('最新の受け取りPOST', h.last) }}{% endif %}
+<div class="meta"><b>最新の照会</b>：{{ h.check_status or '-' }}{% if h.check_ja %}（{{ h.check_ja }}）{% endif %}　受け取りPOST {{ h.accept_count }}回{% if h.message and not h.first %}　説明: 「{{ h.message }}」{% endif %}</div>
+<div class="meta">PayPay（旧表示）: {{ h.last_status or '-' }}{% if h.accept_status %}　受取: {{ h.accept_status }}{% endif %}</div>
 {% if h.url %}<div class="meta"><a class="btn {{ '' if h.state == 'paid' else 'pri' }}" href="{{ h.url }}" target="_blank" rel="noopener noreferrer">PayPayで開く</a> <code style="user-select:all;word-break:break-all">{{ h.url }}</code></div>
 {% else %}<div class="meta">リンクの記録がありません（この機能より前で、注文の記録も消えています）。</div>{% endif %}
 </div>
