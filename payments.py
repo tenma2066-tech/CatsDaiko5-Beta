@@ -46,9 +46,16 @@ def paypay_manual() -> bool:
     return bool(_read().get("paypay_manual", False))
 
 
-def set_switches(on: dict, paypay_manual_on: bool | None = None) -> dict:
+def paypay_billing() -> bool:
+    """請求リンク方式を「追加で」使えるようにしているか。オンでも従来の送金リンク貼り付けは残る（追加のみ）。
+    お店が請求リンクを出し、お客さんが払い、お客さんが取引番号を入れて照合する（受け取りPOST S9999 を使わない）。"""
+    return bool(_read().get("paypay_billing", False))
+
+
+def set_switches(on: dict, paypay_manual_on: bool | None = None, paypay_billing_on: bool | None = None) -> dict:
     value = {m: bool(on.get(m)) for m in METHODS}
     value["paypay_manual"] = paypay_manual() if paypay_manual_on is None else bool(paypay_manual_on)
+    value["paypay_billing"] = paypay_billing() if paypay_billing_on is None else bool(paypay_billing_on)
     os.makedirs(os.path.dirname(_FILE) or ".", exist_ok=True)
     tmp = _FILE + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:

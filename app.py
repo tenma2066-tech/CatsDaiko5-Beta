@@ -2060,6 +2060,13 @@ def _pp_mobile_action(action: str) -> str:
             if res["verified"]:
                 return f"✅ 照合できました（取引 {res['order_id']}／{res['amount']:,}円）。この方式なら受け取りPOST（S9999）を使いません。"
             return "❌ " + res["reason"]
+        if action == "pp_billing_mode":
+            want = f.get("on") == "1"
+            payments.set_switches(payments.switches(), paypay_billing_on=want)
+            if want:
+                return ("請求リンク方式を「お客さんの注文でも使える」ようにしました（追加）。従来の送金リンク貼り付けはそのまま残ります。"
+                        "お客さんは注文画面で請求リンクを受け取って払い、取引番号を入れて進めます。※この方式はまだ実地未確認なので、別アカウントでの支払い確認を先におすすめします。")
+            return "請求リンク方式（お客さんの注文での利用）をオフにしました。受け取りは従来どおりです。"
         if action == "pp_mobile_verify":
             res = asyncio.run(paypay_gateway.mobile_verify())
             if res["ok"]:
@@ -2140,7 +2147,7 @@ def _pp_egress_action(action: str) -> str:
 
 ADMIN_TAB = {"restart_save": "settings", "restart_official": "settings", "pp_login": "paypay", "pp_otp": "paypay", "pp_refresh": "paypay", "pp_recheck_all": "paypay",
              "pp_mobile_import": "paypay", "pp_mobile_verify": "paypay", "pp_mobile_clear": "paypay", "pp_mobile_autoon": "paypay",
-             "pp_mobile_login1": "paypay", "pp_mobile_login2": "paypay", "pp_billing_make": "paypay", "pp_billing_check": "paypay",
+             "pp_mobile_login1": "paypay", "pp_mobile_login2": "paypay", "pp_billing_make": "paypay", "pp_billing_check": "paypay", "pp_billing_mode": "paypay",
              "pp_egress_save": "paypay", "pp_egress_clear": "paypay", "pp_egress_check": "paypay",
              "pp_pool_save": "paypay", "pp_pool_check": "paypay", "pp_pool_clear": "paypay",
              "ky_login": "paypay", "ky_verify": "paypay", "ky_refresh": "paypay", "ky_logout": "paypay", "paymethods_save": "paypay",
@@ -2166,7 +2173,7 @@ AUDIT_LABELS = {"login": "ログイン", "login_step1": "ログイン（1段目�
                 "backup_download": "バックアップをダウンロード", "pp_login": "PayPayにログイン", "pp_otp": "PayPayのSMS認証", "pp_refresh": "PayPayの接続を更新",
                 "pp_mobile_import": "PayPay（モバイル）を取り込み", "pp_mobile_verify": "PayPay（モバイル）を確認", "pp_mobile_clear": "PayPay（モバイル）を解除", "pp_mobile_autoon": "自動受け取りをオンに",
                 "pp_mobile_login1": "PayPay（モバイル）ログイン開始", "pp_mobile_login2": "PayPay（モバイル）SMS認証",
-                "pp_billing_make": "請求リンクを作成（試し）", "pp_billing_check": "取引番号で照合（試し）",
+                "pp_billing_make": "請求リンクを作成（試し）", "pp_billing_check": "取引番号で照合（試し）", "pp_billing_mode": "請求リンク方式の切り替え",
                 "pp_egress_save": "PayPayの通信の出口を変更", "pp_egress_clear": "PayPayの通信を直接に戻した", "pp_egress_check": "PayPayの通信の出口を確認",
                 "pp_pool_save": "PayPayのプロキシ一覧を保存", "pp_pool_check": "PayPayのプロキシ一覧を確認", "pp_pool_clear": "PayPayのプロキシ一覧を消した",
                 "pp_recheck_all": "保留をまとめて再確認",
@@ -2602,7 +2609,7 @@ def _admin_post(token):
         except Exception:
             _log_orders.exception("paypay refresh failed")
             msg = "PayPayの接続を更新できませんでした。少し待ってからもう一度お試しください。"
-    elif action in ("pp_mobile_import", "pp_mobile_verify", "pp_mobile_clear", "pp_mobile_autoon", "pp_mobile_login1", "pp_mobile_login2", "pp_billing_make", "pp_billing_check"):
+    elif action in ("pp_mobile_import", "pp_mobile_verify", "pp_mobile_clear", "pp_mobile_autoon", "pp_mobile_login1", "pp_mobile_login2", "pp_billing_make", "pp_billing_check", "pp_billing_mode"):
         msg = _pp_mobile_action(action)
     elif action in ("pp_egress_save", "pp_egress_clear", "pp_egress_check", "pp_pool_save", "pp_pool_check", "pp_pool_clear"):
         msg = _pp_egress_action(action)
@@ -2978,7 +2985,7 @@ def _admin_page(msg):
         if ky.get("expires_at"):
             ky["expires_ja"] = _jst(ky["expires_at"])
         payments.forget()
-        paym = {"switch": payments.switches(), "live": payments.available(), "manual": payments.paypay_manual()}
+        paym = {"switch": payments.switches(), "live": payments.available(), "manual": payments.paypay_manual(), "billing": payments.paypay_billing()}
     orders = []
     if unlocked:
         _gc_orders()
@@ -5124,6 +5131,30 @@ def pay_order(order_id: str):
         _persist_orders()
 
 
+@app.post("/api/orders/<order_id>/billing")
+def order_billing_link(order_id: str):
+    """請求リンク方式：この注文の金額ぶんの請求リンクを作って返す。お客さんはこれに払い、取引番号を入力する。"""
+    if not payments.paypay_billing() or not payments.switches().get("paypay"):
+        return jsonify(error="いまこの方法は使えません。", code="billing_off"), 400
+    if not _rate_ok("bill:" + _client_ip(), 20, 600):
+        return _too_fast()
+    with _orders_lock:
+        order = _orders.get(order_id)
+        if not order or order["owner"] != _owner():
+            return jsonify(error="注文が見つかりません（30分で期限切れになります）。", code="order_missing"), 404
+        if order["state"] not in ("unpaid", "hold"):
+            return jsonify(error="この注文は、いま請求リンクを作れる状態ではありません。", code="bad_state"), 409
+        amount = int(order["amount"])
+    try:
+        res = asyncio.run(paypay_gateway.create_billing_link(amount))
+    except paypay_gateway.PayPayError as exc:
+        return jsonify(error=exc.message, code=exc.code), 402
+    except Exception:
+        _log_orders.exception("billing link create failed")
+        return jsonify(error="請求リンクの作成でエラーが発生しました。", code="internal"), 500
+    return jsonify(ok=True, link=res["link"], amount=amount)
+
+
 def _adopt_existing_link(order_id: str, order: dict) -> None:
     code = order["link_code"]
     with _orders_lock:
@@ -5321,11 +5352,17 @@ def _pay_order(order_id: str):
         if order["state"] in ("unpaid", "hold"):
             if order["state"] == "unpaid" and _too_many_fails("paypay:" + order_id):
                 return jsonify(error="失敗が続いたので、10分ほど待ってください。", code="too_many_fails"), 429
+            prev_state = order["state"]
             mode = "link" if order["state"] == "unpaid" else "recheck"
             order["state"] = "paying"
             need_pay = True
         else:
             need_pay = False
+    # 請求リンク方式（追加の受け取り）：お客さんが請求リンクに払い、取引番号を入れてきた場合はこちらで照合する。
+    # スイッチがオンで、取引番号が来ていて、PayPay が使えるときだけ。従来の送金リンク貼り付けはそのまま残る。
+    billing_no = str(data.get("order_no", "")).strip()
+    if need_pay and billing_no and payments.paypay_billing() and payments.switches().get("paypay"):
+        return _pay_order_billing(order_id, order, billing_no, prev_state)
     if need_pay:
         try:
             if mode == "link":
@@ -5376,6 +5413,48 @@ def _pay_order(order_id: str):
                            hold=order["state"] == "hold", uncertain=True), 500
         with _orders_lock:
             order["state"] = "paid"
+    return _start_paid_order(order)
+
+
+def _billing_txn_used_by(txn: str, exclude_order_id: str):
+    """この取引番号を、既に別の注文が使っていないか（二重使用の防止）。"""
+    code = "bill:" + txn
+    with _orders_lock:
+        for oid, o in _orders.items():
+            if oid != exclude_order_id and o.get("link_code") == code and o["state"] in ("paid", "starting", "started", "done"):
+                return oid
+    return None
+
+
+def _pay_order_billing(order_id: str, order: dict, billing_no: str, prev_state: str):
+    """請求リンク方式の照合。お店の取引履歴に、この取引番号・金額の入金があれば支払い済みにして開始する。
+    受け取りPOST（S9999）は使わない。照合できなければ元の状態に戻す。"""
+    try:
+        res = asyncio.run(paypay_gateway.verify_by_history(billing_no, order["amount"]))
+    except paypay_gateway.PayPayError as exc:
+        with _orders_lock:
+            order["state"] = prev_state
+            order["diag"] = f"{exc.code} {time.strftime('%m/%d %H:%M')}"
+        return jsonify(error=exc.message, code=exc.code), 402
+    except Exception:
+        _log_orders.exception("billing verify failed")
+        with _orders_lock:
+            order["state"] = prev_state
+        return jsonify(error="入金確認中にエラーが発生しました。少し待ってからお試しください。", code="internal"), 500
+    if not res.get("verified"):
+        with _orders_lock:
+            order["state"] = prev_state
+        return jsonify(error=res.get("reason", "入金が確認できませんでした。"), code="billing_unverified"), 402
+    used_by = _billing_txn_used_by(res["order_id"], order_id)
+    if used_by:
+        with _orders_lock:
+            order["state"] = prev_state
+        return jsonify(error="この取引番号は、すでに別の注文のお支払いとして使われています。", code="billing_reused"), 409
+    with _orders_lock:
+        order["state"] = "paid"
+        order["link_code"] = "bill:" + res["order_id"]
+        order["diag"] = f"billing {time.strftime('%m/%d %H:%M')}"
+    _persist_orders()
     return _start_paid_order(order)
 
 
