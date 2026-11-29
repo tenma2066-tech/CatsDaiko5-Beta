@@ -173,6 +173,9 @@ def _waf_cookies(proxy: str | None) -> dict:
     return cookies
 
 
+DEBUG = os.environ.get("PP_DEBUG", "").strip() not in ("", "0", "false", "False")
+
+
 def _json(resp):
     try:
         return resp.json()
@@ -184,21 +187,43 @@ def _result_code(data) -> str:
     return (data or {}).get("header", {}).get("resultCode", "") if isinstance(data, dict) else ""
 
 
+def _snippet(resp, n: int = 220) -> str:
+    """応答の中身を短く（トークンらしき長い文字列は伏せる）。原因切り分け用。"""
+    try:
+        text = resp.text or ""
+    except Exception:  # noqa: BLE001
+        return "(本文を読めません)"
+    text = re.sub(r"[A-Za-z0-9_\-]{40,}", "…(省略)…", text).replace("\n", " ").strip()
+    return text[:n]
+
+
+def _dbg(label: str, resp) -> None:
+    if DEBUG:
+        rc = _result_code(_json(resp))
+        print(f"[debug] {label}: HTTP {resp.status_code}"
+              + (f" resultCode={rc}" if rc else "") + f" body={_snippet(resp)}")
+
+
 def _do_par(session, cookies, headers):
     cv = _b64url(secrets.token_bytes(32))
     cc = _b64url(hashlib.sha256(cv.encode()).digest())
     state = _b64url(secrets.token_bytes(32))
+    # aws-waf-token は .paypay.ne.jp 全体の Cookie。app4 側の呼び出しにも付ける（本物のアプリは自動で送っている）。
     r = session.post(f"{BASE_APP4}/bff/v2/oauth2/par", params={"payPayLang": "ja"},
                      data={"clientId": CLIENT_ID, "clientAppVersion": "5.55.0", "clientOsVersion": "36.0.0",
                            "clientOsType": "ANDROID", "redirectUri": "paypay://oauth2/callback", "responseType": "code",
                            "state": state, "codeChallenge": cc, "codeChallengeMethod": "S256", "scope": "REGULAR",
                            "tokenVersion": "v2", "prompt": "", "uiLocales": "ja"},
-                     headers=headers, timeout=HTTP_TIMEOUT)
+                     headers={**headers, "Cookie": _cookie_str(cookies)}, timeout=HTTP_TIMEOUT)
     _update_cookies(cookies, r)
+    _dbg("par", r)
     data = _json(r)
     request_uri = _deep_find(data, "requestUri") if isinstance(data, dict) else None
     if not request_uri:
-        raise LoginError("par_failed", "PayPayのログイン開始に失敗しました。少し待ってからお試しください。")
+        rc = _result_code(data)
+        raise LoginError("par_failed", "PayPayのログイン開始（par）に失敗しました。"
+                         f"（HTTP {r.status_code}" + (f" / resultCode={rc}" if rc else "") + "）"
+                         f" 応答: {_snippet(r)}  ｜ 詳しく見るには PP_DEBUG=1 を付けて実行してください。")
     return cv, request_uri
 
 
@@ -226,6 +251,7 @@ def _do_password(session, cookies, phone, password, headers):
                               "Referer": f"{BASE_PORTAL}/portal/oauth2/sign-in-with-password?client_id={CLIENT_ID}&mode=navigation-notitle"},
                      timeout=HTTP_TIMEOUT)
     _update_cookies(cookies, r)
+    _dbg("password", r)
     data = _json(r)
     if _result_code(data) != "S0000":
         msg = (data or {}).get("header", {}).get("resultMessage", "") if isinstance(data, dict) else ""
@@ -326,11 +352,12 @@ def _verify_otp_get_code(session, cookies, otp, otp_info, headers):
     raise LoginError("otp_failed", "SMSコードの確認に失敗しました。コードを確かめて、最初からやり直してください。")
 
 
-def _exchange_token(session, cv, code, headers):
+def _exchange_token(session, cookies, cv, code, headers):
     r = session.post(f"{BASE_APP4}/bff/v2/oauth2/token", params={"payPayLang": "ja"},
                      data={"clientId": CLIENT_ID, "grantType": "authorization_code", "code": code,
                            "codeVerifier": cv, "redirectUri": "paypay://oauth2/callback"},
-                     headers=headers, timeout=HTTP_TIMEOUT)
+                     headers={**headers, "Cookie": _cookie_str(cookies)}, timeout=HTTP_TIMEOUT)
+    _dbg("token", r)
     data = _json(r)
     payload = data.get("payload") if isinstance(data, dict) else {}
     at = (payload.get("accessToken") if isinstance(payload, dict) else None) or _deep_find(data, "access_token")
@@ -364,7 +391,7 @@ def mint(phone: str, password: str, ask_otp) -> dict:
         code = _verify_otp_get_code(session, cookies, otp.strip(), {"otp_ref": res.get("otp_ref"), "otp_prefix": res.get("otp_prefix")}, headers)
     else:
         code = res["code"]
-    at, rt = _exchange_token(session, cv, code, headers)
+    at, rt = _exchange_token(session, cookies, cv, code, headers)
     return {"device_uuid": device_uuid, "access_token": at, "refresh_token": rt}
 
 
