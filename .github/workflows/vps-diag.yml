@@ -70,6 +70,39 @@ jobs:
           sed -i 's/^          //' /tmp/j.py
           sshpass -e ssh -o StrictHostKeyChecking=yes -o HostKeyAlias=catsdaiko-vps -o UserKnownHostsFile=$HOME/.vps_known_hosts -o PreferredAuthentications=password -o PubkeyAuthentication=no "root@$VPS_HOST" \
             "cd /opt/catsdaiko && docker compose exec -T app python3 -" < /tmp/j.py 2>&1 | cut -c1-260 || true
+      - name: Transfer reception with a dummy code (does the game server care about the client version?)
+        run: |
+          printf '%s\n' "catsdaiko-vps ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMLnUFRvzEm5QonTRI5scQR80MPT9fzYlXKxAmFEb1N" > "$HOME/.vps_known_hosts"
+          cat > /tmp/t.py <<'PY'
+          import json, secrets, requests
+          # 存在しない引継ぎコード（ランダム）で受け取りを試し、ゲームのサーバーの答えだけを見る。誰のデータにも触れない。
+          code = "zz" + secrets.token_hex(4)
+          for ver in (150702, 160000, 160003):
+              body = {"clientInfo": {"client": {"countryCode": "ja", "version": ver}, "device": {"model": "SM-G955F"},
+                                     "os": {"type": "android", "version": "9"}}, "nonce": secrets.token_hex(16), "pin": "0000"}
+              try:
+                  r = requests.post(f"https://nyanko-save.ponosgames.com/v2/transfers/{code}/reception",
+                                    data=json.dumps(body, separators=(",", ":")),
+                                    headers={"content-type": "application/json", "accept-encoding": "gzip",
+                                             "user-agent": "Dalvik/2.1.0 (Linux; U; Android 9; SM-G955F Build/N2G48B)"}, timeout=20)
+                  print("version", ver, "http", r.status_code, r.headers.get("content-type"), r.text[:300].replace("\n", " "))
+              except Exception as e:
+                  print("version", ver, "FAIL", type(e).__name__)
+          PY
+          sed -i 's/^          //' /tmp/t.py
+          sshpass -e ssh -o StrictHostKeyChecking=yes -o HostKeyAlias=catsdaiko-vps -o UserKnownHostsFile=$HOME/.vps_known_hosts -o PreferredAuthentications=password -o PubkeyAuthentication=no "root@$VPS_HOST" \
+            "cd /opt/catsdaiko && docker compose exec -T app python3 -" < /tmp/t.py 2>&1 | cut -c1-400 || true
+          cat > /tmp/v.py <<'PY'
+          import json, urllib.request
+          try:
+              d = json.load(urllib.request.urlopen("http://127.0.0.1:8080/api/state", timeout=5))
+              print("app state:", {k: d.get(k) for k in ("version", "game_data_version", "pinned_version", "learned_version", "catalog_version", "bcsfe_version") if k in d})
+          except Exception as e:
+              print("state FAIL", type(e).__name__)
+          PY
+          sed -i 's/^          //' /tmp/v.py
+          sshpass -e ssh -o StrictHostKeyChecking=yes -o HostKeyAlias=catsdaiko-vps -o UserKnownHostsFile=$HOME/.vps_known_hosts -o PreferredAuthentications=password -o PubkeyAuthentication=no "root@$VPS_HOST" \
+            "cd /opt/catsdaiko && docker compose exec -T app python3 -" < /tmp/v.py 2>&1 | cut -c1-400 || true
       - name: Network check (MTU and HTTPS to the game upload host)
         run: |
           printf '%s\n' "catsdaiko-vps ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMLnUFRvzEm5QonTRI5scQR80MPT9fzYlXKxAmFEb1N" > "$HOME/.vps_known_hosts"   # つなぐ相手が本物の VPS か確かめる（deploy/vps/known_hosts と同じ）
