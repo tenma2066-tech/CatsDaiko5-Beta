@@ -4,6 +4,7 @@
 #       $4 = ANTHROPIC_API_KEY を書いたファイル（任意・読んだら削除。空なら .env は変更しない）
 #       $5 = TURNSTILE_SITE_KEY / TURNSTILE_SECRET_KEY を書いたファイル（任意・読んだら削除。空なら .env は変更しない）
 #       $6 = ミニゲーム（ダイナマイト野球）の暗証番号を書いたファイル（任意・読んだら削除。空なら .env は変更しない）
+#       $7 = タイピングを出すホスト名（任意。空なら typing.<SITE_HOST>）
 set -euo pipefail
 SITE_HOST="$1"
 NEW_SRC="$2"
@@ -270,6 +271,52 @@ mkdir -p "$APP_DIR/osero-data" "$APP_DIR/dya-data" "$APP_DIR/hunt-data"
 chown 1000:1000 "$APP_DIR/osero-data" "$APP_DIR/dya-data" "$APP_DIR/hunt-data" 2>/dev/null || true
 chmod 700 "$APP_DIR/hunt-data" 2>/dev/null || true
 
+# 4.97) タイピング（キーポン タイピング アイランド。このリポジトリの typing/）。
+#       お店とは別のホスト名（既定 typing.<IP>.sslip.io）で、Caddy が静的ファイルとして直接配る（コンテナなし）。
+#       オリジンが別なので、お店の Cookie・localStorage とは共有しない。公開するのは index.html と vendor/ だけ。
+TYPING_HOST="${7:-}"
+# Secret に https:// ・末尾の / ・大文字・空白・ポートが付いていても、ホスト名だけにそろえる
+TYPING_HOST="$(printf '%s' "$TYPING_HOST" | tr -d '[:space:]' | tr 'A-Z' 'a-z' | sed -E 's#^[a-z]+://##; s#[/?\#].*$##; s#:[0-9]+$##; s#\.$##')"
+if ! printf '%s' "$TYPING_HOST" | grep -Eq '^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$'; then
+  [ -z "$TYPING_HOST" ] || echo "::warning::タイピングのホスト名（TYPING_DOMAIN）が正しくないので、既定の typing.$SITE_HOST で配ります"
+  TYPING_HOST="typing.$SITE_HOST"
+fi
+mkdir -p "$APP_DIR/typing-www"
+if [ -f "$APP_DIR/src/typing/index.html" ]; then
+  # Caddy はこのフォルダをマウントしているので、フォルダごと作り直さず中身だけ入れ替える（作り直すと古い方を見続ける）
+  find "$APP_DIR/typing-www" -mindepth 1 -delete
+  cp "$APP_DIR/src/typing/index.html" "$APP_DIR/typing-www/"
+  if [ -d "$APP_DIR/src/typing/vendor" ]; then cp -r "$APP_DIR/src/typing/vendor" "$APP_DIR/typing-www/"; fi
+  chmod -R a+rX "$APP_DIR/typing-www"
+  cat > "$APP_DIR/caddy-sites/typing.caddy" <<CADDY
+# remote-setup.sh が毎回書き直す（手で直しても次のデプロイで戻る）
+$TYPING_HOST {
+	encode gzip
+	root * /srv/typing
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()"
+		Cross-Origin-Opener-Policy "same-origin"
+		Cross-Origin-Resource-Policy "same-origin"
+		Content-Security-Policy "frame-ancestors 'none'"
+		-Server
+	}
+	@page path / /index.html
+	header @page Cache-Control "no-cache"
+	header /vendor/* Cache-Control "public, max-age=31536000, immutable"
+	file_server
+}
+CADDY
+  echo "typing: enabled (https://$TYPING_HOST/)"
+else
+  rm -f "$APP_DIR/caddy-sites/typing.caddy"
+  find "$APP_DIR/typing-www" -mindepth 1 -delete
+  echo "typing: disabled (no source)"
+fi
+
 # 5) 先にビルド（今のサイトは動いたまま）
 docker compose build
 
@@ -348,6 +395,16 @@ if [ -n "$(docker compose ps -q caddy 2>/dev/null || true)" ]; then
     docker compose restart caddy >/dev/null 2>&1 || true
     echo "caddy: restarted (reload unavailable)"
   fi
+fi
+# タイピングが別ホストで開けるか（初回は証明書の取得に少しかかる。届かなくてもデプロイは止めない）
+if [ -f "$APP_DIR/caddy-sites/typing.caddy" ]; then
+  TY=""
+  for i in $(seq 1 12); do
+    TY=$(curl -s -m 5 -o /dev/null -w '%{http_code}' --resolve "$TYPING_HOST:443:127.0.0.1" "https://$TYPING_HOST/" 2>/dev/null || true)
+    [ "$TY" = "200" ] && break
+    sleep 5
+  done
+  if [ "$TY" = "200" ]; then echo "typing: OK https://$TYPING_HOST/"; else echo "::warning::タイピング（https://$TYPING_HOST/）をサーバー内から確認できません（HTTP ${TY:-?}）。証明書の取得待ちか、DNS がこの VPS を向いていない可能性があります。"; fi
 fi
 # 新しいコンテナ（または変更なしで動き続けたコンテナ）で、実行の開始を再び受け付ける
 for i in $(seq 1 30); do
