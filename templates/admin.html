@@ -242,15 +242,9 @@ table.price{width:100%;border-collapse:collapse;font-size:14px}.price td{padding
 <h3 id="ppEgress">通信の出口（IP）</h3>
 <p class="sub">PayPay との通信（ログイン・リンク確認・受け取り）を、どのIPから出すかを決めます。プロキシを入れると、PayPay からはそのプロキシのIPに見えます。空のままならサーバーのIPで直接つなぎます。</p>
 {% set eg = pp.eg or {} %}{% set pl = eg.pool %}
-<p><span class="chip {{ 'bad' if pp.egress_error else ('ok' if eg.mode and eg.mode != 'direct' else '') }}">{% if pp.egress_error %}{{ pp.egress_error }}{% elif eg.mode == 'srcip' %}サーバーの追加IP：{{ eg.proxy }}{% elif eg.mode == 'proxy' %}決めたプロキシ：{{ eg.proxy }}{% elif eg.mode == 'env' %}プロキシ経由：{{ eg.proxy }}（環境変数 PAYPAY_PROXY）{% elif eg.mode == 'pool' %}{% if pl.current %}一覧のプロキシ：{{ pl.current }}（{{ pl.current_ms }}ms）{% elif eg.fallback %}一覧に使えるものが無い → サーバーから直接{% else %}一覧に使えるものが無い → 受け取りを止めています{% endif %}{% else %}サーバーから直接{% endif %}</span></p>
-{% if pl %}<p class="sub">プロキシ一覧：{{ pl.entries }}件中、PayPay までつながったもの {{ pl.alive }}件{% if pl.checking %}（いま確かめています）{% endif %}{% if pl.checked_ja %}　／　最後に確かめた時刻 {{ pl.checked_ja }}{% endif %}　／　出口を替えた回数 {{ pl.switches }}{% if eg.mode in ('proxy', 'srcip') %}<br>※「追加IP」か「決めたプロキシ」を使っているあいだは、一覧は使いません。{% endif %}</p>
+<p><span class="chip {{ 'bad' if pp.egress_error else ('ok' if eg.mode and eg.mode != 'direct' else '') }}">{% if pp.egress_error %}{{ pp.egress_error }}{% elif eg.mode == 'proxy' %}決めたプロキシ：{{ eg.proxy }}{% elif eg.mode == 'env' %}プロキシ経由：{{ eg.proxy }}（環境変数 PAYPAY_PROXY）{% elif eg.mode == 'pool' %}{% if pl.current %}一覧のプロキシ：{{ pl.current }}（{{ pl.current_ms }}ms）{% elif eg.fallback %}一覧に使えるものが無い → サーバーから直接{% else %}一覧に使えるものが無い → 受け取りを止めています{% endif %}{% else %}サーバーから直接{% endif %}</span></p>
+{% if pl %}<p class="sub">プロキシ一覧：{{ pl.entries }}件中、PayPay までつながったもの {{ pl.alive }}件{% if pl.checking %}（いま確かめています）{% endif %}{% if pl.checked_ja %}　／　最後に確かめた時刻 {{ pl.checked_ja }}{% endif %}　／　出口を替えた回数 {{ pl.switches }}{% if eg.mode == 'proxy' %}<br>※「決めたプロキシ」を使っているあいだは、一覧は使いません。{% endif %}</p>
 {% if pl.top %}<p class="sub">速い順：{% for t in pl.top %}{{ t.url }}（{{ t.ms }}ms）{% if not loop.last %}・{% endif %}{% endfor %}</p>{% endif %}{% endif %}
-<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}">
-<label for="psrc">サーバーの追加IPから出す（XServer で買った追加IPアドレス）</label>
-<input id="psrc" name="srcip" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="例: 203.0.113.10" value="{{ eg.proxy if eg.mode == 'srcip' else '' }}">
-<button class="btn pri full" name="action" value="pp_srcip_save" data-confirm="このIPから本当に外へ出られるかを確かめてから、PayPayとの通信をすべてこのIPに切り替えます。IPが変わるとPayPayのログインし直し（SMS認証）が要ることがあります。よろしいですか？">追加IPから出す</button>
-<p class="sub">先に XServer の管理画面で、VPS をプライベートネットワークに接続し、「ネットワーク」タブでこの追加IPを VPS に割り当ててください。確かめて違うIPに見えたときは、切り替えません。</p>
-</form>
 <form method="post"><input type="hidden" name="csrf" value="{{ csrf }}">
 <label for="ppx">プロキシのURL（http:// ・ socks5:// など）</label>
 <input id="ppx" name="proxy" type="password" autocomplete="off" spellcheck="false" placeholder="socks5://ユーザー:パスワード@1.2.3.4:1080">

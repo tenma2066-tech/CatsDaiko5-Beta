@@ -133,32 +133,16 @@ def normalize_proxy(url: str) -> str:
     return raw.rstrip("/")
 
 
-# サーバーの「追加IP」から出すときは、ホストで動く中継（deploy/vps/paypay_egress_proxy.py）を通す。
-# 送信元にするIPは、プロキシのユーザー名として中継へ渡す。
-SOURCE_RELAY = "host.docker.internal:8119"
-_SOURCE_ALLOW_PRIVATE = False   # テスト用
+# 以前あった「サーバーの追加IPから出す」（ホストの中継 host.docker.internal:8119 を通す）の保存値。
+# 中継は撤去したので、この値が残っていたら「直接つなぐ」として扱う。
+_OLD_SOURCE_RELAY = "host.docker.internal:8119"
 
 
-def source_ip_proxy(ip: str) -> str:
-    """追加IP から出すためのプロキシURL。"""
-    import ipaddress
-    try:
-        addr = ipaddress.ip_address((ip or "").strip())
-    except ValueError:
-        raise PayPayError("bad_source_ip", "IPアドレスの形が正しくありません（例: 203.0.113.10）。") from None
-    if addr.version != 4 or not (addr.is_global or _SOURCE_ALLOW_PRIVATE):
-        raise PayPayError("bad_source_ip", "サーバーの公開IPv4アドレスを入れてください。")
-    return f"http://{addr}:x@{SOURCE_RELAY}"
-
-
-def source_ip_of(url: str | None) -> str | None:
-    """このプロキシURLが「追加IPから出す」ものなら、そのIP。"""
+def _old_relay(url: str | None) -> bool:
     if not url:
-        return None
+        return False
     u = urlsplit(url)
-    if u.scheme == "http" and f"{u.hostname}:{u.port}" == SOURCE_RELAY and u.username:
-        return u.username
-    return None
+    return f"{u.hostname}:{u.port}" == _OLD_SOURCE_RELAY
 
 
 def mask_proxy(url: str | None) -> str:
@@ -181,7 +165,10 @@ def _egress_cfg() -> dict | None:
     try:
         data = json.loads(_cipher().decrypt(raw))
         pool = [p for p in data.get("pool") or [] if isinstance(p, str)][:paypay_pool.MAX_ENTRIES]
-        return {"proxy": normalize_proxy(data.get("proxy") or ""), "pool": pool, "fallback": data.get("fallback", True) is not False}
+        proxy = normalize_proxy(data.get("proxy") or "")
+        if _old_relay(proxy):
+            proxy = ""   # 撤去した「追加IPから出す」の設定 → 直接
+        return {"proxy": proxy, "pool": pool, "fallback": data.get("fallback", True) is not False}
     except PayPayError as exc:
         if exc.code == "bad_proxy":
             raise PayPayError("egress_unreadable", "PayPayの通信の出口の設定を読めません。管理画面で入れ直してください。") from None
@@ -322,8 +309,6 @@ def egress_info() -> dict:
     info = {"mode": "direct", "proxy": "", "fallback": True, "pool": None}
     if cfg is None and env:
         info.update(mode="env", proxy=mask_proxy(egress()))
-    elif cfg and cfg["proxy"] and source_ip_of(cfg["proxy"]):
-        info.update(mode="srcip", proxy=source_ip_of(cfg["proxy"]))
     elif cfg and cfg["proxy"]:
         info.update(mode="proxy", proxy=mask_proxy(cfg["proxy"]))
     if cfg and cfg["pool"]:
@@ -419,14 +404,6 @@ async def egress_ip(via: str | None = None) -> str:
     except PayPayError:
         raise
     except Exception as exc:  # noqa: BLE001
-        try:
-            relay = source_ip_of(via or egress())
-        except PayPayError:
-            relay = None
-        if relay:
-            raise PayPayError("egress_failed", "追加IPから通信できませんでした。XServer の管理画面で、VPS をプライベートネットワークに接続し、"
-                              "「ネットワーク」タブで追加IPを割り当ててください。割り当てたあと、サーバーにそのIPが入っている必要があります"
-                              "（デプロイのログの「公開IPv4」が2件以上になっているか）。") from None
         raise PayPayError("egress_failed", f"出口のプロキシにつながりません（{type(exc).__name__}）。URL・ポート・ユーザー名・パスワードを確かめてください。") from None
     if r.status != 200 or not re.fullmatch(r"[0-9a-fA-F:.]{3,45}", text):
         raise PayPayError("egress_failed", "出口のIPを確かめられませんでした。")

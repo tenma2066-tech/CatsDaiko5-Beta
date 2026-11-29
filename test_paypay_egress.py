@@ -129,6 +129,12 @@ class Settings(Base):
             G._session()
         cs.assert_not_called()                                        # 直結で通信しない
 
+    def test_old_additional_ip_setting_means_direct(self):
+        # 撤去した「サーバーの追加IPから出す」の保存値が残っていても、直接つなぐ（止まった中継へ行かない）
+        G._write_egress_cfg({"proxy": "http://203.0.113.10:x@host.docker.internal:8119", "pool": [], "fallback": True})
+        self.assertIsNone(G.egress())
+        self.assertEqual(G.egress_info()["mode"], "direct")
+
     def test_bad_env_is_reported(self):
         os.environ["PAYPAY_PROXY"] = "ftp://x:1"
         with self.assertRaises(G.PayPayError) as e:
