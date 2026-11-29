@@ -59,6 +59,10 @@ MOBILE_HEADERS = {
     "Accept-Charset": "UTF-8", "Accept-Encoding": "gzip",
 }
 MOBILE_REFRESH_AFTER = 2400   # アクセストークンをこの秒数より前に取り直したときは、使う前に更新する（モバイルは短命）
+# リフレッシュトークンの寿命（約90日）。切れると受け取りが全部止まるので、取り込みからの経過で残り日数を出し、
+# 残り MOBILE_TOKEN_WARN_DAYS 日を切ったら管理画面で警告して、Mac での再発行（tools/mint_paypay_token.py）を促す。
+MOBILE_TOKEN_LIFE_DAYS = 90
+MOBILE_TOKEN_WARN_DAYS = 10
 USER_AGENT = ("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) "
               "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1")
 LINK_RE = re.compile(r"https://pay\.paypay\.ne\.jp/([A-Za-z0-9]{6,128})(?![A-Za-z0-9])", re.I)
@@ -838,6 +842,21 @@ async def verify_by_history(order_no: str, amount: int, pages: int = 5) -> dict:
     return {"verified": False, "reason": reason}
 
 
+def mobile_token_life(imported_at: float, refreshed_at: float = 0.0, now: float | None = None) -> dict:
+    """リフレッシュトークンの残り寿命を見積もる。発行（＝Mac での発行・取り込み）から約90日で切れ、
+    切れると受け取りが全部止まるので、起点（取り込み時刻。無ければ最終更新）から残り日数を出して、
+    近づいたら警告する。戻り値は {expires_at, days_left, expiring, expired}（起点不明なら空）。"""
+    anchor = int(imported_at or 0) or int(refreshed_at or 0)
+    if not anchor:
+        return {}
+    now = time.time() if now is None else now
+    expires_at = anchor + MOBILE_TOKEN_LIFE_DAYS * 86400
+    secs_left = expires_at - now
+    days_left = max(0, -(-int(secs_left) // 86400)) if secs_left > 0 else 0   # 端数は切り上げ
+    return {"expires_at": int(expires_at), "days_left": days_left,
+            "expiring": days_left <= MOBILE_TOKEN_WARN_DAYS, "expired": secs_left <= 0}
+
+
 def mobile_status() -> dict:
     """管理画面用。トークンそのものは出さない。"""
     try:
@@ -847,9 +866,12 @@ def mobile_status() -> dict:
     if not account:
         return {"connected": False}
     du = account.get("device_uuid") or ""
-    return {"connected": True, "device_tail": du[-6:] if du else "",
-            "imported_at": int(account.get("imported_at") or 0),
-            "refreshed_at": int(account.get("refreshed_at") or 0)}
+    imported = int(account.get("imported_at") or 0)
+    refreshed = int(account.get("refreshed_at") or 0)
+    out = {"connected": True, "device_tail": du[-6:] if du else "",
+           "imported_at": imported, "refreshed_at": refreshed}
+    out.update(mobile_token_life(imported, refreshed))
+    return out
 
 
 def status():

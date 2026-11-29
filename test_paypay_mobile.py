@@ -92,6 +92,51 @@ class Storage(Base):
         self.assertFalse(G.mobile_status()["connected"])
 
 
+class TokenLife(Base):
+    def test_life_fresh_is_not_expiring(self):
+        now = 1_000_000.0
+        life = G.mobile_token_life(now, now, now=now)
+        self.assertEqual(life["days_left"], G.MOBILE_TOKEN_LIFE_DAYS)
+        self.assertFalse(life["expiring"])
+        self.assertFalse(life["expired"])
+        self.assertEqual(life["expires_at"], int(now + G.MOBILE_TOKEN_LIFE_DAYS * 86400))
+
+    def test_life_near_expiry_warns(self):
+        now = 1_000_000.0
+        imported = now - (G.MOBILE_TOKEN_LIFE_DAYS - 5) * 86400   # 残り5日
+        life = G.mobile_token_life(imported, now=now)
+        self.assertEqual(life["days_left"], 5)
+        self.assertTrue(life["expiring"])
+        self.assertFalse(life["expired"])
+
+    def test_life_expired(self):
+        now = 1_000_000.0
+        imported = now - (G.MOBILE_TOKEN_LIFE_DAYS + 2) * 86400   # 2日超過
+        life = G.mobile_token_life(imported, now=now)
+        self.assertEqual(life["days_left"], 0)
+        self.assertTrue(life["expiring"])
+        self.assertTrue(life["expired"])
+
+    def test_life_falls_back_to_refreshed_when_no_imported(self):
+        now = 1_000_000.0
+        life = G.mobile_token_life(0, now - 86400, now=now)   # 取得時刻が無い古い口座
+        self.assertEqual(life["days_left"], G.MOBILE_TOKEN_LIFE_DAYS - 1)
+
+    def test_life_empty_when_no_anchor(self):
+        self.assertEqual(G.mobile_token_life(0, 0), {})
+
+    def test_status_includes_days_left(self):
+        G.set_mobile_account(AT, RT, DU)
+        st = G.mobile_status()
+        self.assertEqual(st["days_left"], G.MOBILE_TOKEN_LIFE_DAYS)   # 取り込んだ直後
+        self.assertFalse(st["expiring"])
+        acc = G.mobile_account()
+        G._write_mobile(dict(acc, imported_at=time.time() - (G.MOBILE_TOKEN_LIFE_DAYS - 3) * 86400))
+        st = G.mobile_status()
+        self.assertTrue(st["expiring"])
+        self.assertLessEqual(st["days_left"], 3)
+
+
 class RefreshVerify(Base):
     def test_refresh_updates_token(self):
         self.imp()

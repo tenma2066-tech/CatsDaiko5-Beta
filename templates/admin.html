@@ -287,7 +287,12 @@ HTTP {{ d.http if d.http is not none else '-' }}／resultCode {{ d.rc or '-' }}{
 <p class="sub">アプリと同じ経路（app4）で受け取るためのログインです。Web経路（下の「受取アカウント」）が弾かれる（S9999）ときの本線。電話番号＋パスワードでログインし、届いたSMSのコードを入れます。ログインしただけでは受け取り方は変わりません（別ボタンで自動をオンにします）。</p>
 {% set mob = pp.mob or {} %}
 <p><span class="chip {{ 'ok' if mob.connected and not mob.error else 'bad' }}">{% if mob.error %}{{ mob.error }}{% elif mob.connected %}接続済み{% if mob.device_tail %}（Device …{{ mob.device_tail }}）{% endif %}{% else %}未接続{% endif %}</span>
+{% if mob.days_left is defined %}<span class="chip {{ 'bad' if mob.expired else ('warn' if mob.expiring else 'ok') }}">{% if mob.expired %}期限切れ{% else %}トークン残り{{ mob.days_left }}日{% endif %}{% if mob.expires_ja %}（{{ mob.expires_ja }}まで）{% endif %}</span>{% endif %}
 {% if mob.refreshed_ja %}<span class="chip">最終更新 {{ mob.refreshed_ja }}</span>{% endif %}{% if mob.imported_ja %}<span class="chip">取得 {{ mob.imported_ja }}</span>{% endif %}</p>
+{% if mob.connected and mob.expiring %}<div class="note{{ ' bad' if mob.expired else '' }}">
+{% if mob.expired %}🔴 <b>PayPay（モバイル）のトークンが期限切れです。</b>受け取りが止まります。{% else %}⚠️ <b>PayPay（モバイル）のトークンがあと{{ mob.days_left }}日で切れます{% if mob.expires_ja %}（{{ mob.expires_ja }}）{% endif %}。</b>{% endif %}
+切れる前に、ご自宅の Mac で新しいトークンを発行して取り込み直してください（90日ごとの作業）。<br>
+Mac のターミナルで <code>python3 mint_paypay_token.py</code> を実行 → 電話番号・パスワード・SMSのリンクを入れる → 出た Device-UUID / accessToken / refreshToken を、下の「別の管理ツールで作ったトークンを貼って取り込む」に貼り付け。</div>{% endif %}
 <p class="sub">⚠️ サーバー（VPS）のIPだと PayPay の保護（WAF）で弾かれやすいです。うまくいかないときは、下の「通信の出口（IP）」に住宅用プロキシを設定してからお試しください。</p>
 <form method="post"><input type="hidden" name="csrf" value="{{ csrf }}">
 <h3>① 電話番号でログイン</h3>
@@ -313,7 +318,7 @@ HTTP {{ d.http if d.http is not none else '-' }}／resultCode {{ d.rc or '-' }}{
 <button class="btn full" name="action" value="pp_mobile_import">このトークンを取り込んで接続を確認する</button>
 <p class="sub">トークンは暗号化して保存し、画面・記録には出しません。</p>
 </form></details>
-<p class="sub">トークンは約90日で切れます。切れたらログインし直してください。</p>
+<p class="sub">トークンは約90日で切れます{% if mob.days_left is defined and not mob.expired %}（残り約{{ mob.days_left }}日{% if mob.expires_ja %}・{{ mob.expires_ja }}まで{% endif %}）{% endif %}。切れたら Mac で発行し直して取り込んでください。</p>
 {% if mob.connected %}
 <div style="margin-top:12px;padding:10px 12px;border:2px solid var(--line);border-radius:12px">
 <p style="font-weight:800;margin:0 0 4px">請求リンク方式でお客さんから受け取る{% if paym.billing %}<span class="chip ok">オン</span>{% else %}<span class="chip">オフ</span>{% endif %}</p>

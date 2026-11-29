@@ -2829,6 +2829,17 @@ def _health() -> list:
     except Exception as exc:  # noqa: BLE001
         out.append(("PayPay の接続", "bad", f"確認できません（{type(exc).__name__}）"))
     try:
+        mob = paypay_gateway.mobile_status()
+        if mob.get("connected") and "days_left" in mob:
+            d = mob["days_left"]
+            state = "bad" if mob["expired"] else ("warn" if mob["expiring"] else "ok")
+            desc = ("期限切れ（受け取りが止まります。Mac で発行し直して取り込み直してください）" if mob["expired"]
+                    else f"あと{d}日で期限（{_jst(mob['expires_at'])}）。Mac で発行し直して取り込み直してください" if mob["expiring"]
+                    else f"有効（残り約{d}日・{_jst(mob['expires_at'])}まで）")
+            out.append(("PayPay（モバイル）トークンの期限", state, desc))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
         ky = kyash_gateway.status()
         sw = payments.switches()
         if not ky["connected"]:
@@ -2978,6 +2989,8 @@ def _admin_page(msg):
                 mob["imported_ja"] = _jst(mob["imported_at"])
             if mob.get("refreshed_at"):
                 mob["refreshed_ja"] = _jst(mob["refreshed_at"])
+            if mob.get("expires_at"):
+                mob["expires_ja"] = _jst(mob["expires_at"])
             pp = dict(pp, mob=mob)
         except Exception:  # noqa: BLE001
             pp = dict(pp, mob={"connected": False})
