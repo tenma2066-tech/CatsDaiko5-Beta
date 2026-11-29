@@ -697,7 +697,7 @@ def _ledger():
                           at REAL NOT NULL, state TEXT, text TEXT)""")
             db.execute("CREATE INDEX IF NOT EXISTS order_events_order ON order_events(order_id)")
             for column in ("receiver TEXT", "last_status TEXT", "amount INTEGER", "used INTEGER", "sender_id TEXT", "sender_name TEXT", "accept_status TEXT",
-                           "provider TEXT", "extra TEXT"):
+                           "provider TEXT", "extra TEXT", "accept_message TEXT", "accept_at REAL"):
                 try:
                     db.execute("ALTER TABLE links ADD COLUMN " + column)
                 except sqlite3.OperationalError:
@@ -759,6 +759,35 @@ async def _fresh_account(force: bool = False, manual: bool = False):
         _save_account(account)
     return account
 
+ACCEPT_RETRY_GAP = 300   # PayPay に受け取りを断られたあと、次に受け取りを試すまで空ける秒数（続けて叩かない）
+
+
+def _reply_message(reply) -> str:
+    """PayPay の応答に添えられた説明文（header.resultMessage・error の文言）。管理画面の診断用に短く整える。"""
+    if not isinstance(reply, dict):
+        return ""
+    found = []
+
+    def take(v):
+        if isinstance(v, str) and v.strip() and v.strip() not in found:
+            found.append(v.strip())
+    header = reply.get("header") if isinstance(reply.get("header"), dict) else {}
+    take(header.get("resultMessage"))
+    err = reply.get("error")
+    if isinstance(err, dict):
+        for k in ("message", "title", "description", "displayMessage", "errorMessage"):
+            take(err.get(k))
+        for sub in err.values():
+            if isinstance(sub, dict):
+                for k in ("title", "description", "message"):
+                    take(sub.get(k))
+    elif isinstance(err, str):
+        take(err)
+    text = " / ".join(found)
+    text = re.sub(r"[\x00-\x1f\x7f]+", " ", text)
+    return re.sub(r"\s+", " ", text)[:200]
+
+
 async def _link_blocked_now(session, account, code) -> bool:
     """リンクがいま送金側で保留（ブロック中）か。確かめられなければ False（＝保留とは言わない）。"""
     try:
@@ -787,6 +816,10 @@ async def _accept(session, account, code, verified, digest):
     except (aiohttp.ClientError,asyncio.TimeoutError):
         with _ledger() as db: db.execute("UPDATE links SET state='review' WHERE digest=?",(digest,))
         raise PayPayError("accept_uncertain","受取結果が不明です。同じリンクを再送せず、管理者へお問い合わせください。") from None
+    try:  # 診断用: PayPay が添えた説明文（resultMessage など）を記録する（理由を管理画面で見られるように）
+        with _ledger() as db: db.execute("UPDATE links SET accept_message=?, accept_at=? WHERE digest=?",(_reply_message(reply),time.time(),digest))
+    except Exception:
+        pass
     try:  # 診断用: 受け取りPOSTの応答コードだけを記録
         rc = reply.get("header", {}).get("resultCode") if isinstance(reply, dict) and isinstance(reply.get("header"), dict) else None
         rc = rc if isinstance(rc, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,40}", rc) else "-"
@@ -893,7 +926,7 @@ async def _confirm_once(code: str, purchase_id: str, amount: int | None, force_l
         raise PayPayError("not_found", "確認できる送金リンクがありません。")
     digest = hashlib.sha256(code.encode()).hexdigest()
     with _ledger() as db:
-        row = db.execute("SELECT order_id, state, receiver FROM links WHERE digest=?", (digest,)).fetchone()
+        row = db.execute("SELECT order_id, state, receiver, accept_status, accept_at FROM links WHERE digest=?", (digest,)).fetchone()
     if not row or row["order_id"] != purchase_id:
         raise PayPayError("not_found", "この注文の送金記録が見つかりません。")
     if row["state"] == "paid":
@@ -948,6 +981,10 @@ async def _confirm_once(code: str, purchase_id: str, amount: int | None, force_l
                 verified = _verify_link(body, amount)  # 金額・期限・送金者などを最初と同じ基準で再確認
                 if verified["blocked"]:   # ブロックの印が「解除済み（False）」と確かめられないうちは受け取らない
                     raise PayPayError("temporary_hold", "PayPay側でまだ保留中です。PayPayアプリで保留を解除すると、自動で確認して実行します。")
+                last = row["accept_status"] or ""
+                if (row["state"] == "review" and last.startswith("200/") and not last.startswith("200/S0000")
+                        and time.time() - float(row["accept_at"] or 0) < ACCEPT_RETRY_GAP):
+                    raise PayPayError("accept_retry", ACCEPT_RETRY_MSG)   # 断られた直後は続けて受け取りを試さない
                 return await _accept(session, account, code, verified, digest)
             if status in CANCELLED_STATUSES or status == "EXPIRED":
                 raise PayPayError("hold_failed", "このリンクは受け取れない状態になっています（取り消し・期限切れなど）。管理者に連絡してください。")
@@ -1313,10 +1350,18 @@ def link_diag(code: str) -> str:
         return ""
     try:
         with _ledger() as db:
-            row = db.execute("SELECT state, last_status FROM links WHERE digest=?", (hashlib.sha256(code.encode()).hexdigest(),)).fetchone()
+            row = db.execute("SELECT state, last_status, accept_status, accept_message FROM links WHERE digest=?",
+                             (hashlib.sha256(code.encode()).hexdigest(),)).fetchone()
     except Exception:
         return ""
-    return f"{row['state']} / {row['last_status'] or '-'}" if row else ""
+    if not row:
+        return ""
+    out = f"{row['state']} / {row['last_status'] or '-'}"
+    if row["accept_status"] and row["accept_status"] not in (row["last_status"] or ""):
+        out += f" / 受取: {row['accept_status']}"
+    if row["accept_message"]:
+        out += f" / PayPayの説明: 「{row['accept_message']}」"
+    return out
 
 
 def mark_paid_by_admin(code: str, purchase_id: str):

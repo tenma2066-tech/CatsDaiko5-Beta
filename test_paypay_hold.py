@@ -237,9 +237,26 @@ class HoldReleaseTests(unittest.TestCase):
         with G._ledger() as db:
             row = db.execute("SELECT state, last_status FROM links").fetchone()
         self.assertEqual((row["state"], row["last_status"]), ("review", "accept:200/S9999/-"))
+        soon = FakePayPay(gets=[link_body()], posts=[OK_REPLY])         # 断られた直後は続けて受け取りを試さない
+        with self.assertRaises(G.PayPayError) as e2:
+            self.run_with(soon, G.confirm_received("abcDEF123456", "order-r", AMOUNT))
+        self.assertEqual((e2.exception.code, soon.post_calls), ("accept_retry", 0))
+        with G._ledger() as db:                                         # 5分たった
+            db.execute("UPDATE links SET accept_at=accept_at-?", (G.ACCEPT_RETRY_GAP + 1,))
         again = FakePayPay(gets=[link_body()], posts=[OK_REPLY])        # 次の確認：まだ未受取 → 受け取り直す
         self.assertTrue(self.run_with(again, G.confirm_received("abcDEF123456", "order-r", AMOUNT)))
         self.assertEqual(again.post_calls, 1)
+
+    def test_paypay_reason_is_recorded_for_admin(self):
+        rejected = {"header": {"resultCode": "S9999", "resultMessage": "現在この操作は\nご利用いただけません"},
+                    "error": {"displayErrorResponse": {"title": "エラー", "description": "時間をおいてお試しください"}}, "payload": None}
+        with self.assertRaises(G.PayPayError):
+            self.run_with(FakePayPay(gets=[link_body(), link_body()], posts=[rejected]), G.receive_payment("abcDEF123456", AMOUNT, "order-m"))
+        label = G.link_diag("abcDEF123456")
+        self.assertIn("accept:200/S9999/-", label)
+        self.assertIn("PayPayの説明: 「現在この操作は ご利用いただけません / エラー / 時間をおいてお試しください」", label)
+        self.assertEqual(G._reply_message(None), "")
+        self.assertEqual(G._reply_message({"header": {"resultCode": "S0000"}}), "")
 
     def test_s9999_but_already_received_is_not_received_twice(self):
         rejected = {"header": {"resultCode": "S9999"}, "payload": None}

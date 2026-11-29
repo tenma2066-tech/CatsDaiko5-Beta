@@ -114,7 +114,10 @@ class HoldEndToEnd(unittest.TestCase):
         self.assertEqual((code, j["code"], j["hold"], j["wait"], self.state()), (402, "accept_retry", True, "check", "hold"), j)
         mine = {o["order"]: o for o in self.c.get("/api/orders/mine").get_json()["orders"]}
         self.assertEqual(mine[self.oid]["wait"], "check")
-        self.assertEqual(A._recheck_and_start(self.oid, "auto"), "started")   # 次の確認で受け取り直す
+        self.assertEqual(A._recheck_and_start(self.oid, "auto"), "wait:accept_retry")   # 直後は続けて叩かない
+        self.assertEqual(self.pp.posts, 1)
+        with patch.object(G, "ACCEPT_RETRY_GAP", 0):
+            self.assertEqual(A._recheck_and_start(self.oid, "auto"), "started")   # 間をおいて受け取り直す
         self.assertEqual((self.state(), self.pp.posts, len(self.started)), ("started", 2, 1))
 
     def test_rejected_then_really_held_shows_release_guide(self):
