@@ -23,7 +23,7 @@ from discord import app_commands
 
 import puni_service
 import tsum_service
-from discord_free import core, records, support, terms
+from discord_free import core, qa, records, support, terms
 from discord_shop.bot import load_config
 
 log = logging.getLogger("discord_free")
@@ -50,6 +50,53 @@ def panel_text(game: str, kyash_ready: bool) -> str:
             "・進み具合は「🔄 自分の状況」で確認できます\n"
             "・前に買ったクーポン（10%引き・期間チケットなど）も使えます（支払い画面の「🎟 クーポンを使う」）\n"
             "・ご利用の前に「📜 利用規約」をお読みください（注文した時点で同意したものとみなします）")
+
+
+# ================================================================ お問い合わせ（AI がすぐ答える）
+QA_PANEL_TEXT = ("## 💬 お問い合わせ\n"
+                 "「💬 質問する」を押して質問を書くと、**AI がすぐにお答えします**（あなたにしか見えません）。\n"
+                 "・使い方・料金・クーポン・支払い・進み具合など、なんでもどうぞ\n"
+                 "・返金や不具合など、人の確認が必要なときは「🎫 人に相談（チケット）」から管理者に直接どうぞ\n"
+                 "⚠️ 引継ぎコード・暗証番号・パスワードは書かないでください")
+
+
+class QAPanel(discord.ui.View):
+    """お問い合わせパネル（置く用・常駐用で共通。押したときの処理を必ず持たせる）。"""
+
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="💬 質問する", style=discord.ButtonStyle.primary, custom_id="free:qa:ask")
+    async def ask(self, interaction: discord.Interaction, _b):
+        await interaction.response.send_modal(QuestionModal())
+
+    @discord.ui.button(label="🎫 人に相談（チケット）", style=discord.ButtonStyle.secondary, custom_id="free:qa:ticket")
+    async def ticket(self, interaction: discord.Interaction, _b):
+        await interaction.client.ticket_begin(interaction)
+
+
+class QuestionModal(discord.ui.Modal, title="お問い合わせ"):
+    question = discord.ui.TextInput(label="質問（300文字まで）", style=discord.TextStyle.paragraph, max_length=300)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await interaction.client.qa_ask(interaction, str(self.question.value))
+
+
+def qa_followup_view() -> discord.ui.View:
+    v = discord.ui.View(timeout=1800)
+    a = discord.ui.Button(label="💬 続けて質問", style=discord.ButtonStyle.primary)
+
+    async def ask(ia: discord.Interaction):
+        await ia.response.send_modal(QuestionModal())
+    a.callback = ask
+    t = discord.ui.Button(label="🎫 人に相談（チケット）", style=discord.ButtonStyle.secondary)
+
+    async def ticket(ia: discord.Interaction):
+        await ia.client.ticket_begin(ia)
+    t.callback = ticket
+    v.add_item(a)
+    v.add_item(t)
+    return v
 
 
 # ================================================================ 代行実績・感想
@@ -502,7 +549,9 @@ class FreeBot(discord.Client):
         self.tree = app_commands.CommandTree(self)
         self.active: dict[int, tuple[str, str]] = {}   # 利用者 → ("job"|"order", ID)（同一セッション中のみ）
         self.free_jobs: dict[str, int] = {}            # 無料で始めたジョブ → 利用者
+        self.qa_hist: dict[int, tuple[float, list]] = {}   # お問い合わせの会話（利用者 → (最後の時刻, [{role, text}])）
         self._refreshed = False
+        self._qa_hits: dict[int, list[float]] = {}
 
     async def setup_hook(self):
         self.add_view(PersistentPanel())
@@ -512,6 +561,7 @@ class FreeBot(discord.Client):
         self.add_view(BuyPanel())
         self.add_view(RecordPanel())
         self.add_view(support.VerifyPanel())
+        self.add_view(QAPanel())
 
         @self.tree.command(name="free-setup", description="無料代行パネルを、いまのチャンネルに置く（管理者だけ）")
         @app_commands.describe(game="このチャンネルで受け付けるゲーム")
@@ -535,6 +585,12 @@ class FreeBot(discord.Client):
                 return await interaction.response.send_message(DENIED, ephemeral=True)
             await self.place_panel(interaction, "admin", "管理パネル",
                                    note="\n⚠️ 管理者用の非公開チャンネルに置いてください（ボタンは管理者しか押せませんが、中身は見えます）。")
+
+        @self.tree.command(name="qa-setup", description="お問い合わせ（AIがすぐ答える）パネルを、いまのチャンネルに置く（管理者だけ）")
+        async def qa_setup(interaction: discord.Interaction):
+            if interaction.user.id not in self.cfg.owners:
+                return await interaction.response.send_message(DENIED, ephemeral=True)
+            await self.place_panel(interaction, "qa", "お問い合わせパネル")
 
         @self.tree.command(name="record-setup", description="代行実績パネルを、いまのチャンネルに置く（管理者だけ）")
         async def record_setup(interaction: discord.Interaction):
@@ -593,6 +649,8 @@ class FreeBot(discord.Client):
             return support.status_text(*self.support_status()), None
         if kind == "shop":
             return buy_text(self.free.A), BuyPanel()
+        if kind == "qa":
+            return QA_PANEL_TEXT, QAPanel()
         if kind == "record":
             return await asyncio.to_thread(records.panel_text), RecordPanel()
         if kind == "verify":
@@ -825,6 +883,24 @@ class FreeBot(discord.Client):
             return "隠していたチャンネルはありません。"
         n = await support.ungate_all(guild, role)
         return f"🔓 隠すのをやめました：{n}件（だれでも見えるように戻しました）。認証パネルとロールはそのまま残っています。"
+
+    # ---- お問い合わせ（AI）
+    QA_LIMIT, QA_WINDOW, QA_KEEP = 12, 600, 1800   # 10分で12問まで（前のお店と同じ）・会話は30分で忘れる
+
+    async def qa_ask(self, interaction: discord.Interaction, question: str):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        uid, now = interaction.user.id, time.time()
+        hits = [t for t in self._qa_hits.get(uid, []) if now - t < self.QA_WINDOW]
+        if len(hits) >= self.QA_LIMIT:
+            return await interaction.followup.send("質問が続いています。少し時間をおいてからお試しください。", ephemeral=True)
+        self._qa_hits[uid] = hits + [now]
+        last, hist = self.qa_hist.get(uid, (0.0, []))
+        if now - last > self.QA_KEEP:
+            hist = []
+        text = await asyncio.to_thread(qa.answer, self.free.A, self.free, uid, question, hist, self.active.get(uid))
+        hist = (hist + [{"role": "user", "text": question}, {"role": "assistant", "text": text}])[-12:]
+        self.qa_hist[uid] = (now, hist)
+        await interaction.followup.send(f"💬 **質問**：{question[:200]}\n\n{text}", ephemeral=True, view=qa_followup_view())
 
     # ---- 実績・感想
     async def show_records(self, interaction: discord.Interaction):

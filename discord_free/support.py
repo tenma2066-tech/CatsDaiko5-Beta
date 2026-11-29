@@ -200,7 +200,7 @@ def status_text(key: str, ts=None) -> str:
 
 
 def ticket_panel_text(key: str = "open", ts=None) -> str:
-    return ("## 🎫 お問い合わせ\n"
+    return ("## 🎫 チケット（個別に相談）\n"
             f"いまの対応状況：{status_line(key, ts)}\n\n"
             "下の「🎫 チケットを作成」を押すと、**あなたと管理者だけが見られる専用チャンネル**ができます。\n"
             "注文のトラブル・返金のご相談・ご質問などは、そこで個別に対応します。\n"

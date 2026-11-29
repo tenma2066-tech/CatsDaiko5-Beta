@@ -612,5 +612,109 @@ class Verify(unittest.TestCase):
             self.assertEqual(sorted(p.all()), [(1, 10, "record"), (2, 20, "verify")])
 
 
+class QA(unittest.TestCase):
+    """お問い合わせ（AI）。AI は呼ばずに、返事の形だけ偽物にする。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.free = core.Free(A, core.DailyStore(os.path.join(self.tmp.name, "f.json")), {OWNER})
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _client(self, *, text="", stop="end_turn", exc=None):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+        c = MagicMock()
+        if exc is not None:
+            c.messages.create.side_effect = exc
+        else:
+            c.messages.create.return_value = SimpleNamespace(stop_reason=stop, content=[SimpleNamespace(type="text", text=text)])
+        return c
+
+    def test_no_key_falls_back_to_ticket(self):
+        from discord_free import qa
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": ""}):
+            self.assertEqual(qa.answer(A, self.free, U1, "無料って何回？", []), qa.FALLBACK)
+        self.assertEqual(qa.answer(A, self.free, U1, "   ", []), "質問を入力してください。")
+
+    def test_answers_and_failures(self):
+        import anthropic
+        import httpx2
+
+        from discord_free import qa
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test"}):
+            c = self._client(text="100円以内なら1日1回無料です。")
+            with patch.object(anthropic, "Anthropic", return_value=c):
+                self.assertIn("1日1回無料", qa.answer(A, self.free, U1, "無料は？", [{"role": "user", "text": "こんにちは"},
+                                                                                {"role": "assistant", "text": "どうぞ"}]))
+                kw = c.messages.create.call_args.kwargs
+                self.assertEqual(kw["model"], __import__("qa_bot").MODEL)
+                self.assertEqual([m["role"] for m in kw["messages"]], ["user", "assistant", "user"])   # 会話の続き
+                self.assertIn("今日の無料：まだ使える", kw["system"])                                      # 本人の状況
+            with patch.object(anthropic, "Anthropic", return_value=self._client(stop="refusal", text="x")):
+                self.assertEqual(qa.answer(A, self.free, U1, "q", []), qa.FALLBACK)                    # 断られたら人へ
+            err = anthropic.APIConnectionError(request=httpx2.Request("POST", "https://api.anthropic.com/v1/messages"))
+            with patch.object(anthropic, "Anthropic", return_value=self._client(exc=err)):
+                self.assertEqual(qa.answer(A, self.free, U1, "q", []), qa.FALLBACK)                    # 通信エラー
+            with patch.object(anthropic, "Anthropic", return_value=self._client(text="途中まで", stop="max_tokens")):
+                self.assertIn("続き", qa.answer(A, self.free, U1, "q", []))
+
+    def test_prompt_is_for_discord_not_the_closed_web_shop(self):
+        from discord_free import qa
+        p = qa.system_prompt(A)
+        for word in ("Kyash", "1日1回まで無料", "🎟 クーポンを使う", "🎫 人に相談", "コインMAX"):
+            self.assertIn(word, p)
+        for web in ("/nyanko", "PayPay の送金リンク", "注文番号で呼び戻"):
+            self.assertNotIn(web, p)                                              # 閉じた Web のお店の手順は書かない
+        self.assertIn("管理者", qa.status_text(self.free, OWNER, None))
+        self.free.store.take(U1)
+        self.assertIn("もう使った", qa.status_text(self.free, U1, None))
+
+    def test_ask_keeps_history_and_limits_rate(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from discord_free import bot as B
+        fake = SimpleNamespace(_qa_hits={}, qa_hist={}, free=self.free, active={},
+                               QA_LIMIT=2, QA_WINDOW=600, QA_KEEP=1800)
+
+        def ia():
+            return SimpleNamespace(user=SimpleNamespace(id=U1), response=SimpleNamespace(defer=AsyncMock()),
+                                   followup=SimpleNamespace(send=AsyncMock()))
+
+        async def run():
+            with patch("discord_free.qa.answer", return_value="こたえ") as ans:
+                for q in ("1つ目", "2つ目"):
+                    await B.FreeBot.qa_ask(fake, ia(), q)
+                self.assertEqual(len(ans.call_args.args[4]), 2)                    # 2問目には1問目の会話が付く
+                third = ia()
+                await B.FreeBot.qa_ask(fake, third, "3つ目")
+                self.assertIn("続いています", third.followup.send.await_args.args[0])   # 連投は止める
+                self.assertEqual(ans.call_count, 2)
+        asyncio.run(run())
+
+    def test_panel_buttons(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from discord_free import bot as B
+
+        async def run():
+            ia = SimpleNamespace(client=SimpleNamespace(ticket_begin=AsyncMock()), response=SimpleNamespace(send_modal=AsyncMock()))
+            ask, ticket = B.QAPanel().children
+            await ask.callback(ia)
+            await ticket.callback(ia)
+            self.assertIsInstance(ia.response.send_modal.await_args.args[0], B.QuestionModal)
+            ia.client.ticket_begin.assert_awaited_once()
+        asyncio.run(run())
+        with tempfile.TemporaryDirectory() as d:
+            p = core.PanelStore(d + "/p.json")
+            p.put(1, 10, "qa")
+            self.assertEqual(p.all(), [(1, 10, "qa")])
+
+
 if __name__ == "__main__":
     unittest.main()
