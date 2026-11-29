@@ -18,6 +18,9 @@
                    starting: "開始処理中", started: "実行中", done: "完了", dead: "自動では確認できませんでした" };
   var HOLD_MSG = "保留中です。送金した方がアプリで保留を解除する（Kyashは明細に反映される）と、自動で確認して実行します。" +
                  "同じリンクを送り直したり、再送金したりしないでください。この画面は閉じても大丈夫です。";
+  var CHECK_MSG = "お支払いの受け取りを確認しています（保留ではありません。お客さまの操作は不要です）。" +
+                  "同じリンクを送り直したり、再送金したりしないでください。この画面は閉じても大丈夫です。";
+  var payWait = "hold";   /* hold＝お客さんが保留を解除する／check＝お客さんの操作は不要 */
   var WAITING = ["hold", "paying", "starting"];
   /* ほかの画面の注文番号を入れたときの行き先 */
   function homeOf(o) {
@@ -84,8 +87,8 @@
     /* ---------- 支払いパネル ---------- */
     var linkField = function () { return $("#payLink").closest("label"); };
     /* state … unpaid＝リンクを貼る／paid＝支払い済み（再送金なしで開始）／hold＝保留（確認だけ） */
-    function openPay(order, amount, state, coupons) {
-      payOrder = order; payAmount = amount; state = state || "unpaid";
+    function openPay(order, amount, state, coupons, wait) {
+      payOrder = order; payAmount = amount; state = state || "unpaid"; payWait = wait === "check" ? "check" : "hold";
       var fresh = state === "unpaid";
       $("#payYen").textContent = yen(amount);
       $("#payOrderNo").textContent = "注文番号：" + order + "（控えておくと、別の端末からも続きを見られます）";
@@ -93,8 +96,8 @@
       $("#payGo").disabled = false;
       $("#payGo").textContent = fresh ? "支払って実行する" : state === "paid" ? "実行を開始する（再送金なし）" : "今すぐ確認する";
       $("#payCancel").textContent = state === "hold" ? "閉じる（確認は続きます）" : fresh ? "やめる" : "閉じる";
-      $("#payErr").textContent = state === "hold" ? HOLD_MSG : state === "paid" ? "お支払いは確認済みです。ボタンを押すと実行を開始します。" : "";
-      if (window.HoldGuide) { if (state === "hold") HoldGuide.show($("#payErr")); else HoldGuide.hide(); }   /* 保留の解除のしかた */
+      $("#payErr").textContent = state === "hold" ? (payWait === "check" ? CHECK_MSG : HOLD_MSG) : state === "paid" ? "お支払いは確認済みです。ボタンを押すと実行を開始します。" : "";
+      if (window.HoldGuide) { if (state === "hold") HoldGuide.show($("#payErr"), payWait); else HoldGuide.hide(); }   /* 保留の解除のしかた */
       var c = $("#payCoupon");
       if (c) { c.hidden = !(coupons && coupons.length); c.textContent = (coupons || []).map(function (b) { return "🎟 " + b.label + "：" + yen(b.unit); }).join("\n"); }
       $("#payPanel").hidden = false; document.body.style.overflow = "hidden";
@@ -111,7 +114,7 @@
         if (window.Human) window.Human.reset();   /* 確認の印は1回しか使えない */
         if (!r.ok) {
           $("#payErr").textContent = j.error || "決済を確認できませんでした。";
-          if (j.hold) { openPay(payOrder, payAmount, "hold"); return; }   /* PayPay 側の保留：同じリンクを送り直さない */
+          if (j.hold) { openPay(payOrder, payAmount, "hold", null, j.wait); return; }   /* PayPay 側の保留：同じリンクを送り直さない */
           if (j.code === "started") { closePay(); return; }
           if (j.paid) {   /* 支払いは済んでいて、開始だけできなかった（待機枠がいっぱいなど）→ 再送金なしで押し直せる */
             linkField().hidden = true; $("#payInfo").hidden = true; btn.textContent = "実行を開始する（再送金なし）";
@@ -185,7 +188,7 @@
           d.append(b);
         } else if (["unpaid", "hold", "paid"].includes(o.state)) {
           b.textContent = o.state === "paid" ? (o.resume ? "続きから実行する" : "実行を開始する") : o.state === "hold" ? "状況を確認する" : "支払い画面を開く";
-          b.addEventListener("click", function () { openPay(o.order, o.amount, o.state); });
+          b.addEventListener("click", function () { openPay(o.order, o.amount, o.state, null, o.wait); });
           d.append(b);
         }
         /* 完了・停止・未払いは、本人が一覧から消せる（表示だけ・管理台帳には残る） */
@@ -202,6 +205,7 @@
       /* 開いたままの支払いパネルの注文が、もう先へ進んでいる（別のタブ・管理者の操作）→ 古い画面を残さない */
       if (mine && !$("#payPanel").hidden) {
         if (mine.state !== "hold" && window.HoldGuide) HoldGuide.hide();
+        else if (mine.state === "hold" && mine.wait && mine.wait !== payWait && !$("#payGo").disabled) openPay(mine.order, mine.amount, "hold", null, mine.wait);
         if (mine.state === "done" || mine.state === "started") { $("#payPanel").hidden = true; document.body.style.overflow = ""; payOrder = null; }
         else if (mine.state === "dead" && !$("#payGo").disabled) {
           $("#payErr").textContent = "自動では確認できませんでした。お支払い済みの場合は、注文番号を管理者に伝えてください（再送金は不要です）。";

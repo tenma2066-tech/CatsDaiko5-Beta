@@ -1,6 +1,8 @@
 /* 「保留の解除のしかた」（にゃんこ・ツムツム・ぷにぷにの支払い画面で共通）。
    支払いが PayPay 側で保留になったとき、支払い画面の中に出す。
-   HoldGuide.show(after) … after（要素）のすぐ下に出す／HoldGuide.hide() … 消す */
+   HoldGuide.show(after, kind) … after（要素）のすぐ下に出す／HoldGuide.hide() … 消す
+   kind: "hold"（既定）＝お客さんが PayPay アプリで保留を解除する
+         "check"＝保留ではない（PayPay が一時的に受け取りを断った・結果の確認待ちなど）。お客さんの操作は不要 */
 (function () {
   "use strict";
   var ID = "holdGuide";
@@ -26,12 +28,28 @@
     box.append(sum, why, ol, warn, note);
     return box;
   }
+  function buildCheck() {
+    var box = el("div", "", "margin:10px 0 4px;padding:10px 12px;border:2px solid #16a34a;border-radius:12px;background:rgba(22,163,74,.08);text-align:left;font-size:14px;line-height:1.7");
+    box.id = ID;
+    box.append(el("p", "🕒 保留ではありません（お客さまの操作は不要です）", "margin:0 0 6px;font-weight:800;font-size:15px"));
+    box.append(el("p", "PayPay 側で、お店の受け取りの手続きが一時的に通らなかっただけです。PayPay アプリで何かする必要はありません。サーバーが自動で受け取り直して、確認でき次第そのまま実行します。", "margin:0 0 6px"));
+    var ul = el("ul", "", "margin:4px 0 0;padding-left:1.2em;font-size:13px");
+    ["同じリンクを貼り直したり、新しく送金し直したりしないでください（二重払いになります）。",
+     "この画面は閉じても大丈夫です。サーバーが確認を続けます。",
+     "PayPay アプリで「受け取り済み」になっているのに進まないときは、注文番号を添えてお店にお問い合わせください。"
+    ].forEach(function (t) { ul.append(el("li", t, "margin:2px 0")); });
+    box.append(ul);
+    return box;
+  }
   window.HoldGuide = {
-    show: function (after) {
+    show: function (after, kind) {
+      kind = kind === "check" ? "check" : "hold";
       var old = document.getElementById(ID);
-      if (old) return old;
+      if (old && old.dataset.kind === kind) return old;
+      if (old) old.remove();
       if (!after || !after.parentNode) return null;
-      var g = build(); after.parentNode.insertBefore(g, after.nextSibling); return g;
+      var g = kind === "check" ? buildCheck() : build(); g.dataset.kind = kind;
+      after.parentNode.insertBefore(g, after.nextSibling); return g;
     },
     hide: function () { var g = document.getElementById(ID); if (g) g.remove(); }
   };

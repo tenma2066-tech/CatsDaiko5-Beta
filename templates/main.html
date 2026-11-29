@@ -818,7 +818,7 @@ details.more > summary small{font-size:12.5px;color:var(--muted)}
 <div class="toast" id="toast" hidden></div>
 
 <script src="/static/paymethods.js?v=1" data-methods="{{ pay_methods() }}"></script>
-<script src="/static/holdguide.js?v=1"></script>
+<script src="/static/holdguide.js?v=2"></script>
 <script src="/static/review.js?v=4"></script>
 <script>
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
@@ -1865,9 +1865,9 @@ function payError(j,fallback,lv){
   $('#payErrHint').textContent=(m[1]||'')+(()=>{ const m=(j&&j.code==='amount_mismatch'&&j.error)?j.error.match(/（(リンク[^）]*)）/):null; return m?' ['+m[1]+']':''; })();
   $('#payErr').dataset.lv=lv||'bad'; $('#payErr').hidden=false;
 }
-function openPay(id,amount,breakdown,skipped,state){
+function openPay(id,amount,breakdown,skipped,state,wait){
   watchOrders(true);
-  payOrder=id; $('#payOrderNo').textContent=id; $('#payOrderShort').textContent=id;   /* 省略せずに出す（コピーできない端末でも、書き写して「注文番号」欄に入れられる） */ payDead=false; setHold(false); $('#payPanel').hidden=false; $('#payErr').hidden=true; $('#payLink').value='';
+  payOrder=id; $('#payOrderNo').textContent=id; $('#payOrderShort').textContent=id;   /* 省略せずに出す（コピーできない端末でも、書き写して「注文番号」欄に入れられる） */ payDead=false; payWait=wait||'hold'; setHold(false); $('#payPanel').hidden=false; $('#payErr').hidden=true; $('#payLink').value='';
   $('#payAmount').textContent=Number(amount).toLocaleString('ja-JP');
   const ul=$('#payList'); ul.textContent='';
   (breakdown||[]).forEach(r=>{ const li=document.createElement('li'); li.textContent=r.label+' '+r.count+'件 × '+r.unit+'円'; ul.append(li); });
@@ -1878,15 +1878,15 @@ function openPay(id,amount,breakdown,skipped,state){
   else if(state==='paid'){ $('#payLinkField').hidden=true; $('#paySteps').hidden=true; $('#payGo').textContent='支払い済み・実行を開始'; $('#payInfo').textContent='支払いは確認済みです。ボタンを押すと実行を開始します（再送金は不要です）。'; }
   else setTimeout(()=>$('#payLink').focus(),50);
 }
-let holdTimer=null, holdTries=0;
+let holdTimer=null, holdTries=0, payWait='hold';   /* payWait: hold＝お客さんが保留を解除する／check＝お客さんの操作は不要 */
 function setHold(on){
-  if(window.HoldGuide){ if(on) HoldGuide.show($('#payInfo')); else HoldGuide.hide(); }   /* 保留の解除のしかた */
+  if(window.HoldGuide){ if(on) HoldGuide.show($('#payInfo'),payWait); else HoldGuide.hide(); }   /* 保留の解除のしかた（保留でなければ「操作は不要」） */
   $('#payLinkField').hidden=on; $('#payGo').textContent=on?'今すぐ確認する':'支払って実行する'; $('#paySteps').hidden=on;
-  if(on) $('#payInfo').textContent='保留中です。送金した方がアプリで保留を解除（承認）する（Kyashは明細に反映される）と、自動で確認して実行します。同じリンクを送り直したり、再送金したりしないでください。この画面を閉じても、サーバーが確認を続けます。あとで同じブラウザで開けば、結果（引継ぎコード）を見られます。';
+  if(on) $('#payInfo').textContent=payWait==='check'?'お支払いの受け取りを確認しています（保留ではありません）。お客さまの操作は不要です。同じリンクを送り直したり、再送金したりしないでください。この画面を閉じても、サーバーが確認を続けます。あとで同じブラウザで開けば、結果（引継ぎコード）を見られます。':'保留中です。送金した方がアプリで保留を解除（承認）する（Kyashは明細に反映される）と、自動で確認して実行します。同じリンクを送り直したり、再送金したりしないでください。この画面を閉じても、サーバーが確認を続けます。あとで同じブラウザで開けば、結果（引継ぎコード）を見られます。';
   $('#payCancel').textContent=on?'閉じる（確認は続きます）':'やめる';
   if(!on){ clearInterval(holdTimer); holdTimer=null; holdTries=0; return; }
   if(holdTimer) return; /* すでに自動確認中（回数は引き継ぐ） */
-  holdTimer=setInterval(()=>{ if(!payOrder||payDead||$('#payPanel').hidden||++holdTries>20){ clearInterval(holdTimer); holdTimer=null; if(holdTries>20) $('#payInfo').textContent='保留の解除を待っています。サーバーが引き続き自動で確認します（この画面は閉じても大丈夫です）。解除したあとすぐ進めたいときは「今すぐ確認する」を押してください。'; return; } if(!$('#payGo').disabled) $('#payGo').click(); },45000);
+  holdTimer=setInterval(()=>{ if(!payOrder||payDead||$('#payPanel').hidden||++holdTries>20){ clearInterval(holdTimer); holdTimer=null; if(holdTries>20) $('#payInfo').textContent=payWait==='check'?'受け取りの確認を待っています。サーバーが引き続き自動で確認します（この画面は閉じても大丈夫です）。':'保留の解除を待っています。サーバーが引き続き自動で確認します（この画面は閉じても大丈夫です）。解除したあとすぐ進めたいときは「今すぐ確認する」を押してください。'; return; } if(!$('#payGo').disabled) $('#payGo').click(); },45000);
 }
 function closePay(){ if(window.HoldGuide) HoldGuide.hide(); setTimeout(loadResume,300); clearInterval(holdTimer); holdTimer=null; payOrder=null; $('#payPanel').hidden=true; document.body.style.overflow=''; }
 $('#payCancel').addEventListener('click',()=>{ closePay(); show('confirm'); });
@@ -1906,7 +1906,7 @@ $('#payGo').addEventListener('click',async()=>{
           if(o){ closePay(); setRunning(true); show('status'); jobStart=Date.now(); watch(o.job); return; } }catch(e){}
       }
       payError(j,'決済を確認できませんでした');
-      if(j.hold){ setHold(true); $('#payErr').dataset.lv='wait'; btn.disabled=false; return; }
+      if(j.hold){ if(j.wait) payWait=j.wait; setHold(true); $('#payErr').dataset.lv='wait'; btn.disabled=false; return; }
       if(['dead','order_missing','started'].includes(j.code)){ payDead=true; return; }
       btn.disabled=false; return;
     }
@@ -2042,7 +2042,8 @@ async function loadResume(quiet){
       show('status'); openDone({result:saved.result,clone:saved.clone,coupon:saved.coupon_issued}); keepResult('o:'+saved.order,{result:saved.result,clone:saved.clone});
     }
     // 支払い画面を開いている注文が「支払い済み」になった → その場で開始ボタンに切り替える
-    if(payOrder){ const me=list.find(o=>o.order===payOrder); if(me&&me.state==='paid'&&!$('#payPanel').hidden&&$('#payGo').textContent!=='支払い済み・実行を開始'){ payDead=false; clearInterval(holdTimer); holdTimer=null; if(window.HoldGuide) HoldGuide.hide(); $('#payLinkField').hidden=true; $('#paySteps').hidden=true; $('#payGo').disabled=false; $('#payGo').textContent='支払い済み・実行を開始'; $('#payErr').hidden=true; $('#payInfo').textContent='お支払いが確認できました。ボタンを押すと実行を開始します（再送金は不要です）。'; } }
+    if(payOrder){ const me=list.find(o=>o.order===payOrder); if(me&&me.state==='hold'&&me.wait&&me.wait!==payWait&&!$('#payPanel').hidden&&$('#payLinkField').hidden){ payWait=me.wait; setHold(true); if(window.HoldGuide) HoldGuide.show($('#payInfo'),payWait); }   /* 保留の種類が変わった（例：一時エラー→本当の保留） */
+      if(me&&me.state==='paid'&&!$('#payPanel').hidden&&$('#payGo').textContent!=='支払い済み・実行を開始'){ payDead=false; clearInterval(holdTimer); holdTimer=null; if(window.HoldGuide) HoldGuide.hide(); $('#payLinkField').hidden=true; $('#paySteps').hidden=true; $('#payGo').disabled=false; $('#payGo').textContent='支払い済み・実行を開始'; $('#payErr').hidden=true; $('#payInfo').textContent='お支払いが確認できました。ボタンを押すと実行を開始します（再送金は不要です）。'; } }
     watchOrders(list.some(o=>['unpaid','hold','paid','dead','starting','paying'].includes(o.state)||(o.state==='started'&&o.job)));
     applyMaint(j.maint,list.some(o=>o.state!=='unpaid'));
     const box=$('#resumeList'); box.textContent='';
@@ -2072,7 +2073,7 @@ async function loadResume(quiet){
         box.append(row);   /* サーバーが確認・開始している最中（数秒）。押せるものは出さない */
       }else{
         const b=el('button','btn',o.state==='paid'?(o.retry?'同じ内容でもう一度実行':'実行を開始する'):o.state==='hold'?'状況を確認する':'支払い画面を開く'); b.type='button';
-        b.addEventListener('click',()=>openPay(o.order,o.amount,o.breakdown,o.skipped,o.state));
+        b.addEventListener('click',()=>openPay(o.order,o.amount,o.breakdown,o.skipped,o.state,o.wait));
         row.append(b); if(o.state==='unpaid') addDel(o,row); box.append(row);
         if(o.state==='paid'&&o.retry) box.append(el('p','note','前回は実行できませんでした。お支払いは有効です（再送金は不要）。引継ぎコードなどを直したい場合は、入力し直して「決済して実行」を押すと、この支払いがそのまま使われます（同じ金額以下のとき。安くなる場合は、充てるかどうかを先に確認します）。'));
       }
@@ -2093,7 +2094,7 @@ $('#claimGo').addEventListener('click',async()=>{
     closeHelp(); $('#claimNo').value=''; loadResume();
     if(j.state==='done'&&j.locked){ rvOpen({order:j.order},()=>loadResume()); }   /* 完了注文で、評価がまだ → 送るとコードが届く */
     else if(j.state==='done'&&j.result){ show('status'); openDone({result:j.result,clone:j.clone,coupon:j.coupon_issued}); }  /* 完了注文：コードを表示 */
-    else if(['unpaid','hold','paid'].includes(j.state)){ openPay(j.order,j.amount,j.breakdown,j.skipped,j.state); }  /* 支払い系だけ支払い画面 */
+    else if(['unpaid','hold','paid'].includes(j.state)){ openPay(j.order,j.amount,j.breakdown,j.skipped,j.state,j.wait); }  /* 支払い系だけ支払い画面 */
     else { toast('注文を呼び戻しました'); }   /* dead など：一覧に表示 */
   }catch(e){ toast('接続できませんでした'); }
 });

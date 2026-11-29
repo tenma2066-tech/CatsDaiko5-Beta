@@ -411,6 +411,8 @@ def _parse_time(value):
         return dt if dt.tzinfo else None
     except ValueError: return None
 
+ACCEPT_RETRY_MSG = ("PayPay側で受け取りが一時的に通りませんでした（保留ではありません。お客さまの操作は必要ありません）。"
+                    "自動でもう一度受け取りを試みます。同じリンクを送り直したり、再送金したりしないでください。")
 LINK_BLOCKED_MSG = ("このリンクはPayPay側で保留中です。送金した方のPayPayアプリで保留を解除してください。"
                     "解除されると自動で確認して実行します（もう一度押したり、再送金したりする必要はありません）。")
 
@@ -566,6 +568,20 @@ async def _fresh_account(force: bool = False, manual: bool = False):
         _save_account(account)
     return account
 
+async def _link_blocked_now(session, account, code) -> bool:
+    """リンクがいま送金側で保留（ブロック中）か。確かめられなければ False（＝保留とは言わない）。"""
+    try:
+        async with session.get(LINK_CHECK_ENDPOINT, params={"verificationCode": code, "client_uuid": account["uuid"]}) as r:
+            if r.status != 200:
+                return False
+            body = await r.json(content_type=None)
+        payload = body.get("payload") if isinstance(body, dict) else None
+        info = payload.get("pendingP2PInfo") if isinstance(payload, dict) else None
+        return bool(isinstance(info, dict) and payload.get("orderStatus") == "PENDING" and info.get("isLinkBlocked") is True)
+    except Exception:  # noqa: BLE001  見直しは案内のためだけ。失敗しても受け取りの判断は変えない
+        return False
+
+
 async def _accept(session, account, code, verified, digest):
     """受け取りPOST。成功で digest を返す。保留/不明は台帳を更新して PayPayError。自動で再試行しない。"""
     payload={"requestAt":verified["request_at"],"orderId":verified["order_id"],"requestId":verified["request_id"],
@@ -599,6 +615,15 @@ async def _accept(session, account, code, verified, digest):
         raise PayPayError("accept_uncertain","受取結果を記録できませんでした。同じリンクを再送せず、少し待ってから「今すぐ確認する」を押してください。") from None
     if ok:
         return digest
+    rc_now = reply["header"].get("resultCode") if isinstance(reply, dict) and isinstance(reply.get("header"), dict) else None
+    if state == "review" and status_code == 200 and isinstance(rc_now, str) and rc_now and rc_now != "S0000":
+        # PayPay がはっきり「受け取れなかった」と返した（S9999 など）。このあと送金側が保留になることもあるので、
+        # その場でリンクを1回だけ見直して、保留（お客さんが解除する）か、一時的に断られただけ（お客さんの操作は不要）かを分ける。
+        # 次の確認では、まずリンクの状態を見る（受け取り済みなら入金扱い・まだなら受け取りをやり直す）ので、二重には受け取らない。
+        if await _link_blocked_now(session, account, code):
+            with _ledger() as db: db.execute("UPDATE links SET state='pending' WHERE digest=?",(digest,))
+            raise PayPayError("temporary_hold", LINK_BLOCKED_MSG)
+        raise PayPayError("accept_retry", ACCEPT_RETRY_MSG)
     raise PayPayError("temporary_hold" if state=="pending" else "accept_unconfirmed",
                       "PayPay側で一時保留です。状態を確認するまで再送金しないでください。" if state=="pending"
                       else "受取結果を確定できません。再購入せず管理者へお問い合わせください。")

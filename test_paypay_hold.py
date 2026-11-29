@@ -217,14 +217,37 @@ class HoldReleaseTests(unittest.TestCase):
     def test_real_world_hold_blocked_then_success(self):
         """本番の記録どおり: 受け取りが確定せず→ 未受取＋ブロック中 → 解除後は自動で SUCCESS。"""
         unconfirmed = {"header": {"resultCode": "S9999"}, "payload": None}
-        with self.assertRaises(G.PayPayError) as e:
-            self.run_with(FakePayPay(gets=[link_body()], posts=[unconfirmed]), G.receive_payment("abcDEF123456", AMOUNT, "order-b"))
-        self.assertEqual(e.exception.code, "accept_unconfirmed")
+        with self.assertRaises(G.PayPayError) as e:   # S9999 の直後にリンクを見直す → 送金側が保留 → 「保留」として案内
+            self.run_with(FakePayPay(gets=[link_body(), self.blocked_body()], posts=[unconfirmed]), G.receive_payment("abcDEF123456", AMOUNT, "order-b"))
+        self.assertEqual(e.exception.code, "temporary_hold")
         fake = FakePayPay(gets=[self.blocked_body()], posts=[])
         with self.assertRaises(G.PayPayError) as e:  # ブロック中は「まだ保留」。注文を止めない
             self.run_with(fake, G.confirm_received("abcDEF123456", "order-b", AMOUNT))
         self.assertEqual((e.exception.code, fake.post_calls), ("temporary_hold", 0))
         self.assertTrue(self.run_with(FakePayPay(gets=[link_body("SUCCESS")], posts=[]), G.confirm_received("abcDEF123456", "order-b", AMOUNT)))
+
+    def test_s9999_without_hold_is_retry_not_hold(self):
+        """S9999 で受け取りが断られ、送金側は保留ではない → accept_retry（お客さんの操作は不要）。次の確認で受け取り直す。"""
+        rejected = {"header": {"resultCode": "S9999"}, "payload": None}
+        fake = FakePayPay(gets=[link_body(), link_body()], posts=[rejected])
+        with self.assertRaises(G.PayPayError) as e:
+            self.run_with(fake, G.receive_payment("abcDEF123456", AMOUNT, "order-r"))
+        self.assertEqual((e.exception.code, fake.post_calls), ("accept_retry", 1))
+        self.assertIn("保留ではありません", e.exception.message)
+        with G._ledger() as db:
+            row = db.execute("SELECT state, last_status FROM links").fetchone()
+        self.assertEqual((row["state"], row["last_status"]), ("review", "accept:200/S9999/-"))
+        again = FakePayPay(gets=[link_body()], posts=[OK_REPLY])        # 次の確認：まだ未受取 → 受け取り直す
+        self.assertTrue(self.run_with(again, G.confirm_received("abcDEF123456", "order-r", AMOUNT)))
+        self.assertEqual(again.post_calls, 1)
+
+    def test_s9999_but_already_received_is_not_received_twice(self):
+        rejected = {"header": {"resultCode": "S9999"}, "payload": None}
+        with self.assertRaises(G.PayPayError):
+            self.run_with(FakePayPay(gets=[link_body(), link_body()], posts=[rejected]), G.receive_payment("abcDEF123456", AMOUNT, "order-s"))
+        done = FakePayPay(gets=[link_body("SUCCESS")], posts=[])           # じつは受け取れていた → POST せず入金扱い
+        self.assertTrue(self.run_with(done, G.confirm_received("abcDEF123456", "order-s", AMOUNT)))
+        self.assertEqual(done.post_calls, 0)
 
     def test_pasting_same_link_again_in_same_order_is_recognised(self):
         self._held("order-p")

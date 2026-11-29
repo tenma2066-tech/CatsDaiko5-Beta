@@ -4180,8 +4180,14 @@ LISTED = VISIBLE + ("paying", "starting")
 FORGETTABLE = ("done", "dead", "unpaid")
 
 
+def _wait_of(o: dict) -> str | None:
+    """保留中の注文の案内の種類：hold＝お客さんが PayPay アプリで保留を解除する／check＝お客さんの操作は不要。"""
+    return (o.get("wait") or "hold") if o.get("state") == "hold" else None
+
+
 def _public_order(order_id: str, o: dict) -> dict:
     return {"order": order_id, "amount": o["amount"], "state": o["state"], "created": int(o["created"]), "retry": bool(o.get("retry")),
+            "wait": _wait_of(o),
             "tsum": (o.get("job") or {}).get("mode") == "tsum",   # ツムツム代行の注文（画面が別なので区別する）
             "puni": (o.get("job") or {}).get("mode") == "puni",   # ぷにぷに代行の注文
             "product": (o.get("product") or {}).get("type"),       # チケット・支援BOX（代行ではない買い物）
@@ -4889,12 +4895,23 @@ def _adopt_existing_link(order_id: str, order: dict) -> None:
             o["link_code"] = None
 
 
-RECHECK_WAIT = ("temporary_hold", "link_blocked", "accept_uncertain", "accept_unconfirmed", "still_pending", "link_network", "link_check",
+RECHECK_WAIT = ("temporary_hold", "link_blocked", "accept_retry", "accept_uncertain", "accept_unconfirmed", "still_pending", "link_network", "link_check",
                 "rate_limited", "paypay_unavailable", "session_rejected", "login_required", "otp_required", "cookie_missing",
                 "oauth_rejected", "oauth_network", "oauth_response", "runtime_store", "account_unreadable", "missing_key", "invalid_key", "egress_unreadable",
                 "ky_network", "ky_unavailable", "ky_rate_limited", "ky_busy", "ky_login_required", "ky_verify_required", "ky_unconfirmed")
 # Kyash: 受け取りの結果を明細で確かめられていない（自動で確認を続ける）
-HOLDISH = ("temporary_hold", "accept_uncertain", "accept_unconfirmed", "ky_unconfirmed", "link_blocked")
+HOLDISH = ("temporary_hold", "accept_uncertain", "accept_unconfirmed", "ky_unconfirmed", "link_blocked", "accept_retry")
+# 「保留」の注文のうち、お客さんが PayPay アプリで保留を解除する必要があるもの（解除のしかたを見せる）。
+# それ以外（PayPay が一時的に受け取りを断った・結果が不明・Kyash の明細待ち）は、お客さんの操作は要らない。
+PAYER_HOLD = ("temporary_hold", "link_blocked")
+
+
+def _note_wait(order: dict, code: str) -> None:
+    """保留の種類を注文に控える（画面の案内を分けるため）。待ちの種類が分からないエラーでは変えない。"""
+    if code in PAYER_HOLD:
+        order["wait"] = "hold"
+    elif code in HOLDISH:
+        order["wait"] = "check"
 
 
 def _release_unused_coupon(order_id: str, order: dict) -> None:
@@ -4923,6 +4940,7 @@ def _recheck_and_start(order_id: str, who: str) -> str:
                 order["state"] = previous
             else:
                 order["state"] = "hold" if exc.code in RECHECK_WAIT else "dead"
+                _note_wait(order, exc.code)
             order["diag"] = f"{who}:{exc.code} {time.strftime('%m/%d %H:%M')}"
             stopped = order["state"] == "dead"
         if stopped:
@@ -5075,6 +5093,8 @@ def _pay_order(order_id: str):
             dead = mode == "recheck" and not hold
             with _orders_lock:
                 order["state"] = "dead" if dead else ("hold" if hold else "unpaid")
+                if hold:
+                    _note_wait(order, exc.code)
                 if order["state"] == "unpaid" and mode == "link":
                     # 受け付けなかったリンクは注文に残さない（残すと、でたらめなリンク1つで注文が7日残り、クーポンも押さえ続ける）
                     try:
@@ -5085,7 +5105,7 @@ def _pay_order(order_id: str):
                 order["diag"] = f"{exc.code} {time.strftime('%m/%d %H:%M')}"
             if dead:
                 _release_unused_coupon(order_id, order)
-            return jsonify(error=exc.message, code=exc.code, hold=hold, uncertain=hold), 402
+            return jsonify(error=exc.message, code=exc.code, hold=hold, uncertain=hold, wait=_wait_of(order) if hold else None), 402
         except Exception:
             _log_orders.exception("unexpected error while confirming payment")
             with _orders_lock:

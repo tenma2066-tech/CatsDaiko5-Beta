@@ -49,6 +49,9 @@ class ScriptedPayPay:
 
     def post(self, *a, **k):
         self.posts += 1
+        if getattr(self, "reject", 0):   # PayPay が受け取りを一時的に断る（S9999）。リンクはそのまま
+            self.reject -= 1
+            return StatusResp(200, {"header": {"resultCode": "S9999"}, "payload": None})
         if self.phase == "fresh":      # 最初の受け取り → 保留（確定しない応答）
             self.phase = "blocked"
             return StatusResp(200, {"header": {"resultCode": "S5000"}, "payload": None})
@@ -103,6 +106,28 @@ class HoldEndToEnd(unittest.TestCase):
         code, j = self.pay()
         self.assertEqual((code, j["hold"], self.state()), (402, True, "hold"), j)
         self.assertEqual(self.pp.posts, 1)
+
+    # ---- S9999（受け取りを一時的に断られた・送金側は保留ではない）→ 「操作は不要」と案内して、自動で受け取り直す
+    def test_s9999_is_not_shown_as_payer_hold_and_retries(self):
+        self.pp.phase, self.pp.reject = "released_pending", 1
+        code, j = self.pay()
+        self.assertEqual((code, j["code"], j["hold"], j["wait"], self.state()), (402, "accept_retry", True, "check", "hold"), j)
+        mine = {o["order"]: o for o in self.c.get("/api/orders/mine").get_json()["orders"]}
+        self.assertEqual(mine[self.oid]["wait"], "check")
+        self.assertEqual(A._recheck_and_start(self.oid, "auto"), "started")   # 次の確認で受け取り直す
+        self.assertEqual((self.state(), self.pp.posts, len(self.started)), ("started", 2, 1))
+
+    def test_rejected_then_really_held_shows_release_guide(self):
+        code, j = self.pay()          # 受け取りが確定しない → その場で見直すと送金側が保留
+        self.assertEqual((j["code"], j["wait"]), ("temporary_hold", "hold"), j)
+        self.assertEqual(self.pp.posts, 1)
+
+    def test_wait_kind_follows_latest_check(self):
+        self.pp.phase, self.pp.reject = "released_pending", 1
+        self.pay()
+        self.pp.phase = "blocked"     # あとから送金側が保留になった → 解除のしかたへ切り替える
+        self.assertEqual(A._recheck_and_start(self.oid, "auto"), "wait:temporary_hold")
+        self.assertEqual(A._public_order(self.oid, A._orders[self.oid])["wait"], "hold")
 
     # ---- 0) 貼った時点ですでに保留中のリンク → 「保留」として見張る（支払い待ちに戻して30分で消さない）
     def test_blocked_at_paste_is_watched_and_continues_after_release(self):
