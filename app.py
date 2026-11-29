@@ -2198,8 +2198,10 @@ def _kyash_admin_action(action: str) -> str:
     f = request.form
     try:
         if action == "paymethods_save":
-            sw = payments.set_switches({m: f.get(m) == "1" for m in payments.METHODS})
+            sw = payments.set_switches({m: f.get(m) == "1" for m in payments.METHODS}, paypay_manual_on=f.get("paypay_manual") == "1")
             on = [payments.LABELS[m] for m in payments.METHODS if sw[m]]
+            if sw["paypay"] and payments.paypay_manual():
+                on[on.index("PayPay")] = "PayPay（手動受け取り）"
             av = payments.available()
             not_ready = [payments.LABELS[m] for m in payments.METHODS if sw[m] and not av[m]]
             return ("受け付ける決済方法を保存しました（" + ("・".join(on) if on else "どれも受け付けない") + "）。"
@@ -2805,7 +2807,7 @@ def _admin_page(msg):
         if ky.get("expires_at"):
             ky["expires_ja"] = _jst(ky["expires_at"])
         payments.forget()
-        paym = {"switch": payments.switches(), "live": payments.available()}
+        paym = {"switch": payments.switches(), "live": payments.available(), "manual": payments.paypay_manual()}
     orders = []
     if unlocked:
         _gc_orders()
@@ -2822,7 +2824,12 @@ def _admin_page(msg):
                            "created": time.strftime("%m/%d %H:%M", time.localtime(v["created"])),
                            "diag": v.get("diag", ""), "ledger": paypay_gateway.link_diag(v.get("link_code") or ""),
                            "provider": payments.LABELS[payments.provider_of(v.get("link_code"))] if v.get("link_code") else "",
-                           "has_link": bool(v.get("link_code")), "superseded": str(v.get("diag", "")).startswith("superseded")})
+                           "has_link": bool(v.get("link_code")), "superseded": str(v.get("diag", "")).startswith("superseded"),
+                           "manual": v["state"] == "hold" and v.get("wait") == "manual",
+                           "link_url": (f"https://pay.paypay.ne.jp/{v['link_code']}" if v.get("link_code")
+                                        and payments.provider_of(v.get("link_code")) == "paypay" else "")})
+            if orders[-1]["manual"]:
+                orders[-1]["state_ja"] = "手動受け取り待ち"
     history, hist_user = [], (request.args.get("user", "") or "").strip()[:80]
     if unlocked:
         _reconcile_orders()
@@ -4235,7 +4242,8 @@ FORGETTABLE = ("done", "dead", "unpaid")
 
 
 def _wait_of(o: dict) -> str | None:
-    """保留中の注文の案内の種類：hold＝お客さんが PayPay アプリで保留を解除する／check＝お客さんの操作は不要。"""
+    """保留中の注文の案内の種類：hold＝お客さんが PayPay アプリで保留を解除する／check＝お客さんの操作は不要／
+    manual＝お店（管理者）が受け取るのを待っている。"""
     return (o.get("wait") or "hold") if o.get("state") == "hold" else None
 
 
@@ -4949,12 +4957,12 @@ def _adopt_existing_link(order_id: str, order: dict) -> None:
             o["link_code"] = None
 
 
-RECHECK_WAIT = ("temporary_hold", "link_blocked", "accept_retry", "accept_uncertain", "accept_unconfirmed", "still_pending", "link_network", "link_check",
+RECHECK_WAIT = ("temporary_hold", "link_blocked", "accept_retry", "manual_wait", "accept_uncertain", "accept_unconfirmed", "still_pending", "link_network", "link_check",
                 "rate_limited", "paypay_unavailable", "session_rejected", "login_required", "otp_required", "cookie_missing",
                 "oauth_rejected", "oauth_network", "oauth_response", "runtime_store", "account_unreadable", "missing_key", "invalid_key", "egress_unreadable", "egress_unavailable",
                 "ky_network", "ky_unavailable", "ky_rate_limited", "ky_busy", "ky_login_required", "ky_verify_required", "ky_unconfirmed")
 # Kyash: 受け取りの結果を明細で確かめられていない（自動で確認を続ける）
-HOLDISH = ("temporary_hold", "accept_uncertain", "accept_unconfirmed", "ky_unconfirmed", "link_blocked", "accept_retry")
+HOLDISH = ("temporary_hold", "accept_uncertain", "accept_unconfirmed", "ky_unconfirmed", "link_blocked", "accept_retry", "manual_wait")
 # 「保留」の注文のうち、お客さんが PayPay アプリで保留を解除する必要があるもの（解除のしかたを見せる）。
 # それ以外（PayPay が一時的に受け取りを断った・結果が不明・Kyash の明細待ち）は、お客さんの操作は要らない。
 PAYER_HOLD = ("temporary_hold", "link_blocked")
@@ -4964,6 +4972,8 @@ def _note_wait(order: dict, code: str) -> None:
     """保留の種類を注文に控える（画面の案内を分けるため）。待ちの種類が分からないエラーでは変えない。"""
     if code in PAYER_HOLD:
         order["wait"] = "hold"
+    elif code == "manual_wait":
+        order["wait"] = "manual"   # 手動受け取り：管理者が PayPay アプリで受け取るのを待つ
     elif code in HOLDISH:
         order["wait"] = "check"
 
@@ -5041,7 +5051,10 @@ def _hold_due(now: float) -> list:
         for k, o in _orders.items():
             if o["state"] != "hold" or not o.get("link_code") or now - o["created"] >= HOLD_WATCH_DAYS * 86400:
                 continue
-            late = now - (o.get("hold_checked") or 0) - _hold_interval(now - o["created"])
+            gap = _hold_interval(now - o["created"])
+            if o.get("wait") == "manual":   # 手動受け取りの待ち：管理者がアプリで受け取ったかを、1分ごとに見るだけ
+                gap = max(gap, 60)
+            late = now - (o.get("hold_checked") or 0) - gap
             if late >= 0:
                 due.append((-late, o["created"], k))
         targets = [k for _, _, k in sorted(due)[:HOLD_PER_TICK]]
@@ -5139,7 +5152,7 @@ def _pay_order(order_id: str):
         except paypay_gateway.PayPayError as exc:
             # 待てば直るもの（PayPay側の保留・混雑・通信、こちらのPayPay接続切れなど）
             WAITING = RECHECK_WAIT
-            if not (mode == "recheck" and exc.code in WAITING):
+            if not (mode == "recheck" and exc.code in WAITING) and exc.code != "manual_wait":
                 _note_fail("paypay:" + order_id)
             hold = bool(order.get("link_code")) and (exc.code in HOLDISH or (mode == "recheck" and exc.code in WAITING))
             # 再確認（同じリンク）で、待てば直る種類以外のエラー → 自動では進められないので管理者確認へ。

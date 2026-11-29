@@ -602,6 +602,12 @@ def _parse_time(value):
         return dt if dt.tzinfo else None
     except ValueError: return None
 
+MANUAL_MSG = ("送金リンクを受け付けました。お店でお支払いを確認してから実行します（確認でき次第、自動で始まります）。"
+              "この画面は閉じても大丈夫です。同じリンクを送り直したり、再送金したりしないでください。")
+# 手動受け取りの形で、リンクの確認（GET）が一時的にできなかったとき：確かめないまま管理者に回す（管理者がアプリで金額を見て受け取る）
+MANUAL_TRANSIENT = {"session_rejected", "login_required", "otp_required", "cookie_missing", "oauth_rejected", "oauth_network",
+                    "oauth_response", "link_network", "link_check", "paypay_unavailable", "rate_limited", "egress_unavailable",
+                    "egress_unreadable", "runtime_store", "account_unreadable", "missing_key", "invalid_key", "relogin_blocked"}
 ACCEPT_RETRY_MSG = ("PayPay側で受け取りが一時的に通りませんでした（保留ではありません。お客さまの操作は必要ありません）。"
                     "自動でもう一度受け取りを試みます。同じリンクを送り直したり、再送金したりしないでください。")
 LINK_BLOCKED_MSG = ("このリンクはPayPay側で保留中です。送金した方のPayPayアプリで保留を解除してください。"
@@ -697,7 +703,7 @@ def _ledger():
                           at REAL NOT NULL, state TEXT, text TEXT)""")
             db.execute("CREATE INDEX IF NOT EXISTS order_events_order ON order_events(order_id)")
             for column in ("receiver TEXT", "last_status TEXT", "amount INTEGER", "used INTEGER", "sender_id TEXT", "sender_name TEXT", "accept_status TEXT",
-                           "provider TEXT", "extra TEXT", "accept_message TEXT", "accept_at REAL"):
+                           "provider TEXT", "extra TEXT", "accept_message TEXT", "accept_at REAL", "manual INTEGER"):
                 try:
                     db.execute("ALTER TABLE links ADD COLUMN " + column)
                 except sqlite3.OperationalError:
@@ -852,7 +858,7 @@ async def _accept(session, account, code, verified, digest):
                       "PayPay側で一時保留です。状態を確認するまで再送金しないでください。" if state=="pending"
                       else "受取結果を確定できません。再購入せず管理者へお問い合わせください。")
 
-async def _receive_once(code: str, amount: int, purchase_id: str, force_login: bool):
+async def _receive_once(code: str, amount: int, purchase_id: str, force_login: bool, manual: bool = False):
     with _LOCK:
         account = await _fresh_account(force=force_login)
         referer=f"https://www.paypay.ne.jp/app/p2p/{code}?pid=SMS&link_key={code}&af_dp=paypay%3A%2F%2Fpending%2Fdetail%3Fsource%3Dsns_link"
@@ -880,15 +886,31 @@ async def _receive_once(code: str, amount: int, purchase_id: str, force_login: b
                 try: db.execute("INSERT INTO links(digest,order_id,state,created,receiver,amount,sender_id,sender_name) VALUES(?,?,?,?,?,?,?,?)",(digest,purchase_id,"attempted",time.time(),verified["receiver"],amount,verified["sender_id"],verified["sender_name"]))
                 except sqlite3.IntegrityError:
                     raise PayPayError("duplicate","このリンクまたは注文はすでに使用済みです。新しい送金リンクを作ってください。") from None
+            if manual:   # 手動受け取り：お店は受け取らない（管理者が PayPay アプリで受け取ってから実行する）
+                with _ledger() as db: db.execute("UPDATE links SET manual=1 WHERE digest=?",(digest,))
             if verified["blocked"]:
                 # 貼った時点ですでに保留中：この注文のリンクとして記録し（受け取りはまだしない）、保留として見張る。
                 # 解除されると、再確認（confirm_received）が受け取りまで進める
                 with _ledger() as db: db.execute("UPDATE links SET state='pending', last_status='blocked_at_paste' WHERE digest=?",(digest,))
                 raise PayPayError("link_blocked", LINK_BLOCKED_MSG)
+            if manual:
+                with _ledger() as db: db.execute("UPDATE links SET state='pending', last_status='manual' WHERE digest=?",(digest,))
+                raise PayPayError("manual_wait", MANUAL_MSG)
             return await _accept(session, account, code, verified, digest)
 
 
-async def receive_payment(raw_link: str, amount: int, purchase_id: str):
+def _register_manual_unverified(code: str, amount: int, purchase_id: str) -> None:
+    """リンクの確認ができないまま、手動受け取りの待ちとして台帳に載せる（同じリンクを別の注文に使わせない）。"""
+    digest = hashlib.sha256(code.encode()).hexdigest()
+    with _ledger() as db:
+        try:
+            db.execute("INSERT INTO links(digest,order_id,state,created,amount,manual,last_status) VALUES(?,?,?,?,?,?,?)",
+                       (digest, purchase_id, "pending", time.time(), amount, 1, "manual_unverified"))
+        except sqlite3.IntegrityError:
+            raise PayPayError("duplicate", "このリンクまたは注文はすでに使用済みです。新しい送金リンクを作ってください。") from None
+
+
+async def receive_payment(raw_link: str, amount: int, purchase_id: str, manual: bool = False):
     code = _normalize_link(raw_link)
     if not code: raise _link_problem(raw_link)
     # このリンクをすでに受け付けたことがあるか、先に台帳で確認する。
@@ -897,27 +919,33 @@ async def receive_payment(raw_link: str, amount: int, purchase_id: str):
         known = db.execute("SELECT order_id FROM links WHERE digest=?", (hashlib.sha256(code.encode()).hexdigest(),)).fetchone()
     if known:
         if known["order_id"] == purchase_id:
-            return await confirm_received(code, purchase_id, amount)
+            return await confirm_received(code, purchase_id, amount, manual)
         raise PayPayError("duplicate", "このリンクは以前の注文で使われています。")
     try:
-        return await _receive_once(code, amount, purchase_id, False)
+        try:
+            return await _receive_once(code, amount, purchase_id, False, manual)
+        except PayPayError as exc:
+            if exc.code != "session_rejected":
+                raise
+        # リンク確認（GET）でセッションを拒否された → ログインし直してもう一度だけ（受け取りPOSTの前なので安全）
+        return await _receive_once(code, amount, purchase_id, True, manual)
     except PayPayError as exc:
-        if exc.code != "session_rejected":
-            raise
-    # リンク確認（GET）でセッションを拒否された → ログインし直してもう一度だけ（受け取りPOSTの前なので安全）
-    return await _receive_once(code, amount, purchase_id, True)
+        if manual and exc.code in MANUAL_TRANSIENT:
+            _register_manual_unverified(code, amount, purchase_id)
+            raise PayPayError("manual_wait", MANUAL_MSG) from None
+        raise
 
 
-async def confirm_received(code: str, purchase_id: str, amount: int | None = None):
+async def confirm_received(code: str, purchase_id: str, amount: int | None = None, manual: bool = False):
     try:
-        return await _confirm_once(code, purchase_id, amount, False)
+        return await _confirm_once(code, purchase_id, amount, False, manual)
     except PayPayError as exc:
         if exc.code != "session_rejected":
             raise
-    return await _confirm_once(code, purchase_id, amount, True)
+    return await _confirm_once(code, purchase_id, amount, True, manual)
 
 
-async def _confirm_once(code: str, purchase_id: str, amount: int | None, force_login: bool):
+async def _confirm_once(code: str, purchase_id: str, amount: int | None, force_login: bool, manual: bool = False):
     """保留・結果不明になった注文の再確認。新しいリンクは受け付けず、その注文で最初に送られたリンクだけを扱う。
     - COMPLETED（受け取り済み）→ 支払い済み
     - PENDING（送金者が保留を解除した等で、まだ受け取っていない）→ 金額等を再検証してもう一度受け取る
@@ -926,7 +954,7 @@ async def _confirm_once(code: str, purchase_id: str, amount: int | None, force_l
         raise PayPayError("not_found", "確認できる送金リンクがありません。")
     digest = hashlib.sha256(code.encode()).hexdigest()
     with _ledger() as db:
-        row = db.execute("SELECT order_id, state, receiver, accept_status, accept_at FROM links WHERE digest=?", (digest,)).fetchone()
+        row = db.execute("SELECT order_id, state, receiver, accept_status, accept_at, manual FROM links WHERE digest=?", (digest,)).fetchone()
     if not row or row["order_id"] != purchase_id:
         raise PayPayError("not_found", "この注文の送金記録が見つかりません。")
     if row["state"] == "paid":
@@ -965,6 +993,9 @@ async def _confirm_once(code: str, purchase_id: str, amount: int | None, force_l
                 receiver = payload.get("receiver") if isinstance(payload.get("receiver"), dict) else {}
                 got = receiver.get("externalId")
                 expected = row["receiver"]
+                if row["manual"] and not expected:
+                    # 確かめないまま受け付けた手動のリンク：誰が受け取ったか照らし合わせられないので、管理者の「支払い済みにする」を待つ
+                    raise PayPayError("manual_wait", MANUAL_MSG)
                 if got and expected and str(got) != str(expected):
                     with _ledger() as db:
                         db.execute("UPDATE links SET state='review' WHERE digest=?", (digest,))
@@ -977,6 +1008,8 @@ async def _confirm_once(code: str, purchase_id: str, amount: int | None, force_l
                 if info.get("isLinkBlocked") is True:
                     # 保留中（未受取＋ブロック中）。解除されるまで待つ。解除後は自動で入金済み（SUCCESS）になるか、もう一度受け取れる。
                     raise PayPayError("temporary_hold", "PayPay側でまだ保留中です。PayPayアプリで保留を解除すると、自動で確認して実行します。")
+            if status == "PENDING" and (row["manual"] or manual):
+                raise PayPayError("manual_wait", MANUAL_MSG)   # 手動受け取り：お店からは受け取らない
             if status == "PENDING" and amount is not None:
                 verified = _verify_link(body, amount)  # 金額・期限・送金者などを最初と同じ基準で再確認
                 if verified["blocked"]:   # ブロックの印が「解除済み（False）」と確かめられないうちは受け取らない

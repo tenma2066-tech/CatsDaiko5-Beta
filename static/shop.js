@@ -20,6 +20,8 @@
                  "同じリンクを送り直したり、再送金したりしないでください。この画面は閉じても大丈夫です。";
   var CHECK_MSG = "お支払いの受け取りを確認しています（保留ではありません。お客さまの操作は不要です）。" +
                   "同じリンクを送り直したり、再送金したりしないでください。この画面は閉じても大丈夫です。";
+  var MANUAL_MSG = "送金リンクを受け付けました。お店でお支払いを確認してから実行します（確認でき次第、自動で始まります）。" +
+                   "同じリンクを送り直したり、再送金したりしないでください。この画面は閉じても大丈夫です。";
   var payWait = "hold";   /* hold＝お客さんが保留を解除する／check＝お客さんの操作は不要 */
   var WAITING = ["hold", "paying", "starting"];
   /* ほかの画面の注文番号を入れたときの行き先 */
@@ -88,7 +90,7 @@
     var linkField = function () { return $("#payLink").closest("label"); };
     /* state … unpaid＝リンクを貼る／paid＝支払い済み（再送金なしで開始）／hold＝保留（確認だけ） */
     function openPay(order, amount, state, coupons, wait) {
-      payOrder = order; payAmount = amount; state = state || "unpaid"; payWait = wait === "check" ? "check" : "hold";
+      payOrder = order; payAmount = amount; state = state || "unpaid"; payWait = wait === "check" || wait === "manual" ? wait : "hold";
       var fresh = state === "unpaid";
       $("#payYen").textContent = yen(amount);
       $("#payOrderNo").textContent = "注文番号：" + order + "（控えておくと、別の端末からも続きを見られます）";
@@ -96,7 +98,7 @@
       $("#payGo").disabled = false;
       $("#payGo").textContent = fresh ? "支払って実行する" : state === "paid" ? "実行を開始する（再送金なし）" : "今すぐ確認する";
       $("#payCancel").textContent = state === "hold" ? "閉じる（確認は続きます）" : fresh ? "やめる" : "閉じる";
-      $("#payErr").textContent = state === "hold" ? (payWait === "check" ? CHECK_MSG : HOLD_MSG) : state === "paid" ? "お支払いは確認済みです。ボタンを押すと実行を開始します。" : "";
+      $("#payErr").textContent = state === "hold" ? (payWait === "manual" ? MANUAL_MSG : payWait === "check" ? CHECK_MSG : HOLD_MSG) : state === "paid" ? "お支払いは確認済みです。ボタンを押すと実行を開始します。" : "";
       if (window.HoldGuide) { if (state === "hold") HoldGuide.show($("#payErr"), payWait); else HoldGuide.hide(); }   /* 保留の解除のしかた */
       var c = $("#payCoupon");
       if (c) { c.hidden = !(coupons && coupons.length); c.textContent = (coupons || []).map(function (b) { return "🎟 " + b.label + "：" + yen(b.unit); }).join("\n"); }

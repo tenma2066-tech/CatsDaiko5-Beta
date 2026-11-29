@@ -132,6 +132,61 @@ class HoldEndToEnd(unittest.TestCase):
         self.assertEqual(A._recheck_and_start(self.oid, "auto"), "wait:temporary_hold")
         self.assertEqual(A._public_order(self.oid, A._orders[self.oid])["wait"], "hold")
 
+    # ---- 手動受け取り：お店は受け取らず、管理者がアプリで受け取ってから実行する
+    def manual_on(self):
+        p = patch.object(A.payments, "paypay_manual", return_value=True)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_manual_mode_never_posts_and_waits_for_admin(self):
+        self.manual_on()
+        code, j = self.pay()
+        self.assertEqual((code, j["code"], j["hold"], j["wait"], self.state()), (402, "manual_wait", True, "manual", "hold"), j)
+        self.assertEqual(self.pp.posts, 0)                                   # 受け取りPOSTは送らない
+        self.assertEqual(A._orders[self.oid]["link_code"], CODE)
+        mine = {o["order"]: o for o in self.c.get("/api/orders/mine").get_json()["orders"]}
+        self.assertEqual(mine[self.oid]["wait"], "manual")
+        for _ in range(3):                                                   # 何度確認しても受け取らない・止めない
+            self.assertEqual(A._recheck_and_start(self.oid, "auto"), "wait:manual_wait")
+        self.assertEqual((self.state(), self.pp.posts, len(self.started)), ("hold", 0, 0))
+        self.assertEqual(G.link_diag(CODE).split(" / ")[0], "pending")
+        # 同じリンクを別の注文に使わせない
+        other = self.c.post("/run", json={"items": ["XP"], "subs": ["全キャラレベルMAX"]}).get_json()["order"]
+        self.pay(oid=other)
+        self.assertNotIn(self.state(other), ("paid", "started"))
+
+    def test_switching_to_manual_stops_retries_of_rejected_orders(self):
+        self.pp.phase, self.pp.reject = "released_pending", 1
+        self.pay()                                                           # 自動の形で S9999 → 待ち
+        self.manual_on()
+        with patch.object(G, "ACCEPT_RETRY_GAP", 0):
+            self.assertEqual(A._recheck_and_start(self.oid, "auto"), "wait:manual_wait")
+        self.assertEqual((self.pp.posts, A._orders[self.oid]["wait"]), (1, "manual"))   # もう受け取りPOSTはしない
+
+    def test_manual_mode_auto_starts_after_admin_receives_in_app(self):
+        self.manual_on()
+        self.pay()
+        self.pp.phase = "success"                                            # 管理者が PayPay アプリで受け取った
+        self.assertEqual(A._recheck_and_start(self.oid, "auto"), "started")
+        self.assertEqual((self.state(), self.pp.posts, len(self.started)), ("started", 0, 1))
+
+    def test_manual_mode_when_link_check_fails_still_goes_to_admin(self):
+        self.manual_on()
+        self.pp.phase = "down"                                               # PayPay に確認できない
+        code, j = self.pay()
+        self.assertEqual((j["code"], j["wait"], self.state()), ("manual_wait", "manual", "hold"), j)
+        self.pp.phase = "success"                                            # 誰が受け取ったか照らし合わせられない → 管理者の操作を待つ
+        self.assertEqual(A._recheck_and_start(self.oid, "auto"), "wait:manual_wait")
+        self.assertEqual(len(self.started), 0)
+
+    def test_manual_mode_rejects_wrong_amount_up_front(self):
+        self.manual_on()
+        with patch.object(self.pp, "amount", self.pp.amount + 1):
+            code, j = self.pay()
+        self.assertEqual(code, 402)
+        self.assertNotEqual(j["code"], "manual_wait")
+        self.assertEqual(self.state(), "unpaid")
+
     # ---- 0) 貼った時点ですでに保留中のリンク → 「保留」として見張る（支払い待ちに戻して30分で消さない）
     def test_blocked_at_paste_is_watched_and_continues_after_release(self):
         self.pp.phase = "blocked"

@@ -818,7 +818,7 @@ details.more > summary small{font-size:12.5px;color:var(--muted)}
 <div class="toast" id="toast" hidden></div>
 
 <script src="/static/paymethods.js?v=1" data-methods="{{ pay_methods() }}"></script>
-<script src="/static/holdguide.js?v=2"></script>
+<script src="/static/holdguide.js?v=3"></script>
 <script src="/static/review.js?v=4"></script>
 <script>
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
@@ -1882,11 +1882,11 @@ let holdTimer=null, holdTries=0, payWait='hold';   /* payWait: hold＝お客さ�
 function setHold(on){
   if(window.HoldGuide){ if(on) HoldGuide.show($('#payInfo'),payWait); else HoldGuide.hide(); }   /* 保留の解除のしかた（保留でなければ「操作は不要」） */
   $('#payLinkField').hidden=on; $('#payGo').textContent=on?'今すぐ確認する':'支払って実行する'; $('#paySteps').hidden=on;
-  if(on) $('#payInfo').textContent=payWait==='check'?'お支払いの受け取りを確認しています（保留ではありません）。お客さまの操作は不要です。同じリンクを送り直したり、再送金したりしないでください。この画面を閉じても、サーバーが確認を続けます。あとで同じブラウザで開けば、結果（引継ぎコード）を見られます。':'保留中です。送金した方がアプリで保留を解除（承認）する（Kyashは明細に反映される）と、自動で確認して実行します。同じリンクを送り直したり、再送金したりしないでください。この画面を閉じても、サーバーが確認を続けます。あとで同じブラウザで開けば、結果（引継ぎコード）を見られます。';
+  if(on) $('#payInfo').textContent=payWait==='manual'?'送金リンクを受け付けました。お店でお支払いを確認してから実行します（確認でき次第、自動で始まります）。同じリンクを送り直したり、再送金したりしないでください。この画面を閉じても大丈夫です。':payWait==='check'?'お支払いの受け取りを確認しています（保留ではありません）。お客さまの操作は不要です。同じリンクを送り直したり、再送金したりしないでください。この画面を閉じても、サーバーが確認を続けます。あとで同じブラウザで開けば、結果（引継ぎコード）を見られます。':'保留中です。送金した方がアプリで保留を解除（承認）する（Kyashは明細に反映される）と、自動で確認して実行します。同じリンクを送り直したり、再送金したりしないでください。この画面を閉じても、サーバーが確認を続けます。あとで同じブラウザで開けば、結果（引継ぎコード）を見られます。';
   $('#payCancel').textContent=on?'閉じる（確認は続きます）':'やめる';
   if(!on){ clearInterval(holdTimer); holdTimer=null; holdTries=0; return; }
   if(holdTimer) return; /* すでに自動確認中（回数は引き継ぐ） */
-  holdTimer=setInterval(()=>{ if(!payOrder||payDead||$('#payPanel').hidden||++holdTries>20){ clearInterval(holdTimer); holdTimer=null; if(holdTries>20) $('#payInfo').textContent=payWait==='check'?'受け取りの確認を待っています。サーバーが引き続き自動で確認します（この画面は閉じても大丈夫です）。':'保留の解除を待っています。サーバーが引き続き自動で確認します（この画面は閉じても大丈夫です）。解除したあとすぐ進めたいときは「今すぐ確認する」を押してください。'; return; } if(!$('#payGo').disabled) $('#payGo').click(); },45000);
+  holdTimer=setInterval(()=>{ if(!payOrder||payDead||$('#payPanel').hidden||++holdTries>20){ clearInterval(holdTimer); holdTimer=null; if(holdTries>20) $('#payInfo').textContent=payWait==='manual'?'お店でお支払いを確認しています。確認でき次第、自動で始まります（この画面は閉じても大丈夫です）。':payWait==='check'?'受け取りの確認を待っています。サーバーが引き続き自動で確認します（この画面は閉じても大丈夫です）。':'保留の解除を待っています。サーバーが引き続き自動で確認します（この画面は閉じても大丈夫です）。解除したあとすぐ進めたいときは「今すぐ確認する」を押してください。'; return; } if(!$('#payGo').disabled) $('#payGo').click(); },45000);
 }
 function closePay(){ if(window.HoldGuide) HoldGuide.hide(); setTimeout(loadResume,300); clearInterval(holdTimer); holdTimer=null; payOrder=null; $('#payPanel').hidden=true; document.body.style.overflow=''; }
 $('#payCancel').addEventListener('click',()=>{ closePay(); show('confirm'); });

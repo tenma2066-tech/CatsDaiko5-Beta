@@ -41,14 +41,27 @@
     box.append(ul);
     return box;
   }
+  function buildManual() {
+    var box = el("div", "", "margin:10px 0 4px;padding:10px 12px;border:2px solid #16a34a;border-radius:12px;background:rgba(22,163,74,.08);text-align:left;font-size:14px;line-height:1.7");
+    box.id = ID;
+    box.append(el("p", "🧾 送金リンクを受け付けました（お店で確認中）", "margin:0 0 6px;font-weight:800;font-size:15px"));
+    box.append(el("p", "お店がお支払いを確認してから実行します。確認でき次第、自動で始まります。お客さまの操作は必要ありません。", "margin:0 0 6px"));
+    var ul = el("ul", "", "margin:4px 0 0;padding-left:1.2em;font-size:13px");
+    ["同じリンクを貼り直したり、新しく送金し直したりしないでください（二重払いになります）。",
+     "送金を取り消さないでください（取り消すと、このご注文は進みません）。",
+     "この画面は閉じても大丈夫です。あとで同じブラウザで開けば、結果を見られます。"
+    ].forEach(function (t) { ul.append(el("li", t, "margin:2px 0")); });
+    box.append(ul);
+    return box;
+  }
   window.HoldGuide = {
     show: function (after, kind) {
-      kind = kind === "check" ? "check" : "hold";
+      kind = kind === "check" || kind === "manual" ? kind : "hold";
       var old = document.getElementById(ID);
       if (old && old.dataset.kind === kind) return old;
       if (old) old.remove();
       if (!after || !after.parentNode) return null;
-      var g = kind === "check" ? buildCheck() : build(); g.dataset.kind = kind;
+      var g = kind === "check" ? buildCheck() : kind === "manual" ? buildManual() : build(); g.dataset.kind = kind;
       after.parentNode.insertBefore(g, after.nextSibling); return g;
     },
     hide: function () { var g = document.getElementById(ID); if (g) g.remove(); }

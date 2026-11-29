@@ -26,27 +26,36 @@ _cache_lock = threading.Lock()
 AVAILABLE_TTL = 30
 
 
-def switches() -> dict:
-    """管理画面のスイッチ（接続状態は見ない）。"""
+def _read() -> dict:
     try:
         with open(_FILE, encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, ValueError):
         data = {}
-    if not isinstance(data, dict):
-        data = {}
+    return data if isinstance(data, dict) else {}
+
+
+def switches() -> dict:
+    """管理画面のスイッチ（接続状態は見ない）。"""
+    data = _read()
     return {m: bool(data.get(m, _DEFAULT[m])) for m in METHODS}
 
 
-def set_switches(on: dict) -> dict:
+def paypay_manual() -> bool:
+    """PayPay を「手動で受け取る」形にしているか（お店は自動で受け取らず、管理者がアプリで受け取ってから実行する）。"""
+    return bool(_read().get("paypay_manual", False))
+
+
+def set_switches(on: dict, paypay_manual_on: bool | None = None) -> dict:
     value = {m: bool(on.get(m)) for m in METHODS}
+    value["paypay_manual"] = paypay_manual() if paypay_manual_on is None else bool(paypay_manual_on)
     os.makedirs(os.path.dirname(_FILE) or ".", exist_ok=True)
     tmp = _FILE + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(value, f)
     os.replace(tmp, _FILE)
     forget()
-    return value
+    return {m: value[m] for m in METHODS}
 
 
 def forget() -> None:
@@ -136,6 +145,8 @@ async def receive_payment(raw_link: str, amount: int, purchase_id: str):
         raise _closed_error(method)
     if method == "kyash":
         return await kyash_gateway.receive_payment(raw_link, amount, purchase_id)
+    if paypay_manual():
+        return await paypay_gateway.receive_payment(raw_link, amount, purchase_id, manual=True)
     return await paypay_gateway.receive_payment(raw_link, amount, purchase_id)
 
 
@@ -143,4 +154,7 @@ async def confirm_received(code, purchase_id: str, amount: int | None = None):
     """保留・結果不明の再確認。スイッチがオフでも行う（受け付け済みのお金を宙に浮かせない）。"""
     if provider_of(code) == "kyash":
         return await kyash_gateway.confirm_received(code, purchase_id, amount)
+    # 手動受け取りの形のあいだは、前に受け付けた注文（保留・断られた）も、お店からは受け取らない
+    if paypay_manual():
+        return await paypay_gateway.confirm_received(code, purchase_id, amount, manual=True)
     return await paypay_gateway.confirm_received(code, purchase_id, amount)

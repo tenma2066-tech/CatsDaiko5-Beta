@@ -156,6 +156,10 @@ table.price{width:100%;border-collapse:collapse;font-size:14px}.price td{padding
 <div class="order {{ 'bad' if o.state=='dead' else ('warn' if o.state in ('hold','paid') else '') }}">
 <div class="top"><span class="chip {{ 'bad' if o.state=='dead' else ('warn' if o.state in ('hold','paid') else '') }}">{{ o.state_ja }}</span><span class="chip">{{ o.created }}</span><span class="amt">{{ o.amount }}円</span></div>
 <div class="sum">{{ o.summary }}</div>
+{% if o.manual and o.link_url %}<div class="note warn">手動受け取り待ち：下の送金リンクを、受取用の PayPay アプリで受け取ってください（金額 {{ o.amount }}円 を確認）。受け取れたら「支払い済みにする」を押すと実行が始まります（アプリで受け取ると、1分ほどで自動でも始まります）。<br>
+<a class="btn pri" href="{{ o.link_url }}" target="_blank" rel="noopener noreferrer" style="display:inline-block;margin-top:6px">PayPayで開く</a>
+<code style="display:block;margin-top:6px;user-select:all;word-break:break-all">{{ o.link_url }}</code></div>
+{% elif o.link_url and o.state in ("hold", "dead") %}<div class="meta">送金リンク: <a href="{{ o.link_url }}" target="_blank" rel="noopener noreferrer">{{ o.link_url }}</a></div>{% endif %}
 <div class="meta">USERID <a href="/admin?user={{ o.uid }}#history"><code>{{ o.uid }}</code></a>　注文番号 <code>{{ o.id }}</code></div>
 <div class="meta">最後の結果: {{ o.diag or "-" }}{% if o.ledger %}　／　{{ o.provider or "PayPay" }}: {{ o.ledger }}{% endif %}{% if not o.has_link %}　／　リンク未送信{% endif %}</div>
 <form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="order" value="{{ o.id }}">
@@ -201,6 +205,7 @@ table.price{width:100%;border-collapse:collapse;font-size:14px}.price td{padding
 <p class="sub">オンにした方法のうち、受取用アカウントが接続済みのものだけがお客さんの支払い画面に出ます。お客さんが貼ったリンク（PayPay／Kyash）で、どちらで受け取るかは自動で決まります。オフにしても、受け付け済みの注文（保留中など）の確認は続けます。</p>
 <form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="paymethods_save">
 <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="paypay" value="1" {% if paym.switch and paym.switch.paypay %}checked{% endif %}> PayPay を受け付ける <span class="chip {{ 'ok' if paym.live and paym.live.paypay else '' }}">{{ 'お客さんに表示中' if paym.live and paym.live.paypay else '表示していない' }}</span></label>
+<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="paypay_manual" value="1" {% if paym.manual %}checked{% endif %}> PayPay は手動で受け取る（お店は自動で受け取らず、貼られたリンクを「未完了の注文」に出す。PayPay アプリで受け取ってから「支払い済みにする」を押すと実行します）</label>
 <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="kyash" value="1" {% if paym.switch and paym.switch.kyash %}checked{% endif %}> Kyash を受け付ける <span class="chip {{ 'ok' if paym.live and paym.live.kyash else '' }}">{{ 'お客さんに表示中' if paym.live and paym.live.kyash else '表示していない' }}</span></label>
 <button class="btn pri full">保存</button></form>
 <form method="post"><input type="hidden" name="csrf" value="{{ csrf }}">
