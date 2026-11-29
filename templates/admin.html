@@ -276,7 +276,25 @@ HTTP {{ d.http if d.http is not none else '-' }}／resultCode {{ d.rc or '-' }}{
 <label for="kylink">Kyashから届いたメール（SMS）のリンクを、開かずにコピーして貼り付け</label><input id="kylink" name="link" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false">
 <button class="btn full">確認</button></form></div>
 
-<div class="card"><h2>PayPay 受取アカウント</h2>
+<div class="card"><h2>PayPay（モバイル）受取 — 取り込み</h2>
+<p class="sub">別の管理ツールで作ったモバイル（アプリ）のトークンを取り込むと、受け取りをアプリと同じ経路（app4）で行います。Web経路（下の「受取アカウント」）が弾かれる（S9999）ときの本線です。取り込むと手動受け取りは自動に戻ります。</p>
+{% set mob = pp.mob or {} %}
+<p><span class="chip {{ 'ok' if mob.connected and not mob.error else 'bad' }}">{% if mob.error %}{{ mob.error }}{% elif mob.connected %}取り込み済み{% if mob.device_tail %}（Device …{{ mob.device_tail }}）{% endif %}{% else %}未取り込み{% endif %}</span>
+{% if mob.refreshed_ja %}<span class="chip">最終更新 {{ mob.refreshed_ja }}</span>{% endif %}{% if mob.imported_ja %}<span class="chip">取り込み {{ mob.imported_ja }}</span>{% endif %}</p>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}">
+<label for="mdu">Device-UUID</label>
+<input id="mdu" name="device_uuid" autocomplete="off" spellcheck="false" placeholder="例: b57f484e-893d-3cdb-bf3f-831525685afc">
+<label for="mat">アクセストークン (accessToken)</label>
+<input id="mat" name="access_token" type="password" autocomplete="off" spellcheck="false" placeholder="eyJ... で始まる長い文字列">
+<label for="mrt">リフレッシュトークン (refreshToken)</label>
+<input id="mrt" name="refresh_token" type="password" autocomplete="off" spellcheck="false">
+<button class="btn pri full" name="action" value="pp_mobile_import" data-confirm="このモバイルのトークンで受け取るように切り替えます。確認に成功すると、手動受け取りを解除して自動受け取りをオンに戻します。よろしいですか？">取り込んで切り替える</button>
+{% if mob.connected %}<button class="btn full" name="action" value="pp_mobile_verify" formnovalidate>🔌 いまの接続を確かめる（残高を1回見るだけ）</button>
+<button class="btn full" name="action" value="pp_mobile_clear" formnovalidate data-confirm="モバイルの取り込みを解除し、受け取りをWeb経路に戻します。よろしいですか？">取り込みを解除する</button>{% endif %}
+<p class="sub">トークンは暗号化して保存し、画面・記録には出しません。90日ほどで切れたら、取り込み直してください。</p>
+</form></div>
+
+<div class="card"><h2>PayPay 受取アカウント{% if pp.mobile %}（モバイル取り込み中は予備）{% endif %}</h2>
 <p><span class="chip {{ 'ok' if pp.ready else ('warn' if pp.connected else 'bad') }}">{% if pp.ready %}接続済み（有効）{% elif pp.connected %}接続済み（セッション期限切れ。次の決済時に再認証）{% else %}未接続{% endif %}</span></p>
 <h3>手動での更新</h3>
 <p class="sub">それぞれ別々に使えます。押したあと画面を再読み込みしても、同じ操作がもう一度送られることはありません。</p>

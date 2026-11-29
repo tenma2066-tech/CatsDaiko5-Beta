@@ -1,0 +1,233 @@
+"""モバイル（アプリ）API経由の受け取りのテスト。本物のPayPayには一切つながず、偽の応答で検証する。"""
+import asyncio
+import os
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+from cryptography.fernet import Fernet
+
+import app as A
+import payments as P
+import paypay_gateway as G
+from test_paypay_hold import AMOUNT, OK_REPLY, FakePayPay, link_body
+
+CODE = "abcDEF123456"
+AT = "eyJ" + "a" * 60
+RT = "rt_" + "b" * 60
+DU = "b57f484e-893d-3cdb-bf3f-831525685afc"
+
+
+class MFake(FakePayPay):
+    """FakePayPay を (status, body) タプル対応に（401 などを試すため）。"""
+    def _resp(self, body):
+        st = 200
+        if isinstance(body, tuple):
+            st, body = body
+
+        class R:
+            status = st
+            async def json(self, content_type=None):
+                return body
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *a):
+                return False
+        return R()
+
+
+def refresh_reply(at="new" + "A" * 40, rt="new" + "R" * 40):
+    return {"header": {"resultCode": "S0000"}, "payload": {"accessToken": at, "refreshToken": rt}}
+
+
+def balance_reply(total=5000):
+    return {"header": {"resultCode": "S0000"}, "payload": {"walletSummary": {"total": total}}}
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.p = [patch.object(G, "_MOBILE_FILE", Path(self.tmp.name) / "mobile.enc"),
+                  patch.object(G, "_EGRESS_FILE", Path(self.tmp.name) / "egress.enc"),
+                  patch.object(G, "_LEDGER_FILE", Path(self.tmp.name) / "l.sqlite3"),
+                  patch.object(G, "_ROOT", Path(self.tmp.name)),
+                  patch.dict(os.environ, {"RUNTIME_GITHUB_REPO": "", "PAYPAY_PROXY": "",
+                                          "PAYPAY_ENCRYPTION_KEY": Fernet.generate_key().decode()})]
+        for x in self.p:
+            x.start()
+
+    def tearDown(self):
+        for x in reversed(self.p):
+            x.stop()
+        self.tmp.cleanup()
+
+    def run_with(self, fake, coro):
+        with patch.object(G.aiohttp, "ClientSession", fake):
+            return asyncio.run(coro)
+
+    def imp(self, fresh=True):
+        G.set_mobile_account(AT, RT, DU)
+        if not fresh:   # トークンを「少し前のもの」にして、使う前に更新が走る状態にする
+            acc = G.mobile_account()
+            G._write_mobile(dict(acc, refreshed_at=time.time() - G.MOBILE_REFRESH_AFTER - 10))
+
+
+class Storage(Base):
+    def test_set_get_clear_and_validation(self):
+        self.assertFalse(G.mobile_saved())
+        self.assertIsNone(G.mobile_account())
+        G.set_mobile_account(AT, RT, DU)
+        acc = G.mobile_account()
+        self.assertEqual((acc["access_token"], acc["refresh_token"], acc["device_uuid"]), (AT, RT, DU))
+        self.assertTrue(G.mobile_saved())
+        self.assertNotIn(AT, G._MOBILE_FILE.read_bytes().decode("latin-1"))   # 暗号化して保存
+        self.assertEqual(G.mobile_status()["device_tail"], DU[-6:])
+        for bad in (("short", RT, DU), (AT, "x", DU), (AT, RT, "not-a-uuid"), (AT, RT, "")):
+            with self.assertRaises(G.PayPayError):
+                G.set_mobile_account(*bad)
+        G.clear_mobile_account()
+        self.assertIsNone(G.mobile_account())
+        self.assertFalse(G.mobile_status()["connected"])
+
+
+class RefreshVerify(Base):
+    def test_refresh_updates_token(self):
+        self.imp()
+        fake = MFake(gets=[], posts=[refresh_reply(at="fresh" + "T" * 40)])
+        acc = self.run_with(fake, G._mobile_refresh(G.mobile_account()))
+        self.assertEqual(acc["access_token"], "fresh" + "T" * 40)
+        self.assertEqual(G.mobile_account()["access_token"], "fresh" + "T" * 40)   # 保存される
+
+    def test_refresh_401_means_login_required(self):
+        self.imp()
+        fake = MFake(gets=[], posts=[(401, {"header": {"resultCode": "S0001"}})])
+        with self.assertRaises(G.PayPayError) as e:
+            self.run_with(fake, G._mobile_refresh(G.mobile_account()))
+        self.assertEqual(e.exception.code, "mobile_login_required")
+        self.assertIn("mobile_login_required", A.RECHECK_WAIT)
+
+    def test_verify_ok_and_fail(self):
+        self.imp()
+        fake = MFake(gets=[balance_reply(1200)], posts=[refresh_reply()])
+        res = self.run_with(fake, G.mobile_verify())
+        self.assertEqual((res["ok"], res["balance"]), (True, 1200))
+        bad = MFake(gets=[], posts=[(401, {"header": {"resultCode": "S0001"}})])
+        res = self.run_with(bad, G.mobile_verify())
+        self.assertFalse(res["ok"])
+
+
+class Receive(Base):
+    def post_and_get(self, fake):
+        # FakePayPay.post/get は dict をそのまま 200 で返す。(status, body) タプルも扱えるよう StatusResp を使う
+        return fake
+
+    def test_mobile_receive_hits_app4_and_pays(self):
+        self.imp()
+        calls = {"get": [], "post": []}
+
+        class Spy(MFake):
+            def get(self, url, *a, **k):
+                calls["get"].append(url)
+                return super().get(url, *a, **k)
+            def post(self, url, *a, **k):
+                calls["post"].append(url)
+                return super().post(url, *a, **k)
+        fake = Spy(gets=[link_body()], posts=[OK_REPLY])
+        self.assertTrue(self.run_with(fake, G.receive_payment("https://pay.paypay.ne.jp/" + CODE, AMOUNT, "order-a")))
+        self.assertTrue(any("app4.paypay.ne.jp/bff/v2/getP2PLinkInfo" in u for u in calls["get"]))
+        self.assertTrue(any("app4.paypay.ne.jp/bff/v2/acceptP2PSendMoneyLink" in u for u in calls["post"]))
+        self.assertFalse(any("www.paypay.ne.jp" in u for u in calls["get"] + calls["post"]))   # Web経路は使わない
+        with G._ledger() as db:
+            self.assertEqual(db.execute("SELECT state FROM links WHERE order_id='order-a'").fetchone()[0], "paid")
+
+    def test_mobile_accept_body_shape(self):
+        self.imp()
+        fake = MFake(gets=[link_body()], posts=[OK_REPLY])
+        self.run_with(fake, G.receive_payment(CODE, AMOUNT, "order-b"))
+        body = fake.last_json
+        self.assertEqual(set(body), {"requestId", "orderId", "verificationCode", "senderMessageId", "senderChannelUrl"})
+        self.assertEqual((body["requestId"], body["verificationCode"]), ("req-1", CODE))
+        self.assertNotIn("requestAt", body)            # モバイルは送らない
+        self.assertNotIn("client_uuid", body)
+
+    def test_mobile_refresh_runs_when_stale(self):
+        self.imp(fresh=False)
+        fake = MFake(gets=[link_body()], posts=[refresh_reply(at="z" + "Z" * 40), OK_REPLY])
+        self.assertTrue(self.run_with(fake, G.receive_payment(CODE, AMOUNT, "order-c")))
+        self.assertEqual(G.mobile_account()["access_token"], "z" + "Z" * 40)
+
+    def test_mobile_s9999_records_and_retries(self):
+        self.imp()
+        rej = {"header": {"resultCode": "S9999", "resultMessage": "x"}, "payload": None,
+               "error": {"backendResultCode": "42007011"}}
+        fake = MFake(gets=[link_body(), link_body()], posts=[rej])
+        with self.assertRaises(G.PayPayError) as e:
+            self.run_with(fake, G.receive_payment(CODE, AMOUNT, "order-d"))
+        self.assertEqual(e.exception.code, "accept_retry")
+        h = {x["order_id"]: x for x in G.held_links(open_only=False)}["order-d"]
+        self.assertEqual(h["first"]["backend"], "42007011")
+
+    def test_web_path_still_used_when_no_mobile(self):
+        # モバイル未取り込み → 従来のWeb経路（_fresh_account が web を返す）
+        with patch.object(G, "_fresh_account", AsyncMock(return_value={"mode": "web", "uuid": "u", "session_cookie": "c"})):
+            calls = []
+
+            class Spy(MFake):
+                def get(self, url, *a, **k):
+                    calls.append(url)
+                    return super().get(url, *a, **k)
+            fake = Spy(gets=[link_body()], posts=[OK_REPLY])
+            self.assertTrue(self.run_with(fake, G.receive_payment(CODE, AMOUNT, "order-w")))
+            self.assertTrue(any("www.paypay.ne.jp/app/v2/p2p-api/getP2PLinkInfo" in u for u in calls))
+
+
+
+class AdminImport(Base):
+    def setUp(self):
+        super().setUp()
+        self.q = [patch.object(P, "_FILE", os.path.join(self.tmp.name, "pay_methods.json")),
+                  patch.object(A, "ADMIN_PASSWORD", "pass-1234"), patch.object(A, "_rate_ok", return_value=True),
+                  patch.object(A, "PAYMENTS_ENABLED", True)]
+        for x in self.q:
+            x.start()
+        self.c = A.app.test_client()
+        self.post("unlock", passcode="pass-1234")
+
+    def tearDown(self):
+        for x in reversed(self.q):
+            x.stop()
+        super().tearDown()
+
+    def post(self, action, **data):
+        self.c.get("/admin")
+        with self.c.session_transaction() as s:
+            token = s["admin_csrf"]
+        return self.c.post("/admin", data=dict(data, csrf=token, action=action), follow_redirects=True).get_data(as_text=True)
+
+    def test_import_verifies_and_turns_auto_on(self):
+        P.set_switches({"paypay": True, "kyash": True}, paypay_manual_on=True)
+        self.assertTrue(P.paypay_manual())
+        fake = MFake(gets=[balance_reply(900)], posts=[refresh_reply()])
+        with patch.object(G.aiohttp, "ClientSession", fake):
+            page = self.post("pp_mobile_import", access_token=AT, refresh_token=RT, device_uuid=DU)
+        self.assertIn("取り込みました", page)
+        self.assertIn("自動受け取りをオンに戻しました", page)
+        self.assertFalse(P.paypay_manual())
+        self.assertIsNotNone(G.mobile_account())
+        self.assertIn("取り込み済み", self.c.get("/admin").get_data(as_text=True))
+
+    def test_import_rejected_when_verify_fails(self):
+        bad = MFake(gets=[], posts=[(401, {"header": {"resultCode": "S0001"}})])
+        with patch.object(G.aiohttp, "ClientSession", bad):
+            page = self.post("pp_mobile_import", access_token=AT, refresh_token=RT, device_uuid=DU)
+        self.assertIn("取り込みませんでした", page)
+        self.assertIsNone(G.mobile_account())   # 確認に失敗したら保存しない
+
+    def test_missing_fields(self):
+        self.assertIn("3つを入れてください", self.post("pp_mobile_import", access_token=AT))
+
+
+if __name__ == "__main__":
+    unittest.main()

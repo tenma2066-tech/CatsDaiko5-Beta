@@ -31,6 +31,26 @@ import paypay_pool
 TOKEN_ENDPOINT = "https://www.paypay.ne.jp/app/v1/oauth/token"
 LINK_CHECK_ENDPOINT = "https://www.paypay.ne.jp/app/v2/p2p-api/getP2PLinkInfo"
 LINK_ACCEPT_ENDPOINT = "https://www.paypay.ne.jp/app/v2/p2p-api/acceptP2PSendMoneyLink"
+# モバイル（アプリ）API。Web の受け取り経路（上の www 側）が弾かれる（S9999/S0001）ので、
+# モバイルのトークンを取り込んだときは、受け取りをこちら（app4 の BFF・Bearer 認証）で行う。
+MOBILE_BASE = "https://app4.paypay.ne.jp"
+MOBILE_LINK_INFO = MOBILE_BASE + "/bff/v2/getP2PLinkInfo"
+MOBILE_LINK_ACCEPT = MOBILE_BASE + "/bff/v2/acceptP2PSendMoneyLink"
+MOBILE_REFRESH = MOBILE_BASE + "/bff/v2/oauth2/refresh"
+MOBILE_BALANCE = MOBILE_BASE + "/bff/v1/getBalanceInfo"
+MOBILE_CLIENT_ID = "pay2-mobile-app-client"
+# アプリが送っているヘッダ一式（取り込んだトークンと同じ端末として見せる）。Device-UUID は取り込みごとに差し替える。
+MOBILE_HEADERS = {
+    "Accept": "application/json, text/plain, */*", "Accept-Language": "ja-JP,ja;q=0.9",
+    "Client-Id": MOBILE_CLIENT_ID, "Client-OS-Type": "ANDROID", "Client-OS-Version": "36.0.0",
+    "Client-OS-Release-Version": "16", "Client-Type": "PAYPAYAPP", "Client-Version": "5.55.0",
+    "Client-Mode": "NORMAL", "Client-UUID": "15b77638-e9e9-4354-b43e-1c40fcf3bef0",
+    "Device-Name": "Pixel 6a", "Device-Hardware-Name": "bluejay", "Device-Manufacturer-Name": "Google",
+    "Device-Brand-Name": "google", "Is-Emulator": "false", "Network-Status": "WIFI",
+    "System-Locale": "ja", "Timezone": "Asia/Tokyo", "User-Agent": "PaypayApp/5.55.0 Android16",
+    "App-Mode": "domestic_automatic", "Accept-Charset": "UTF-8", "Accept-Encoding": "gzip",
+}
+MOBILE_REFRESH_AFTER = 2400   # アクセストークンをこの秒数より前に取り直したときは、使う前に更新する（モバイルは短命）
 USER_AGENT = ("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) "
               "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1")
 LINK_RE = re.compile(r"https://pay\.paypay\.ne\.jp/([A-Za-z0-9]{6,128})(?![A-Za-z0-9])", re.I)
@@ -410,12 +430,186 @@ async def egress_ip(via: str | None = None) -> str:
     return text
 
 
+# ---- モバイル（アプリ）APIの受取アカウント：取り込んだトークンで受け取る ----------------------
+_MOBILE_FILE = _ROOT / "mobile.enc"
+UUID_LOOSE_RE = re.compile(r"^[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}$")
+TOKEN_CHARS_RE = re.compile(r"^[A-Za-z0-9._~+/=:-]{20,4096}$")
+
+
+def mobile_saved() -> bool:
+    """モバイルのトークンを取り込んであるか。"""
+    try:
+        return bool(github_runtime_store.read_blob("paypay/mobile.enc", _MOBILE_FILE))
+    except github_runtime_store.RuntimeStoreError:
+        return True
+
+
+def _write_mobile(data: dict) -> None:
+    raw = _cipher().encrypt(json.dumps(data).encode())
+    if github_runtime_store.enabled():
+        try:
+            github_runtime_store.write_blob("paypay/mobile.enc", raw)
+        except github_runtime_store.RuntimeStoreError as exc:
+            raise PayPayError("runtime_store", str(exc)) from exc
+        return
+    _write_private(_MOBILE_FILE, raw)
+
+
+def mobile_account() -> dict | None:
+    """取り込んだモバイルの受取アカウント（無ければ None）。"""
+    try:
+        raw = github_runtime_store.read_blob("paypay/mobile.enc", _MOBILE_FILE)
+    except github_runtime_store.RuntimeStoreError as exc:
+        raise PayPayError("runtime_store", str(exc)) from exc
+    if not raw:
+        return None
+    try:
+        data = json.loads(_cipher().decrypt(raw))
+    except PayPayError:
+        raise
+    except Exception:
+        raise PayPayError("mobile_unreadable", "取り込んだPayPay（モバイル）の情報を読み取れません。取り込み直してください。") from None
+    if not isinstance(data, dict) or not data.get("access_token") or not data.get("refresh_token"):
+        return None   # 解除後（空）や未設定は「取り込みなし」として扱う
+    return data
+
+
+def set_mobile_account(access_token: str, refresh_token: str, device_uuid: str) -> None:
+    """モバイルの受取トークンを取り込む（取り込み方式）。別の管理ツールで作ったトークンを貼り付ける。"""
+    at, rt, du = (access_token or "").strip(), (refresh_token or "").strip(), (device_uuid or "").strip()
+    if not TOKEN_CHARS_RE.fullmatch(at) or not TOKEN_CHARS_RE.fullmatch(rt):
+        raise PayPayError("bad_mobile_token", "アクセストークンまたはリフレッシュトークンの形が正しくありません。")
+    if not UUID_LOOSE_RE.fullmatch(du):
+        raise PayPayError("bad_mobile_token", "Device-UUID の形が正しくありません（例: b57f484e-893d-3cdb-bf3f-831525685afc）。")
+    _write_mobile({"access_token": at, "refresh_token": rt, "device_uuid": du,
+                   "refreshed_at": time.time(), "imported_at": time.time()})
+
+
+def clear_mobile_account() -> None:
+    """取り込んだモバイルのトークンを消す（受け取りはWeb経路に戻る）。"""
+    _write_mobile({})
+
+
+def _mobile_headers(device_uuid: str, access_token: str | None = None) -> dict:
+    h = dict(MOBILE_HEADERS)
+    if device_uuid:
+        h["Device-UUID"] = device_uuid
+    if access_token:
+        h["Authorization"] = "Bearer " + access_token
+    return h
+
+
+async def _mobile_refresh(account: dict) -> dict:
+    """リフレッシュトークンでアクセストークンを取り直す。成功したら保存して返す。"""
+    data = {"clientId": MOBILE_CLIENT_ID, "grantType": "refresh_token",
+            "refreshToken": account["refresh_token"], "code": account["refresh_token"],
+            "redirectUri": "paypay://oauth2/callback"}
+    headers = _mobile_headers(account["device_uuid"])
+    headers["Content-Type"] = "application/x-www-form-urlencoded"
+    try:
+        async with _session(timeout=aiohttp.ClientTimeout(total=25), headers=headers) as session:
+            async with session.post(MOBILE_REFRESH, params={"payPayLang": "ja"}, data=data) as r:
+                status_code = r.status
+                try:
+                    body = await r.json(content_type=None)
+                except Exception:
+                    body = None
+    except (aiohttp.ClientError, asyncio.TimeoutError):
+        raise PayPayError("mobile_network", "PayPay（モバイル）の更新で通信エラーが発生しました。") from None
+    payload = body.get("payload") if isinstance(body, dict) else None
+    at = payload.get("accessToken") if isinstance(payload, dict) else None
+    if not isinstance(at, str) or len(at) < 20:
+        if status_code in (401, 403):
+            raise PayPayError("mobile_login_required", "PayPay（モバイル）の接続が切れました。管理画面で取り込み直してください（送金はしないでください）。")
+        raise PayPayError("mobile_refresh_failed", "PayPay（モバイル）のトークンを更新できませんでした。少し待ってからお試しください。")
+    rt = payload.get("refreshToken") if isinstance(payload.get("refreshToken"), str) and payload.get("refreshToken") else account["refresh_token"]
+    account = dict(account, access_token=at, refresh_token=rt, refreshed_at=time.time(), login_at=time.time())
+    _write_mobile({k: account[k] for k in ("access_token", "refresh_token", "device_uuid", "refreshed_at", "imported_at") if k in account})
+    return account
+
+
+async def _fresh_mobile(force: bool = False) -> dict:
+    """使えるモバイルのアカウントを返す。期限が近い・強制のときは更新する。"""
+    account = mobile_account()
+    if not account:
+        raise PayPayError("mobile_login_required", "現在、決済を受け付けられません（受取側のPayPay未接続）。管理者にお知らせください。")
+    account.setdefault("mode", "mobile")
+    account["mode"] = "mobile"
+    stale = time.time() - float(account.get("refreshed_at") or 0) > MOBILE_REFRESH_AFTER
+    if force or stale:
+        account = await _mobile_refresh(account)
+        account["mode"] = "mobile"
+    else:
+        account["login_at"] = float(account.get("refreshed_at") or 0) or None
+    return account
+
+
+async def mobile_verify(access_token: str = "", refresh_token: str = "", device_uuid: str = "") -> dict:
+    """モバイルのトークンが使えるか確かめる（残高の情報を1回取るだけ。受け取りはしない）。
+    引数を渡したら保存前の試し、空なら保存済みで確かめる。戻り値は {ok, balance, reason}。"""
+    if access_token or refresh_token or device_uuid:
+        account = {"access_token": (access_token or "").strip(), "refresh_token": (refresh_token or "").strip(),
+                   "device_uuid": (device_uuid or "").strip(), "refreshed_at": 0}
+    else:
+        account = mobile_account()
+        if not account:
+            return {"ok": False, "reason": "未接続（取り込んでいません）"}
+    try:
+        account = await _mobile_refresh(account)   # まず更新を通す（これが通れば接続は生きている）
+    except PayPayError as exc:
+        return {"ok": False, "reason": exc.message}
+    headers = _mobile_headers(account["device_uuid"], account["access_token"])
+    try:
+        async with _session(timeout=aiohttp.ClientTimeout(total=20), headers=headers) as session:
+            async with session.get(MOBILE_BALANCE, params={"payPayLang": "ja"}) as r:
+                try:
+                    body = await r.json(content_type=None)
+                except Exception:
+                    body = None
+    except (aiohttp.ClientError, asyncio.TimeoutError):
+        return {"ok": False, "reason": "残高の確認で通信エラー"}
+    header = body.get("header") if isinstance(body, dict) else None
+    if not isinstance(header, dict) or header.get("resultCode") != "S0000":
+        rc = header.get("resultCode") if isinstance(header, dict) else "?"
+        return {"ok": False, "reason": f"残高を確認できません（{rc}）"}
+    payload = body.get("payload") if isinstance(body, dict) else {}
+    total = None
+    for key in ("walletSummary", "balance", "walletBalance"):
+        node = payload.get(key) if isinstance(payload, dict) else None
+        if isinstance(node, dict):
+            v = node.get("total") or node.get("totalBalance") or node.get("balance")
+            if type(v) in (int, float):
+                total = int(v)
+                break
+    return {"ok": True, "reason": "", "balance": total}
+
+
+def mobile_status() -> dict:
+    """管理画面用。トークンそのものは出さない。"""
+    try:
+        account = mobile_account()
+    except PayPayError as exc:
+        return {"connected": False, "error": exc.message}
+    if not account:
+        return {"connected": False}
+    du = account.get("device_uuid") or ""
+    return {"connected": True, "device_tail": du[-6:] if du else "",
+            "imported_at": int(account.get("imported_at") or 0),
+            "refreshed_at": int(account.get("refreshed_at") or 0)}
+
+
 def status():
     account = _load_account()
     valid = bool(account and float(account.get("expires_at", 0)) > time.time() + 60
                  and account.get("session_cookie"))
-    return {"connected": bool(account), "ready": valid,
-            "expires_at": int(account.get("expires_at", 0)) if account else 0}
+    out = {"connected": bool(account), "ready": valid,
+           "expires_at": int(account.get("expires_at", 0)) if account else 0}
+    try:
+        if mobile_saved() and mobile_account():   # モバイルを取り込んでいれば、そちらが受け取りの本線
+            out.update(connected=True, ready=True, mobile=True)
+    except PayPayError:
+        out["mobile"] = True
+    return out
 
 def _headers(referer: str, json_body=True):
     result = {"Accept": "application/json, text/plain, */*",
@@ -717,9 +911,12 @@ def _block_relogin(exc: PayPayError) -> None:
 
 
 async def _fresh_account(force: bool = False, manual: bool = False):
-    """保存済みアカウントを読み、期限切れなら再ログインして返す。呼び出し側で _LOCK を保持すること。
-    force=True: PayPayがセッションを拒否した（401/403）ときに、期限内でもログインし直す。
+    """使う受取アカウントを返す。モバイルを取り込んでいれば、そのトークンで受け取る（本線）。
+    呼び出し側で _LOCK を保持すること。
+    force=True: PayPayがセッションを拒否した（401/403）ときに、期限内でも取り直す。
     manual=True: 管理者が「接続を更新」を押したとき。休み時間（RELOGIN_WAIT）を無視して今すぐ試す。"""
+    if mobile_saved() and mobile_account():
+        return await _fresh_mobile(force=force)
     account = _load_account()
     if not account:
         raise PayPayError("login_required", "現在、決済を受け付けられません（受取側のPayPay未接続）。管理者にお知らせください。")
@@ -860,13 +1057,110 @@ def _record_check(digest: str, result_code, status) -> None:
         pass
 
 
+def _pp_session(account, code):
+    """受取アカウントに合わせた通信（モバイルは Bearer・Web は token Cookie）。"""
+    timeout = aiohttp.ClientTimeout(total=25)
+    if account.get("mode") == "mobile":
+        return _session(timeout=timeout, headers=_mobile_headers(account["device_uuid"], account["access_token"]))
+    referer = f"https://www.paypay.ne.jp/app/p2p/{code}?pid=SMS&link_key={code}&af_dp=paypay%3A%2F%2Fpending%2Fdetail%3Fsource%3Dsns_link"
+    return _session(timeout=timeout, headers=_headers(referer), cookies={"token": account["session_cookie"]})
+
+
+async def _pp_get_link(session, account, code):
+    """リンク照会（getP2PLinkInfo）。戻り値は (HTTPステータス, 本文 or None)。"""
+    if account.get("mode") == "mobile":
+        url, params = MOBILE_LINK_INFO, {"payPayLang": "ja", "verificationCode": code}
+    else:
+        url, params = LINK_CHECK_ENDPOINT, {"verificationCode": code, "client_uuid": account["uuid"]}
+    async with session.get(url, params=params) as r:
+        status_code = r.status
+        try:
+            body = await r.json(content_type=None)
+        except Exception:
+            body = None
+    return status_code, body
+
+
+async def _pp_post_accept(session, account, code, verified):
+    """受け取り（acceptP2PSendMoneyLink）。戻り値は (HTTPステータス, 本文 or None)。"""
+    if account.get("mode") == "mobile":
+        url, params = MOBILE_LINK_ACCEPT, {"payPayLang": "ja"}
+        body = {"requestId": verified["request_id"], "orderId": verified["order_id"],
+                "verificationCode": code, "senderMessageId": verified["message_id"],
+                "senderChannelUrl": verified["chat_id"]}
+    else:
+        url, params = LINK_ACCEPT_ENDPOINT, None
+        body = {"requestAt": verified["request_at"], "orderId": verified["order_id"], "requestId": verified["request_id"],
+                "senderChannelUrl": verified["chat_id"], "senderMessageId": verified["message_id"],
+                "verificationCode": code, "client_uuid": account["uuid"],
+                "iosMinimumVersion": "3.45.0", "androidMinimumVersion": "3.45.0"}
+    async with session.post(url, params=params, json=body) as r:
+        status_code = r.status
+        try:
+            reply = await r.json(content_type=None)
+        except Exception:
+            reply = None
+    return status_code, reply
+
+
+def _verify_mobile(body, amount):
+    """モバイルAPIの getP2PLinkInfo を検証して、受け取りに必要な値を返す。
+    確実にある項目（金額・パスコード・注文ID・requestId）で判定し、送金元/受取先/ブロックは有れば見る。"""
+    header = body.get("header") if isinstance(body, dict) else None
+    if not isinstance(header, dict) or header.get("resultCode") != "S0000":
+        raise PayPayError("invalid_link", "PayPayリンクを確認できませんでした。")
+    p = body.get("payload")
+    status = p.get("orderStatus") if isinstance(p, dict) else None
+    if status in RECEIVED_STATUSES:
+        raise PayPayError("already_received", "このリンクはすでに受け取り済みです。新しい送金リンクを作ってください。")
+    if status in CANCELLED_STATUSES:
+        raise PayPayError("link_cancelled", "このリンクは取り消し・辞退されています。新しい送金リンクを作ってください。")
+    if status == "EXPIRED":
+        raise PayPayError("expired", "このリンクは有効期限が切れています。新しい送金リンクを作ってください。")
+    info = p.get("pendingP2PInfo") if isinstance(p, dict) else None
+    msg = p.get("message") if isinstance(p, dict) else None
+    if not isinstance(info, dict) or not isinstance(msg, dict) or status != "PENDING":
+        raise PayPayError("not_pending", "このPayPayリンクは未受取状態ではありません。")
+    if type(info.get("amount")) is not int:
+        raise PayPayError("link_incomplete", "送金リンクの金額を確認できません。")
+    if info["amount"] != amount:
+        raise PayPayError("amount_mismatch", f"金額が違います（リンク {info['amount']:,}円／必要 {amount:,}円）。{amount:,}円ちょうどの新しいリンクを作ってください。")
+    if info.get("isSetPasscode") is True:
+        raise PayPayError("link_restricted", "パスコード付きのリンクは使えません。パスコードなしで作り直してください。")
+    data = msg.get("data") if isinstance(msg.get("data"), dict) else {}
+    order_id = data.get("orderId") or info.get("orderId")
+    request_id = data.get("requestId")
+    if not isinstance(order_id, str) or not order_id or not isinstance(request_id, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", request_id):
+        raise PayPayError("link_incomplete", "送金リンクの取引情報が不足しています。管理者に連絡してください（再送金はしないでください）。")
+    if not all(isinstance(msg.get(k), str) and msg[k] for k in ("messageId", "chatRoomId")):
+        raise PayPayError("link_incomplete", "送金リンクの取引情報が不足しています。")
+    # ブロック：印があるときだけ見る（モバイル応答に無ければ「ブロックされていない」とみなす）
+    blocked = info.get("isLinkBlocked") is True
+    expiry = _parse_time(info.get("expiredAt"))
+    if expiry is not None and expiry <= datetime.now(timezone.utc):
+        raise PayPayError("expired", "リンクの有効期限が切れています。新しいリンクを作ってください。")
+    sender = p.get("sender") if isinstance(p.get("sender"), dict) else {}
+    receiver = p.get("receiver") if isinstance(p.get("receiver"), dict) else {}
+    sender_ext = sender.get("externalId")
+    receiver_ext = receiver.get("externalId")
+    if sender_ext and receiver_ext and str(sender_ext) == str(receiver_ext):
+        raise PayPayError("identity", "自分宛てのリンクは受け取れません。")
+    sender_name = info.get("senderName") if isinstance(info.get("senderName"), str) else (sender.get("displayName") if isinstance(sender.get("displayName"), str) else "")
+    return {"order_id": order_id, "message_id": msg["messageId"], "chat_id": msg["chatRoomId"], "request_id": request_id,
+            "request_at": "", "receiver": str(receiver_ext) if receiver_ext else "",
+            "sender_id": str(sender_ext)[:80] if sender_ext else "", "blocked": blocked, "sender_name": sender_name[:40]}
+
+
+def _verify_any(account, body, amount):
+    return _verify_mobile(body, amount) if account.get("mode") == "mobile" else _verify_link(body, amount)
+
+
 async def _link_blocked_now(session, account, code) -> bool:
     """リンクがいま送金側で保留（ブロック中）か。確かめられなければ False（＝保留とは言わない）。"""
     try:
-        async with session.get(LINK_CHECK_ENDPOINT, params={"verificationCode": code, "client_uuid": account["uuid"]}) as r:
-            if r.status != 200:
-                return False
-            body = await r.json(content_type=None)
+        status_code, body = await _pp_get_link(session, account, code)
+        if status_code != 200:
+            return False
         payload = body.get("payload") if isinstance(body, dict) else None
         info = payload.get("pendingP2PInfo") if isinstance(payload, dict) else None
         return bool(isinstance(info, dict) and payload.get("orderStatus") == "PENDING" and info.get("isLinkBlocked") is True)
@@ -876,17 +1170,10 @@ async def _link_blocked_now(session, account, code) -> bool:
 
 async def _accept(session, account, code, verified, digest):
     """受け取りPOST。成功で digest を返す。保留/不明は台帳を更新して PayPayError。自動で再試行しない。"""
-    payload={"requestAt":verified["request_at"],"orderId":verified["order_id"],"requestId":verified["request_id"],
-             "senderChannelUrl":verified["chat_id"],"senderMessageId":verified["message_id"],
-             "verificationCode":code,"client_uuid":account["uuid"],
-             "iosMinimumVersion":"3.45.0","androidMinimumVersion":"3.45.0"}
     attempt = _next_accept_attempt(digest)   # 診断：この注文で何回目のPOSTか
     login_age = _login_age_min(account)
     try:
-        async with session.post(LINK_ACCEPT_ENDPOINT,json=payload) as r:
-            status_code=r.status
-            try: reply=await r.json(content_type=None)
-            except Exception: reply=None
+        status_code, reply = await _pp_post_accept(session, account, code, verified)
     except (aiohttp.ClientError,asyncio.TimeoutError) as net_exc:
         _record_accept_failure(digest, _accept_diag(None, None, attempt, login_age, error="network:" + type(net_exc).__name__))
         with _ledger() as db: db.execute("UPDATE links SET state='review' WHERE digest=?",(digest,))
@@ -932,26 +1219,22 @@ async def _accept(session, account, code, verified, digest):
 async def _receive_once(code: str, amount: int, purchase_id: str, force_login: bool, manual: bool = False):
     with _LOCK:
         account = await _fresh_account(force=force_login)
-        referer=f"https://www.paypay.ne.jp/app/p2p/{code}?pid=SMS&link_key={code}&af_dp=paypay%3A%2F%2Fpending%2Fdetail%3Fsource%3Dsns_link"
-        headers=_headers(referer)
-        timeout=aiohttp.ClientTimeout(total=25)
-        async with _session(timeout=timeout,headers=headers,cookies={"token":account["session_cookie"]}) as session:
+        async with _pp_session(account, code) as session:
             try:
-                async with session.get(LINK_CHECK_ENDPOINT,params={"verificationCode":code,"client_uuid":account["uuid"]}) as r:
-                    if r.status == 404:
-                        raise PayPayError("link_not_found", "このPayPayリンクは見つかりません。リンクが間違っているか、取り消されています。")
-                    if r.status in (401, 403):
-                        raise PayPayError("session_rejected", "受取側のPayPay接続が切れています。管理者に再接続を依頼してください（送金はしないでください）。")
-                    if r.status == 429:
-                        raise PayPayError("rate_limited", "PayPayが混み合っています。しばらくしてからもう一度お試しください。")
-                    if r.status >= 500:
-                        raise PayPayError("paypay_unavailable", "PayPay側で一時的なエラーが起きています。しばらくしてからお試しください。")
-                    if r.status != 200:
-                        raise PayPayError("link_check", f"PayPayリンクを確認できませんでした（応答 {r.status}）。")
-                    body=await r.json(content_type=None)
+                status_code, body = await _pp_get_link(session, account, code)
             except (aiohttp.ClientError,asyncio.TimeoutError,ValueError):
                 raise PayPayError("link_network", "PayPayリンク確認で通信エラーが発生しました。") from None
-            verified=_verify_link(body,amount)
+            if status_code == 404:
+                raise PayPayError("link_not_found", "このPayPayリンクは見つかりません。リンクが間違っているか、取り消されています。")
+            if status_code in (401, 403):
+                raise PayPayError("session_rejected", "受取側のPayPay接続が切れています。管理者に再接続を依頼してください（送金はしないでください）。")
+            if status_code == 429:
+                raise PayPayError("rate_limited", "PayPayが混み合っています。しばらくしてからもう一度お試しください。")
+            if status_code >= 500:
+                raise PayPayError("paypay_unavailable", "PayPay側で一時的なエラーが起きています。しばらくしてからお試しください。")
+            if status_code != 200:
+                raise PayPayError("link_check", f"PayPayリンクを確認できませんでした（応答 {status_code}）。")
+            verified=_verify_any(account,body,amount)
             digest=hashlib.sha256(code.encode()).hexdigest()
             with _ledger() as db:
                 try: db.execute("INSERT INTO links(digest,order_id,state,created,receiver,amount,sender_id,sender_name) VALUES(?,?,?,?,?,?,?,?)",(digest,purchase_id,"attempted",time.time(),verified["receiver"],amount,verified["sender_id"],verified["sender_name"]))
@@ -1096,22 +1379,19 @@ async def _confirm_once(code: str, purchase_id: str, amount: int | None, force_l
         raise PayPayError("not_found", "この送金は確認できない状態です。")
     with _LOCK:
         account = await _fresh_account(force=force_login)
-        referer = f"https://www.paypay.ne.jp/app/p2p/{code}?pid=SMS&link_key={code}&af_dp=paypay%3A%2F%2Fpending%2Fdetail%3Fsource%3Dsns_link"
-        timeout = aiohttp.ClientTimeout(total=25)
-        async with _session(timeout=timeout, headers=_headers(referer), cookies={"token": account["session_cookie"]}) as session:
+        async with _pp_session(account, code) as session:
             try:
-                async with session.get(LINK_CHECK_ENDPOINT, params={"verificationCode": code, "client_uuid": account["uuid"]}) as r:
-                    if r.status in (401, 403):
-                        raise PayPayError("session_rejected", "受取側のPayPay接続が切れています。")
-                    if r.status == 429:
-                        raise PayPayError("rate_limited", "PayPayが混み合っています。しばらくしてからもう一度お試しください。")
-                    if r.status >= 500:
-                        raise PayPayError("paypay_unavailable", "PayPay側で一時的なエラーが起きています。しばらくしてからお試しください。")
-                    if r.status != 200:
-                        raise PayPayError("link_check", f"PayPayリンクを確認できませんでした（応答 {r.status}）。")
-                    body = await r.json(content_type=None)
+                status_code, body = await _pp_get_link(session, account, code)
             except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
                 raise PayPayError("link_network", "PayPayリンク確認で通信エラーが発生しました。") from None
+            if status_code in (401, 403):
+                raise PayPayError("session_rejected", "受取側のPayPay接続が切れています。")
+            if status_code == 429:
+                raise PayPayError("rate_limited", "PayPayが混み合っています。しばらくしてからもう一度お試しください。")
+            if status_code >= 500:
+                raise PayPayError("paypay_unavailable", "PayPay側で一時的なエラーが起きています。しばらくしてからお試しください。")
+            if status_code != 200:
+                raise PayPayError("link_check", f"PayPayリンクを確認できませんでした（応答 {status_code}）。")
             header = body.get("header") if isinstance(body, dict) else None
             payload = body.get("payload") if isinstance(body, dict) else None
             status = payload.get("orderStatus") if isinstance(payload, dict) else None
@@ -1145,7 +1425,7 @@ async def _confirm_once(code: str, purchase_id: str, amount: int | None, force_l
             if status == "PENDING" and (row["manual"] or manual):
                 raise PayPayError("manual_wait", MANUAL_MSG)   # 手動受け取り：お店からは受け取らない
             if status == "PENDING" and amount is not None:
-                verified = _verify_link(body, amount)  # 金額・期限・送金者などを最初と同じ基準で再確認
+                verified = _verify_any(account, body, amount)  # 金額・期限・送金者などを最初と同じ基準で再確認
                 if verified["blocked"]:   # ブロックの印が「解除済み（False）」と確かめられないうちは受け取らない
                     raise PayPayError("temporary_hold", "PayPay側でまだ保留中です。PayPayアプリで保留を解除すると、自動で確認して実行します。")
                 last = row["accept_status"] or ""
