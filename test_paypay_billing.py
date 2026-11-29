@@ -82,6 +82,16 @@ class Billing(unittest.TestCase):
         res = self.run_with(MFake(gets=[], posts=[body]), G.create_billing_link(300))
         self.assertEqual(res["code"], "weirdKey123456")
 
+    def test_create_real_shape_p2pcode_is_qr_url(self):
+        # 実機の形：payload.p2pCode に完全なURL（qr.paypay.ne.jp）が入る。そのまま請求リンクにする。
+        body = {"header": {"resultCode": "S0000"}, "payload": {
+            "p2pCode": "https://qr.paypay.ne.jp/p2p01_UweDe2fjSDutNBF2",
+            "sessionId": "b57f484e-893d-3cdb-bf3f-831525685afc",
+            "userInfo": {"externalUserId": "x"}, "expiryDate": "2026-12-01T00:00:00Z"}}
+        res = self.run_with(MFake(gets=[], posts=[body]), G.create_billing_link(300))
+        self.assertEqual(res["link"], "https://qr.paypay.ne.jp/p2p01_UweDe2fjSDutNBF2")
+        self.assertEqual(res["code"], "p2p01_UweDe2fjSDutNBF2")
+
     def test_create_real_shape_p2pcode_with_symbols(self):
         # 実機の形：payload.p2pCode にコードが入り、ハイフン等を含む。sessionId（UUID）は拾わない。
         body = {"header": {"resultCode": "S0000"}, "payload": {

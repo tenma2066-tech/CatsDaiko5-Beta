@@ -650,16 +650,13 @@ async def create_billing_link(amount: int) -> dict:
     if not isinstance(header, dict) or header.get("resultCode") != "S0000" or not isinstance(payload, dict):
         rc = header.get("resultCode") if isinstance(header, dict) else "?"
         raise PayPayError("billing_create_failed", f"請求リンクを作れませんでした（{rc}）。")
-    code = _extract_p2p_code(payload)
-    if not code:
+    link, code = _extract_billing_link(payload)
+    if not link:
         keys = _shape_keys(payload)
         pc = payload.get("p2pCode")
-        if isinstance(pc, str):
-            hint = f"p2pCode型=str 長さ={len(pc)} 値={pc[:160]}"
-        else:
-            hint = f"p2pCode型={type(pc).__name__} 値={str(pc)[:160]}"
+        hint = f"p2pCode型=str 長さ={len(pc)} 値={pc[:160]}" if isinstance(pc, str) else f"p2pCode型={type(pc).__name__} 値={str(pc)[:160]}"
         raise PayPayError("billing_create_failed", f"請求リンクの形を確認できませんでした。（応答の項目: {keys}｜{hint}）")
-    return {"link": f"https://pay.paypay.ne.jp/{code}", "code": code}
+    return {"link": link, "code": code}
 
 
 def _shape_keys(payload: dict, limit: int = 20) -> str:
@@ -682,46 +679,40 @@ _P2P_URL_KEYS = ("link", "url", "shareLink", "qrCodeUrl", "p2pCodeUrl", "p2pLink
 # sessionId（UUID）や expiryDate を誤って拾わないよう、ここに挙げたキー以外はコード扱いしない。
 _P2P_CODE_KEYS = ("p2pCode", "p2pcode", "verificationCode", "codeId", "code")
 _P2P_CODE_LOOSE = re.compile(r"[A-Za-z0-9._~-]{6,256}\Z")
+# 実機の p2pCode は完全なURLで、ドメインは qr.paypay.ne.jp のことがある（pay. ではない）。
+# どのサブドメインの *.paypay.ne.jp でも、そのまま使えるリンクとして拾う。
+_PAYPAY_LINK_RE = re.compile(r"https://[A-Za-z0-9.-]+\.paypay\.ne\.jp/[A-Za-z0-9._~/-]{4,160}", re.I)
 
 
-def _extract_p2p_code(payload: dict) -> str:
-    """請求リンクのコードを取り出す。実機の応答は payload.p2pCode にコードが入る（厳格な英数字とは限らない）。
-    URLキー→コード専用キー（ゆるく許容）→応答全体から pay.paypay.ne.jp リンク検索、の順で粘る。"""
-    # 1) URL を持つキー：pay.paypay.ne.jp のリンクならコードを取り出す。
-    for key in _P2P_URL_KEYS:
+def _link_and_code(link: str):
+    return link, link.rstrip("/").rsplit("/", 1)[-1]
+
+
+def _extract_billing_link(payload: dict):
+    """請求リンク（完全なURL）とコードを取り出す。実機は payload.p2pCode に完全なURLが入る
+    （例: https://qr.paypay.ne.jp/p2p01_xxxx）。戻り値は (link, code)。見つからなければ ("", "")。"""
+    # 1) コード/URLキーの文字列から PayPay リンク（pay. でも qr. でも）をそのまま拾う。
+    for key in (*_P2P_CODE_KEYS, *_P2P_URL_KEYS):
         v = payload.get(key)
         if isinstance(v, str):
-            m = LINK_RE.search(v)
+            m = _PAYPAY_LINK_RE.search(v)
             if m:
-                return m.group(1)
-
-    # 2) コード専用キー：値がコードそのもの（p2pCode など）。ゆるく受けて、リンクはこちらで組む。
-    def _code_from(v):
-        if isinstance(v, str):
-            m = LINK_RE.search(v)
-            if m:
-                return m.group(1)
-            if _P2P_CODE_LOOSE.fullmatch(v):
-                return v
-        return ""
-    for key in _P2P_CODE_KEYS:
-        v = payload.get(key)
-        got = _code_from(v)
-        if got:
-            return got
-        if isinstance(v, dict):                                  # {"p2pCode": {"code": "...", "url": "..."}} 形
-            for k2 in ("code", "p2pCode", "codeId", "url", "link", "shareLink"):
-                got = _code_from(v.get(k2))
-                if got:
-                    return got
-
-    # 3) 応答全体を文字列にして pay.paypay.ne.jp のリンクを探す（キー名・入れ子に依存しない最後の網）。
+                return _link_and_code(m.group(0))
+            if key in _P2P_CODE_KEYS and _P2P_CODE_LOOSE.fullmatch(v):   # 裸のコードの版への保険
+                return f"https://pay.paypay.ne.jp/{v}", v
+        if isinstance(v, dict):
+            for vv in v.values():
+                if isinstance(vv, str):
+                    m = _PAYPAY_LINK_RE.search(vv)
+                    if m:
+                        return _link_and_code(m.group(0))
+    # 2) 応答全体を文字列にして PayPay リンクを探す（キー名・入れ子に依存しない最後の網）。
     try:
         blob = json.dumps(payload, ensure_ascii=False)
     except Exception:  # noqa: BLE001
         blob = str(payload)
-    m = LINK_RE.search(blob)
-    return m.group(1) if m else ""
+    m = _PAYPAY_LINK_RE.search(blob)
+    return _link_and_code(m.group(0)) if m else ("", "")
 
 
 def _id_match(a: str, b: str) -> bool:
