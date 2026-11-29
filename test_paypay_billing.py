@@ -1,0 +1,167 @@
+"""請求リンク方式（お店が請求リンクを作る→お客さんが払う→取引履歴で照合）のテスト。
+本物の PayPay にはつながず、偽の応答で検証する。受け取りPOST（S9999）は一切使わない。"""
+import asyncio
+import os
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from cryptography.fernet import Fernet
+
+import paypay_gateway as G
+from test_paypay_hold import FakePayPay
+
+DU = "b57f484e-893d-3cdb-bf3f-831525685afc"
+
+
+class MFake(FakePayPay):
+    """(status, body) タプルも返せる偽 PayPay。"""
+    def _resp(self, body):
+        st = 200
+        if isinstance(body, tuple):
+            st, body = body
+
+        class R:
+            status = st
+            async def json(self, content_type=None):
+                return body
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *a):
+                return False
+        return R()
+
+
+def created(code="abcDEF123456"):
+    return {"header": {"resultCode": "S0000"}, "payload": {"link": f"https://pay.paypay.ne.jp/{code}"}}
+
+
+def history(items, nxt=None):
+    p = {"paymentInfoList": items, "hasNextPage": bool(nxt), "nextPageKey": nxt}
+    return {"header": {"resultCode": "S0000"}, "payload": p}
+
+
+def item(order_id, amount, status="COMPLETED"):
+    return {"orderId": order_id, "totalAmount": amount, "orderStatus": status}
+
+
+class Billing(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.p = [patch.object(G, "_MOBILE_FILE", Path(self.tmp.name) / "mobile.enc"),
+                  patch.object(G, "_ROOT", Path(self.tmp.name)),
+                  patch.dict(os.environ, {"RUNTIME_GITHUB_REPO": "", "PAYPAY_PROXY": "",
+                                          "PAYPAY_ENCRYPTION_KEY": Fernet.generate_key().decode()})]
+        for x in self.p:
+            x.start()
+        G.set_mobile_account("a" * 40, "b" * 40, DU)   # 期限内のトークン（更新は走らない）
+
+    def tearDown(self):
+        for x in reversed(self.p):
+            x.stop()
+        self.tmp.cleanup()
+
+    def run_with(self, fake, coro):
+        with patch.object(G.aiohttp, "ClientSession", fake):
+            return asyncio.run(coro)
+
+    def test_create_billing_link(self):
+        fake = MFake(gets=[], posts=[created("linkABC12345")])
+        res = self.run_with(fake, G.create_billing_link(300))
+        self.assertEqual(res["code"], "linkABC12345")
+        self.assertEqual(res["link"], "https://pay.paypay.ne.jp/linkABC12345")
+        self.assertEqual(fake.last_json["amount"], 300)                       # 金額を渡している
+        self.assertIn("sessionId", fake.last_json)
+
+    def test_create_bad_amount_and_failure(self):
+        for bad in (0, -5, 2000000, "x"):
+            with self.assertRaises(G.PayPayError) as e:
+                self.run_with(MFake(gets=[], posts=[]), G.create_billing_link(bad))
+            self.assertEqual(e.exception.code, "bad_amount")
+        with self.assertRaises(G.PayPayError) as e:
+            self.run_with(MFake(gets=[], posts=[{"header": {"resultCode": "S9999"}, "payload": None}]), G.create_billing_link(300))
+        self.assertEqual(e.exception.code, "billing_create_failed")
+
+    def test_create_401_means_login_required(self):
+        # 401 → トークン更新（refresh POST）→ もう一度 createP2PCode
+        fake = MFake(gets=[], posts=[(401, {"header": {"resultCode": "S0001"}}),
+                                     {"header": {"resultCode": "S0000"}, "payload": {"accessToken": "new" + "A" * 40, "refreshToken": "new" + "R" * 40}},
+                                     created("afterRefresh1")])
+        res = self.run_with(fake, G.create_billing_link(300))
+        self.assertEqual(res["code"], "afterRefresh1")
+
+    def test_verify_match_success(self):
+        fake = MFake(gets=[history([item("OTHER-1", 500), item("PAY-ORDER-12345", 300, "COMPLETED")])], posts=[])
+        res = self.run_with(fake, G.verify_by_history("PAY-ORDER-12345", 300))
+        self.assertEqual((res["verified"], res["order_id"], res["amount"]), (True, "PAY-ORDER-12345", 300))
+
+    def test_verify_received_negative_amount_ok(self):
+        # 受け取りは履歴では -300 のように出ることがある（絶対値で見る）
+        fake = MFake(gets=[history([item("PAY-0009", -300, "RECEIVED")])], posts=[])
+        self.assertTrue(self.run_with(fake, G.verify_by_history("PAY-0009", 300))["verified"])
+
+    def test_verify_amount_mismatch(self):
+        fake = MFake(gets=[history([item("PAY-0009", 250, "COMPLETED")])], posts=[])
+        res = self.run_with(fake, G.verify_by_history("PAY-0009", 300))
+        self.assertFalse(res["verified"])
+        self.assertIn("一致しません", res["reason"])
+
+    def test_verify_status_not_received(self):
+        fake = MFake(gets=[history([item("PAY-0009", 300, "PENDING")])], posts=[])
+        self.assertFalse(self.run_with(fake, G.verify_by_history("PAY-0009", 300))["verified"])
+
+    def test_verify_paginates_then_not_found(self):
+        pages = [history([item("A", 100)], nxt="k2"), history([item("B", 200)], nxt="k3"), history([item("C", 300)])]
+        fake = MFake(gets=list(pages), posts=[])
+        res = self.run_with(fake, G.verify_by_history("ZZZ-NOPE", 300))
+        self.assertFalse(res["verified"])
+        self.assertIn("まだ入金が確認できません", res["reason"])
+        self.assertEqual(len(fake.gets), 0)                                   # 3ページ全部読んだ
+
+    def test_verify_found_on_later_page(self):
+        pages = [history([item("A", 100)], nxt="k2"), history([item("PAY-0007", 300, "SUCCESS")])]
+        fake = MFake(gets=list(pages), posts=[])
+        self.assertTrue(self.run_with(fake, G.verify_by_history("PAY-0007", 300))["verified"])
+
+    def test_verify_bad_order_number(self):
+        res = self.run_with(MFake(gets=[], posts=[]), G.verify_by_history("x", 300))
+        self.assertFalse(res["verified"])
+        self.assertIn("取引番号の形", res["reason"])
+
+    def test_history_error_is_reported(self):
+        fake = MFake(gets=[{"header": {"resultCode": "S5000"}, "payload": None}], posts=[])
+        res = self.run_with(fake, G.verify_by_history("PAY-0009", 300))
+        self.assertFalse(res["verified"])
+        self.assertIn("取引履歴を確認できませんでした", res["reason"])
+
+    def test_no_accept_post_is_ever_sent(self):
+        # 請求リンク作成も照合も、受け取りPOST（acceptP2PSendMoneyLink）を呼ばない
+        urls = []
+
+        class Spy(MFake):
+            def get(self, url, *a, **k):
+                urls.append(url)
+                return super().get(url, *a, **k)
+            def post(self, url, *a, **k):
+                urls.append(url)
+                return super().post(url, *a, **k)
+        self.run_with(Spy(gets=[], posts=[created()]), G.create_billing_link(300))
+        self.run_with(Spy(gets=[history([item("PAY-0009", 300)])], posts=[]), G.verify_by_history("PAY-0009", 300))
+        self.assertFalse(any("acceptP2PSendMoneyLink" in u for u in urls))
+        self.assertTrue(any("createP2PCode" in u for u in urls))
+        self.assertTrue(any("getPaymentHistory" in u for u in urls))
+
+    def test_refresh_runs_when_token_is_stale(self):
+        acc = G.mobile_account()
+        G._write_mobile(dict(acc, refreshed_at=time.time() - G.MOBILE_REFRESH_AFTER - 10))   # 古い → 使う前に更新
+        fake = MFake(gets=[], posts=[{"header": {"resultCode": "S0000"}, "payload": {"accessToken": "z" * 44, "refreshToken": "y" * 44}},
+                                     created("fresh12345678")])
+        res = self.run_with(fake, G.create_billing_link(300))
+        self.assertEqual(res["code"], "fresh12345678")
+        self.assertEqual(G.mobile_account()["access_token"], "z" * 44)
+
+
+if __name__ == "__main__":
+    unittest.main()

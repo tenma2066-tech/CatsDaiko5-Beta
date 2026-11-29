@@ -2040,6 +2040,25 @@ def _pp_mobile_action(action: str) -> str:
             paypay_gateway.clear_mobile_account()
             payments.forget()
             return "PayPay（モバイル）の取り込みを解除しました。受け取りは従来のWeb経路に戻ります。"
+        if action == "pp_billing_make":
+            try:
+                amount = int(f.get("amount") or 0)
+            except (TypeError, ValueError):
+                amount = 0
+            if not 1 <= amount <= 1000000:
+                return "金額を1〜1000000の数字で入れてください。"
+            res = asyncio.run(paypay_gateway.create_billing_link(amount))
+            return f"請求リンクを作りました（{amount:,}円）：{res['link']}　このリンクに払ってもらい、相手の取引番号で下の照合を試してください。"
+        if action == "pp_billing_check":
+            amount_s, order_no = f.get("amount", ""), f.get("order_no", "")
+            try:
+                amount = int(amount_s or 0)
+            except (TypeError, ValueError):
+                amount = 0
+            res = asyncio.run(paypay_gateway.verify_by_history(order_no, amount))
+            if res["verified"]:
+                return f"✅ 照合できました（取引 {res['order_id']}／{res['amount']:,}円）。この方式なら受け取りPOST（S9999）を使いません。"
+            return "❌ " + res["reason"]
         if action == "pp_mobile_verify":
             res = asyncio.run(paypay_gateway.mobile_verify())
             if res["ok"]:
@@ -2120,7 +2139,7 @@ def _pp_egress_action(action: str) -> str:
 
 ADMIN_TAB = {"restart_save": "settings", "restart_official": "settings", "pp_login": "paypay", "pp_otp": "paypay", "pp_refresh": "paypay", "pp_recheck_all": "paypay",
              "pp_mobile_import": "paypay", "pp_mobile_verify": "paypay", "pp_mobile_clear": "paypay", "pp_mobile_autoon": "paypay",
-             "pp_mobile_login1": "paypay", "pp_mobile_login2": "paypay",
+             "pp_mobile_login1": "paypay", "pp_mobile_login2": "paypay", "pp_billing_make": "paypay", "pp_billing_check": "paypay",
              "pp_egress_save": "paypay", "pp_egress_clear": "paypay", "pp_egress_check": "paypay",
              "pp_pool_save": "paypay", "pp_pool_check": "paypay", "pp_pool_clear": "paypay",
              "ky_login": "paypay", "ky_verify": "paypay", "ky_refresh": "paypay", "ky_logout": "paypay", "paymethods_save": "paypay",
@@ -2146,6 +2165,7 @@ AUDIT_LABELS = {"login": "ログイン", "login_step1": "ログイン（1段目�
                 "backup_download": "バックアップをダウンロード", "pp_login": "PayPayにログイン", "pp_otp": "PayPayのSMS認証", "pp_refresh": "PayPayの接続を更新",
                 "pp_mobile_import": "PayPay（モバイル）を取り込み", "pp_mobile_verify": "PayPay（モバイル）を確認", "pp_mobile_clear": "PayPay（モバイル）を解除", "pp_mobile_autoon": "自動受け取りをオンに",
                 "pp_mobile_login1": "PayPay（モバイル）ログイン開始", "pp_mobile_login2": "PayPay（モバイル）SMS認証",
+                "pp_billing_make": "請求リンクを作成（試し）", "pp_billing_check": "取引番号で照合（試し）",
                 "pp_egress_save": "PayPayの通信の出口を変更", "pp_egress_clear": "PayPayの通信を直接に戻した", "pp_egress_check": "PayPayの通信の出口を確認",
                 "pp_pool_save": "PayPayのプロキシ一覧を保存", "pp_pool_check": "PayPayのプロキシ一覧を確認", "pp_pool_clear": "PayPayのプロキシ一覧を消した",
                 "pp_recheck_all": "保留をまとめて再確認",
@@ -2581,7 +2601,7 @@ def _admin_post(token):
         except Exception:
             _log_orders.exception("paypay refresh failed")
             msg = "PayPayの接続を更新できませんでした。少し待ってからもう一度お試しください。"
-    elif action in ("pp_mobile_import", "pp_mobile_verify", "pp_mobile_clear", "pp_mobile_autoon", "pp_mobile_login1", "pp_mobile_login2"):
+    elif action in ("pp_mobile_import", "pp_mobile_verify", "pp_mobile_clear", "pp_mobile_autoon", "pp_mobile_login1", "pp_mobile_login2", "pp_billing_make", "pp_billing_check"):
         msg = _pp_mobile_action(action)
     elif action in ("pp_egress_save", "pp_egress_clear", "pp_egress_check", "pp_pool_save", "pp_pool_check", "pp_pool_clear"):
         msg = _pp_egress_action(action)

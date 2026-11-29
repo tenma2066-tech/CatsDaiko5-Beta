@@ -38,6 +38,10 @@ MOBILE_LINK_INFO = MOBILE_BASE + "/bff/v2/getP2PLinkInfo"
 MOBILE_LINK_ACCEPT = MOBILE_BASE + "/bff/v2/acceptP2PSendMoneyLink"
 MOBILE_REFRESH = MOBILE_BASE + "/bff/v2/oauth2/refresh"
 MOBILE_BALANCE = MOBILE_BASE + "/bff/v1/getBalanceInfo"
+# 請求リンク方式：お店が請求リンクを作り、お客さんが払い、お店は自分の取引履歴で照合する（受け取りPOST S9999 を使わない）
+MOBILE_CREATE_CODE = MOBILE_BASE + "/bff/v1/createP2PCode"
+MOBILE_HISTORY = MOBILE_BASE + "/bff/v3/getPaymentHistory"
+HISTORY_RECEIVED = {"COMPLETED", "SUCCESS", "RECEIVED"}
 MOBILE_CLIENT_ID = "pay2-mobile-app-client"
 # アプリが送っているヘッダ一式（取り込んだトークンと同じ端末として見せる）。Device-UUID は取り込みごとに差し替える。
 MOBILE_HEADERS = {
@@ -582,6 +586,126 @@ async def mobile_verify(access_token: str = "", refresh_token: str = "", device_
                 total = int(v)
                 break
     return {"ok": True, "reason": "", "balance": total}
+
+
+# ---- 請求リンク方式（受け取りPOST を使わず、取引履歴で照合する）----------------------------------
+async def _mobile_get(path_url: str, params: dict):
+    """モバイルのトークンで GET（401ならトークンを更新して1回だけやり直す）。戻り値は (HTTPステータス, 本文)。"""
+    account = await _fresh_mobile(force=False)
+    for attempt in range(2):
+        headers = _mobile_headers(account["device_uuid"], account["access_token"])
+        try:
+            async with _session(timeout=aiohttp.ClientTimeout(total=25), headers=headers) as session:
+                async with session.get(path_url, params=params) as r:
+                    status = r.status
+                    try:
+                        body = await r.json(content_type=None)
+                    except Exception:
+                        body = None
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            raise PayPayError("mobile_network", "PayPay（モバイル）で通信エラーが発生しました。") from None
+        if status in (401, 403) and attempt == 0:
+            account = await _fresh_mobile(force=True)
+            continue
+        return status, body
+    return status, body
+
+
+async def _mobile_post(path_url: str, params: dict, json_body: dict):
+    account = await _fresh_mobile(force=False)
+    for attempt in range(2):
+        headers = _mobile_headers(account["device_uuid"], account["access_token"])
+        headers["Content-Type"] = "application/json"
+        try:
+            async with _session(timeout=aiohttp.ClientTimeout(total=25), headers=headers) as session:
+                async with session.post(path_url, params=params, json=json_body) as r:
+                    status = r.status
+                    try:
+                        body = await r.json(content_type=None)
+                    except Exception:
+                        body = None
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            raise PayPayError("mobile_network", "PayPay（モバイル）で通信エラーが発生しました。") from None
+        if status in (401, 403) and attempt == 0:
+            account = await _fresh_mobile(force=True)
+            continue
+        return status, body
+    return status, body
+
+
+async def create_billing_link(amount: int) -> dict:
+    """お店の請求リンク（P2P Code）を作る。お客さんはこのリンクに払う。戻り値は {link, code}。"""
+    if not isinstance(amount, int) or not 1 <= amount <= 1000000:
+        raise PayPayError("bad_amount", "金額が正しくありません。")
+    status, body = await _mobile_post(MOBILE_CREATE_CODE, {"payPayLang": "ja"},
+                                      {"amount": amount, "sessionId": str(uuid4())})
+    header = body.get("header") if isinstance(body, dict) else None
+    if status in (401, 403) or (isinstance(header, dict) and header.get("resultCode") in ("S0001", "S0002")):
+        raise PayPayError("mobile_login_required", "PayPay（モバイル）の接続が切れました。管理画面で接続し直してください。")
+    payload = body.get("payload") if isinstance(body, dict) else None
+    if not isinstance(header, dict) or header.get("resultCode") != "S0000" or not isinstance(payload, dict):
+        rc = header.get("resultCode") if isinstance(header, dict) else "?"
+        raise PayPayError("billing_create_failed", f"請求リンクを作れませんでした（{rc}）。")
+    raw = payload.get("link") or payload.get("url") or payload.get("p2pLink") or payload.get("p2pCode") or payload.get("verificationCode") or ""
+    m = LINK_RE.search(raw) if isinstance(raw, str) else None
+    code = m.group(1) if m else (raw if isinstance(raw, str) and CODE_RE.fullmatch(raw) else "")
+    if not code:
+        raise PayPayError("billing_create_failed", "請求リンクの形を確認できませんでした。")
+    return {"link": f"https://pay.paypay.ne.jp/{code}", "code": code}
+
+
+def _id_match(a: str, b: str) -> bool:
+    """取引番号の一致。完全一致か、短い方が十分長い（10文字以上）ときだけ含みも許す（短いIDの誤一致を防ぐ）。"""
+    if a == b:
+        return True
+    short, long = (a, b) if len(a) <= len(b) else (b, a)
+    return len(short) >= 10 and short in long
+
+
+def _history_item_amount(item: dict):
+    for key in ("totalAmount", "amount", "receivedAmount"):
+        v = item.get(key)
+        if type(v) in (int, float):
+            return int(v)
+    return None
+
+
+async def verify_by_history(order_no: str, amount: int, pages: int = 5) -> dict:
+    """取引番号（お客さんが入れる注文ID）が、お店の取引履歴にあり、金額が一致して受け取り済みか確かめる。
+    戻り値は {verified, reason, order_id, amount}。履歴を読むだけ（受け取りPOSTはしない）。"""
+    order_no = (order_no or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_.:-]{6,80}", order_no):
+        return {"verified": False, "reason": "取引番号の形が正しくありません。"}
+    page_token = None
+    for _ in range(max(1, pages)):
+        params = {"pageSize": "20", "orderTypes": "", "paymentMethodTypes": "", "isOverdraftOnly": "false", "payPayLang": "ja"}
+        if page_token:
+            params["nextPageKey"] = page_token
+        status, body = await _mobile_get(MOBILE_HISTORY, params)
+        header = body.get("header") if isinstance(body, dict) else None
+        if status in (401, 403) or (isinstance(header, dict) and header.get("resultCode") in ("S0001", "S0002")):
+            raise PayPayError("mobile_login_required", "PayPay（モバイル）の接続が切れました。管理画面で接続し直してください。")
+        if not isinstance(header, dict) or header.get("resultCode") != "S0000":
+            return {"verified": False, "reason": "取引履歴を確認できませんでした。少し待ってからお試しください。"}
+        payload = body.get("payload") if isinstance(body, dict) else {}
+        items = payload.get("paymentInfoList") if isinstance(payload, dict) else None
+        for item in items or []:
+            if not isinstance(item, dict):
+                continue
+            iid = str(item.get("orderId") or item.get("subOrderId") or "")
+            if iid and _id_match(order_no, iid):
+                amt = _history_item_amount(item)
+                status_name = item.get("orderStatus", "")
+                if amt is not None and abs(amt) == amount and status_name in HISTORY_RECEIVED:
+                    return {"verified": True, "reason": "", "order_id": iid, "amount": abs(amt)}
+                return {"verified": False, "order_id": iid,
+                        "reason": f"見つかりましたが、金額か状態が一致しません（金額 {amt}／状態 {status_name}）。"}
+        nxt = payload.get("nextPageKey") if isinstance(payload, dict) else None
+        if payload.get("hasNextPage") and nxt:
+            page_token = nxt
+            continue
+        break
+    return {"verified": False, "reason": "まだ入金が確認できません（取引番号が違うか、反映待ちです）。"}
 
 
 def mobile_status() -> dict:

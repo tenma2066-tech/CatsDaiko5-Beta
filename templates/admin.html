@@ -306,7 +306,15 @@ HTTP {{ d.http if d.http is not none else '-' }}／resultCode {{ d.rc or '-' }}{
 <button class="btn full" name="action" value="pp_mobile_import">このトークンを取り込んで接続を確認する</button>
 <p class="sub">トークンは暗号化して保存し、画面・記録には出しません。</p>
 </form></details>
-<p class="sub">トークンは約90日で切れます。切れたらログインし直してください。</p></div>
+<p class="sub">トークンは約90日で切れます。切れたらログインし直してください。</p>
+{% if mob.connected %}<details style="margin-top:10px"><summary class="sub" style="cursor:pointer">請求リンク方式を試す（受け取りPOSTを使わない・新方式）</summary>
+<p class="sub" style="margin-top:8px">お店が請求リンクを作り、お客さんがそれに払い、お店は取引履歴で照合します（S9999 を避けられる見込み）。ここは動作確認用です。</p>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}">
+<label for="bamt">金額（円）</label><input id="bamt" name="amount" inputmode="numeric" autocomplete="off" placeholder="100">
+<button class="btn full" name="action" value="pp_billing_make">① 請求リンクを作る</button>
+<label for="bord" style="margin-top:8px">相手が払ったあとの取引番号（注文ID）</label><input id="bord" name="order_no" autocomplete="off" spellcheck="false">
+<button class="btn full" name="action" value="pp_billing_check">② 取引番号で照合する</button>
+</form></details>{% endif %}</div>
 
 <div class="card"><h2>PayPay 受取アカウント{% if pp.mobile %}（モバイル取り込み中は予備）{% endif %}</h2>
 <p><span class="chip {{ 'ok' if pp.ready else ('warn' if pp.connected else 'bad') }}">{% if pp.ready %}接続済み（有効）{% elif pp.connected %}接続済み（セッション期限切れ。次の決済時に再認証）{% else %}未接続{% endif %}</span></p>
