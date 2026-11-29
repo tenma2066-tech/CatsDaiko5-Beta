@@ -26,6 +26,13 @@ GOOGLE_SITE_VERIFICATION = re.sub(r"[^A-Za-z0-9_-]", "", _env(
 REVIEW_POST_ID = re.sub(r"\D", "", _env("REVIEW_POST_ID", "2119246650996932810"))[:25]
 
 
+# お店の移転のお知らせ（全ページの上の帯＋開いたときのポップアップ）。MOVED_URL を「off」にすると出さない。
+# URL は https のものだけ使う（それ以外は出さない）。文字はエスケープして出す。
+MOVED_URL = "" if _env("MOVED_URL", "") == "off" else _env("MOVED_URL", "https://discord.gg/7tqPkBMMCc")
+MOVED_TITLE = _env("MOVED_TITLE", "Discordに移行しました！！")
+MOVED_BODY = _env("MOVED_BODY", "これからは Discord でご注文を受け付けます。\n1日1回、100円以内の注文は無料です！")
+MOVED_BUTTON = _env("MOVED_BUTTON", "Discordに参加する")
+
 # 実績（完了後に星と感想を書いてもらう）を使うか。0 にすると、入力のお願いも /reviews も出さない。
 REVIEWS_ENABLED = _env("REVIEWS_ENABLED", "1") != "0"
 # ミニゲーム「ダイナマイト野球」（別コンテナの dya-proxy を Caddy が /dya/ に回す。deploy/vps/）。

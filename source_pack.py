@@ -51,6 +51,7 @@ REPLACE = (
     ('_env("SHOP_X_ID", "paysms1212")', '_env("SHOP_X_ID", "")'),   # 問い合わせ先は、設定するまで出さない
     ("paysms1212", "your_x_id"),
     ("TN SHOP", "MY SHOP"),
+    ('_env("MOVED_URL", "https://discord.gg/7tqPkBMMCc")', '_env("MOVED_URL", "")'),   # 移転のお知らせは、設定するまで出さない
 )
 # 置き換え後に1つでも残っていたら失敗にする語（小文字で比べる）
 FORBIDDEN = ("paysms1212", "tnshop.duckdns", "tenma2066", "hoafzozv5t4j", "2119246650996932810", "discord.gg/")

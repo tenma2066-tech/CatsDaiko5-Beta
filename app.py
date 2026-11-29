@@ -715,6 +715,40 @@ def _duty_view() -> dict:
             "since_ja": _jst(d["since"]) if d["since"] else "", "until_ja": _jst(d["until"]) if d["until"] else ""}
 
 
+def _moved_notice() -> str:
+    """お店の移転のお知らせ：いちばん上の帯（押すと移転先へ）と、開くたびに出るポップアップ（×／あとで で閉じる）。
+    CSP でインラインのスクリプトは動かないので、閉じる仕組みはチェックボックスと CSS だけで作る。"""
+    from markupsafe import escape
+    url = site_config.MOVED_URL
+    if not url or not re.fullmatch(r"https://[A-Za-z0-9.\-]{1,100}(/[A-Za-z0-9._~\-/]{0,200})?", url):
+        return ""
+    u, title, button = escape(url), escape(site_config.MOVED_TITLE), escape(site_config.MOVED_BUTTON)
+    body = "<br>".join(str(escape(line)) for line in site_config.MOVED_BODY.split("\n"))
+    font = "font-family:system-ui,-apple-system,'Hiragino Sans',sans-serif;"
+    btn = ("display:inline-block;margin-top:14px;padding:12px 22px;border-radius:999px;background:#5865F2;color:#fff;"
+           "font-weight:800;font-size:16px;text-decoration:none")
+    return (
+        f'<a class="tn-moved-bar" href="{u}" target="_blank" rel="noopener" style="display:block;margin:0;padding:12px 14px;'
+        f'{font}font-weight:800;font-size:16px;line-height:1.5;text-align:center;background:#5865F2;color:#fff;'
+        f'text-decoration:none;border-bottom:2px solid #17181c">📢 {title} {button} →</a>'
+        '<input type="checkbox" id="tn-moved-x" style="display:none" aria-hidden="true">'
+        f'<div class="tn-moved" role="dialog" aria-modal="true" aria-label="{title}" style="position:fixed;inset:0;'
+        'z-index:2147483000;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(0,0,0,.6)">'
+        f'<div style="position:relative;max-width:420px;width:100%;box-sizing:border-box;padding:28px 22px 22px;{font}'
+        'background:#fff;color:#17181c;border-radius:18px;text-align:center;box-shadow:0 12px 40px rgba(0,0,0,.35)">'
+        '<label for="tn-moved-x" aria-label="閉じる" style="position:absolute;top:6px;right:14px;font-size:28px;'
+        'line-height:1;cursor:pointer;color:#666">×</label>'
+        '<div style="font-size:44px;line-height:1">🎉</div>'
+        f'<div style="margin-top:8px;font-size:22px;font-weight:900">{title}</div>'
+        f'<div style="margin-top:10px;font-size:15px;line-height:1.7;font-weight:700">{body}</div>'
+        f'<a href="{u}" target="_blank" rel="noopener" style="{btn}">{button}</a>'
+        '<div><label for="tn-moved-x" style="display:inline-block;margin-top:12px;font-size:13px;color:#666;'
+        'cursor:pointer;text-decoration:underline">あとで</label></div>'
+        '</div></div>'
+        '<style>#tn-moved-x:checked+.tn-moved{display:none!important}</style>'
+    )
+
+
 def _page_banners(path: str) -> str:
     """お店の画面の上に出す帯：お知らせ・セール・一時停止中のもの（管理画面で決める）。文字はすべてエスケープする。"""
     from markupsafe import escape
@@ -786,7 +820,7 @@ def _private_response(response):
         response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
     if (html and request.method == "GET" and response.status_code == 200 and request.path in PAGE_SHOP
             and not response.direct_passthrough and not response.is_streamed):
-        bars = _page_banners(request.path)
+        bars = _moved_notice() + _page_banners(request.path)
         if bars:
             body = response.get_data(as_text=True)
             body, hit = re.subn(r"(<body\b[^>]*>)", lambda m: m.group(1) + bars, body, count=1)

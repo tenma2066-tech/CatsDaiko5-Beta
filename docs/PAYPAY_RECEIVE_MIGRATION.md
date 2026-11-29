@@ -286,6 +286,21 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-11-29（Webサイトに「Discordに移行しました」のお知らせを出す）
+
+- オーナーの指示：VPS のサイトを開いたら「Discord（https://discord.gg/7tqPkBMMCc）に移行しました・1日1回無料」と出す。
+- 全てのお店のページ（`PAGE_SHOP`）で、①いちばん上に押せる帯（Discord の色）、②開くたびに出るポップアップ
+  （「Discordに参加する」ボタン・×／あとで で閉じる）を出す。お店の機能はそのまま（前の注文の結果を見に来る人のため）。
+- CSP でインラインのスクリプトが動かないので、閉じる仕組みはチェックボックス＋CSS だけ（`<style>` は style-src 'unsafe-inline' で可）。
+- 文言は「1日1回、100円以内の注文は無料」と正確に書いた（無料は100円以内の注文だけのため）。
+- 設定：`site_config.MOVED_URL / MOVED_TITLE / MOVED_BODY / MOVED_BUTTON`（環境変数で上書き可。`MOVED_URL=off` で消える。
+  https 以外の URL は出さない。文字はすべてエスケープ）。
+- 販売用ソース（source_pack）では、招待URLの既定値を空にする置き換えを追加（`discord.gg/` は FORBIDDEN に元からあり、
+  全体テストの test_source で検出された）。
+- 確認：テストファイル46個を1つずつ実行して全て成功（`test_moved_notice.py` 5件を追加）。手元で iPhone 13 表示を
+  スクリーンショットで確認（ポップアップ・閉じたあとの帯・リンク先）。
+- ファイル：`app.py`（_moved_notice）、`site_config.py`、`source_pack.py`、`test_moved_notice.py`。
+
 ### 2026-11-29（トークン無効化の切り分けセッション）
 
 この日、発行済みトークンが短時間（1〜2時間）で無効化される問題を切り分けた。経緯（新しい順）:
