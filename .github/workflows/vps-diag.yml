@@ -30,6 +30,46 @@ jobs:
             "cd /opt/catsdaiko && docker compose exec -T app python3 -" < /tmp/d.py
           sshpass -e ssh -o StrictHostKeyChecking=yes -o HostKeyAlias=catsdaiko-vps -o UserKnownHostsFile=$HOME/.vps_known_hosts -o PreferredAuthentications=password -o PubkeyAuthentication=no "root@$VPS_HOST" \
             "cd /opt/catsdaiko && echo '--- app log (tail) ---' && docker compose logs --tail 60 app 2>&1 | cut -c1-220 && echo '--- processes ---' && docker compose top app 2>&1 | cut -c1-200 && echo '--- stats ---' && docker stats --no-stream 2>&1 | cut -c1-160 && echo '--- disk/mem ---' && df -h / | tail -1 && free -m | sed -n 2p" || true
+      - name: Job results by hour (ok / failed per shop, error texts only)
+        run: |
+          printf '%s\n' "catsdaiko-vps ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMLnUFRvzEm5QonTRI5scQR80MPT9fzYlXKxAmFEb1N" > "$HOME/.vps_known_hosts"
+          cat > /tmp/j.py <<'PY'
+          import sqlite3, time, collections, socket, requests
+          db = sqlite3.connect("/data/paypay/payments.sqlite3"); db.row_factory = sqlite3.Row; now = time.time()
+          rows = db.execute("SELECT at, shop, menu, ok, error FROM job_stats WHERE at > ? ORDER BY at", (now - 48 * 3600,)).fetchall()
+          hours = collections.OrderedDict()
+          for r in rows:
+              h = time.strftime("%m/%d %H時", time.localtime(r["at"]))
+              k = (h, r["shop"] or "?")
+              hours.setdefault(k, [0, 0])
+              hours[k][0 if r["ok"] else 1] += 1
+          print("--- 実行の成否（時間ごと・部門ごと  成功/失敗）---")
+          for (h, shop), (ok, ng) in hours.items():
+              print(h, shop, "成功", ok, "失敗", ng)
+          print("--- 失敗の理由（直近48時間・部門ごと）---")
+          errs = collections.Counter((r["shop"] or "?", (r["error"] or "")[:140]) for r in rows if not r["ok"])
+          for (shop, e), n in errs.most_common(25):
+              print(n, shop, e)
+          print("--- 直近の失敗20件（時刻・部門・メニュー・理由）---")
+          for r in [r for r in rows if not r["ok"]][-20:]:
+              print(time.strftime("%m/%d %H:%M", time.localtime(r["at"])), r["shop"], (r["menu"] or "")[:30], (r["error"] or "")[:140])
+          print("--- ゲームのサーバー（コンテナから）---")
+          for host in ["nyanko-auth.ponosgames.com", "nyanko-save.ponosgames.com", "nyanko-backups.ponosgames.com",
+                       "nyanko-events.ponosgames.com", "nyanko-managed-item.ponosgames.com"]:
+              t = time.time()
+              try:
+                  ips = sorted({a[4][0] for a in socket.getaddrinfo(host, 443, socket.AF_INET)})
+              except Exception as e:
+                  print(host, "DNS FAIL", type(e).__name__); continue
+              try:
+                  r = requests.get("https://" + host + "/", timeout=(10, 15))
+                  print(host, "dns", len(ips), "件", "http", r.status_code, "%.2fs" % (time.time() - t))
+              except Exception as e:
+                  print(host, "dns", len(ips), "件", "FAIL", type(e).__name__, "%.2fs" % (time.time() - t))
+          PY
+          sed -i 's/^          //' /tmp/j.py
+          sshpass -e ssh -o StrictHostKeyChecking=yes -o HostKeyAlias=catsdaiko-vps -o UserKnownHostsFile=$HOME/.vps_known_hosts -o PreferredAuthentications=password -o PubkeyAuthentication=no "root@$VPS_HOST" \
+            "cd /opt/catsdaiko && docker compose exec -T app python3 -" < /tmp/j.py 2>&1 | cut -c1-260 || true
       - name: Network check (MTU and HTTPS to the game upload host)
         run: |
           printf '%s\n' "catsdaiko-vps ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMLnUFRvzEm5QonTRI5scQR80MPT9fzYlXKxAmFEb1N" > "$HOME/.vps_known_hosts"   # つなぐ相手が本物の VPS か確かめる（deploy/vps/known_hosts と同じ）
