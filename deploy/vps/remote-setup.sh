@@ -217,6 +217,38 @@ else
   echo "::warning::tor をホストに入れられませんでした。TSUM_SOCKS_URL は無効になり、LINEログインは直接接続のまま動きます。"
 fi
 
+# 4.8) PayPay の通信を「追加IP」から出すための中継（ホストの systemd で動かす。標準ライブラリだけの Python）。
+#      管理画面で追加IPを選ぶと、app はここ（host.docker.internal:8119）を通して、そのIPから PayPay へつなぐ。
+#      待ち受けは localhost と docker のゲートウェイだけ。つなげる先は PayPay と IP 確認用の 443 番だけ。
+#      追加IPがサーバーに無いときは中継が断る（主のIPで代わりにつながない）。IP はログに出さない（公開リポジトリのため）。
+if command -v python3 >/dev/null 2>&1 && [ -f "$APP_DIR/src/deploy/vps/paypay_egress_proxy.py" ]; then
+  mkdir -p /usr/local/lib/catsdaiko
+  EGRESS_CHANGED=0
+  if ! cmp -s "$APP_DIR/src/deploy/vps/paypay_egress_proxy.py" /usr/local/lib/catsdaiko/paypay_egress_proxy.py; then
+    cp "$APP_DIR/src/deploy/vps/paypay_egress_proxy.py" /usr/local/lib/catsdaiko/paypay_egress_proxy.py
+    EGRESS_CHANGED=1
+  fi
+  EG_GW="$(ip -4 -o addr show docker0 2>/dev/null | awk '{print $4}' | cut -d/ -f1 || true)"
+  EG_LISTEN="127.0.0.1${EG_GW:+,$EG_GW}"
+  UNIT=$(printf '%s\n' '[Unit]' 'Description=catsdaiko PayPay egress (additional IP) relay' 'After=docker.service network-online.target' 'Wants=docker.service' \
+    '[Service]' "Environment=LISTEN=${EG_LISTEN}" 'Environment=PORT=8119' 'ExecStart=/usr/bin/python3 /usr/local/lib/catsdaiko/paypay_egress_proxy.py' \
+    'Restart=always' 'RestartSec=5' 'DynamicUser=yes' 'NoNewPrivileges=yes' '[Install]' 'WantedBy=multi-user.target')
+  if [ "$(cat /etc/systemd/system/catsdaiko-paypay-egress.service 2>/dev/null || true)" != "$UNIT" ]; then
+    printf '%s\n' "$UNIT" > /etc/systemd/system/catsdaiko-paypay-egress.service
+    EGRESS_CHANGED=1
+  fi
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  systemctl enable catsdaiko-paypay-egress >/dev/null 2>&1 || true
+  if [ "$EGRESS_CHANGED" = 1 ]; then systemctl restart catsdaiko-paypay-egress >/dev/null 2>&1 || true; else systemctl start catsdaiko-paypay-egress >/dev/null 2>&1 || true; fi
+  sleep 1
+  # サーバーにある公開IPv4の数（主のIP＋追加IP）。IP そのものは出さない。
+  PUB_V4=$( { ip -4 -o addr show scope global 2>/dev/null || true; } | awk '{print $4}' | cut -d/ -f1 \
+    | { grep -Ev '^(10\.|127\.|169\.254\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)' || true; } | wc -l)
+  echo "paypay egress relay: $(systemctl is-active catsdaiko-paypay-egress 2>/dev/null || echo inactive)  公開IPv4=${PUB_V4}件（2件以上なら追加IPがOSに入っています）"
+else
+  echo "::warning::PayPay の追加IP用の中継を入れられませんでした（python3 が無い）。管理画面の「追加IPから出す」は使えません。"
+fi
+
 # 4.9) ミニゲーム。ソースがそろったものだけ起動する（COMPOSE_PROFILES に足す）。
 #      dya は暗証番号（.env の DYA_PIN）も必要。osero は外部通信なしのため暗証番号なしで公開してよい。
 sed -i '/^COMPOSE_PROFILES=/d; /^DYA_ENABLED=/d; /^OSERO_ENABLED=/d; /^HUNT_ENABLED=/d' .env

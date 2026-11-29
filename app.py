@@ -1961,7 +1961,9 @@ def _pp_egress_action(action: str) -> str:
     try:
         if action == "pp_egress_check":
             ip = asyncio.run(paypay_gateway.egress_ip())
-            via = paypay_gateway.mask_proxy(paypay_gateway.egress()) or "サーバーから直接"
+            cur = paypay_gateway.egress()
+            via = (f"追加IP {paypay_gateway.source_ip_of(cur)}" if paypay_gateway.source_ip_of(cur)
+                   else paypay_gateway.mask_proxy(cur) or "サーバーから直接")
             return f"PayPayとの通信は、いま {ip} から出ています（{via}）。"
         if action == "pp_egress_clear":
             paypay_gateway.clear_egress()
@@ -1974,6 +1976,16 @@ def _pp_egress_action(action: str) -> str:
             _pool_check_now()
             return (f"プロキシ一覧を {n}件 保存しました" + (f"（読めなかった行 {bad}件）" if bad else "") +
                     "。いま PayPay までつながるか確かめています。1〜2分後に「状態を表示し直す」を押してください。")
+        if action == "pp_srcip_save":
+            ip = request.form.get("srcip", "").strip()
+            url = paypay_gateway.source_ip_proxy(ip)
+            seen = asyncio.run(paypay_gateway.egress_ip(via=url))   # 保存する前に、本当にそのIPで外へ出るか確かめる
+            if seen != ip:
+                return f"切り替えませんでした。追加IPを通したのに、外からは {seen} に見えました（{ip} ではありません）。"
+            paypay_gateway.set_egress(url)
+            payments.forget()
+            return (f"PayPayとの通信を、サーバーの追加IP {ip} から出すようにしました（外から見えるIPも {seen} でした）。"
+                    "PayPayの接続が切れたら「PayPayの接続を更新」でログインし直してください。")
         if action == "pp_pool_check":
             _pool_check_now()
             return "プロキシ一覧を確かめ直しています。1〜2分後に「状態を表示し直す」を押してください。"
@@ -1998,7 +2010,7 @@ def _pp_egress_action(action: str) -> str:
 
 ADMIN_TAB = {"restart_save": "settings", "restart_official": "settings", "pp_login": "paypay", "pp_otp": "paypay", "pp_refresh": "paypay", "pp_recheck_all": "paypay",
              "pp_egress_save": "paypay", "pp_egress_clear": "paypay", "pp_egress_check": "paypay",
-             "pp_pool_save": "paypay", "pp_pool_check": "paypay", "pp_pool_clear": "paypay",
+             "pp_pool_save": "paypay", "pp_pool_check": "paypay", "pp_pool_clear": "paypay", "pp_srcip_save": "paypay",
              "ky_login": "paypay", "ky_verify": "paypay", "ky_refresh": "paypay", "ky_logout": "paypay", "paymethods_save": "paypay",
              "maint_save": "settings", "price_save": "settings", "review_hide": "reviews", "review_show": "reviews", "review_words_save": "reviews", "coupon_free_issue": "settings", "coupon_revoke": "settings", "tfa_begin": "settings", "tfa_confirm": "settings", "tfa_cancel": "settings", "tfa_disable": "settings", "box_done": "box", "box_undo": "box", "box_delete": "box", "order_recheck": "orders", "order_start": "orders",
              "order_paid": "orders", "order_dead": "orders", "order_hold": "orders"}
@@ -2021,7 +2033,7 @@ AUDIT_LABELS = {"login": "ログイン", "login_step1": "ログイン（1段目�
                 "review_words_save": "実績に載せない言葉を変更", "box_done": "意見箱：対応済み", "box_undo": "意見箱：未対応に戻す", "box_delete": "意見箱：削除",
                 "backup_download": "バックアップをダウンロード", "pp_login": "PayPayにログイン", "pp_otp": "PayPayのSMS認証", "pp_refresh": "PayPayの接続を更新",
                 "pp_egress_save": "PayPayの通信の出口を変更", "pp_egress_clear": "PayPayの通信を直接に戻した", "pp_egress_check": "PayPayの通信の出口を確認",
-                "pp_pool_save": "PayPayのプロキシ一覧を保存", "pp_pool_check": "PayPayのプロキシ一覧を確認", "pp_pool_clear": "PayPayのプロキシ一覧を消した",
+                "pp_pool_save": "PayPayのプロキシ一覧を保存", "pp_pool_check": "PayPayのプロキシ一覧を確認", "pp_pool_clear": "PayPayのプロキシ一覧を消した", "pp_srcip_save": "PayPayの通信を追加IPから出すようにした",
                 "pp_recheck_all": "保留をまとめて再確認",
                 "ky_login": "Kyashにログイン", "ky_verify": "Kyashの確認リンクを入力", "ky_refresh": "Kyashの接続を更新", "ky_logout": "Kyashの接続を解除",
                 "paymethods_save": "決済方法の受付を変更", "restart_save": "初期垢作成を変更", "restart_official": "初期垢作成を公式の中身に",
@@ -2476,7 +2488,8 @@ def _admin_post(token):
         except Exception:
             _log_orders.exception("paypay refresh failed")
             msg = "PayPayの接続を更新できませんでした。少し待ってからもう一度お試しください。"
-    elif action in ("pp_egress_save", "pp_egress_clear", "pp_egress_check", "pp_pool_save", "pp_pool_check", "pp_pool_clear"):
+    elif action in ("pp_egress_save", "pp_egress_clear", "pp_egress_check", "pp_pool_save", "pp_pool_check", "pp_pool_clear",
+                    "pp_srcip_save"):
         msg = _pp_egress_action(action)
     elif action == "pp_recheck_all":
         with _orders_lock:
