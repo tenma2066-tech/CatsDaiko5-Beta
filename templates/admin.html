@@ -91,6 +91,13 @@ table.price{width:100%;border-collapse:collapse;font-size:14px}.price td{padding
 <div class="wrap">
 <header><h1>管理者</h1><a href="/">← サイトへ戻る</a></header>
 {% if msg %}<div class="msgbar" role="status">{{ msg }}</div>{% endif %}
+{% if billing_link %}<div class="msgbar" role="status" style="background:#eef7ff">
+<div style="margin-bottom:6px">請求リンク（コピーして相手に送る）:</div>
+<input id="blink" readonly value="{{ billing_link }}" onclick="this.select()" style="width:100%;box-sizing:border-box;padding:10px;font-size:15px;border:2px solid var(--line);border-radius:10px;background:#fff;color:#17181c">
+<div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
+<button type="button" class="btn pri" style="flex:1;min-width:120px" onclick="navigator.clipboard.writeText(document.getElementById('blink').value).then(()=>{this.textContent='✅ コピーしました'}).catch(()=>{var i=document.getElementById('blink');i.select();document.execCommand('copy');this.textContent='✅ コピーしました'})">リンクをコピー</button>
+<a class="btn" style="flex:1;min-width:120px;text-align:center" href="{{ billing_link }}" target="_blank" rel="noopener">PayPayで開く</a>
+</div></div>{% endif %}
 
 {% if not unlocked and tfa.waiting %}
 <div class="card gate"><h2>2段階認証</h2><p class="sub">認証アプリに出ている6桁の番号を入れてください。</p>

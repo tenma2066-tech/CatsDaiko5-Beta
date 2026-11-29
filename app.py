@@ -2048,7 +2048,8 @@ def _pp_mobile_action(action: str) -> str:
             if not 1 <= amount <= 1000000:
                 return "金額を1〜1000000の数字で入れてください。"
             res = asyncio.run(paypay_gateway.create_billing_link(amount))
-            return f"請求リンクを作りました（{amount:,}円）：{res['link']}　このリンクに払ってもらい、相手の取引番号で下の照合を試してください。"
+            session["admin_billing_link"] = res["link"]   # 上部にコピー用の枠で出す
+            return f"請求リンクを作りました（{amount:,}円）。上の枠からコピーして相手に送ってください。払ってもらったら、相手の取引番号で下の②照合を試せます。"
         if action == "pp_billing_check":
             amount_s, order_no = f.get("amount", ""), f.get("order_no", "")
             try:
@@ -3131,7 +3132,7 @@ def _admin_page(msg):
     tfa = {"on": admin_2fa.enabled(), "waiting": not unlocked and _admin_2fa_waiting(),
            "setup": admin_2fa.pending("admin", site_config.SHOP_NAME) if unlocked and not admin_2fa.enabled() else None}
     return render_template_string(ADMIN_HTML, tfa=tfa, ops=ops, faq_shops=FAQ_SHOPS, coupons=coupons, reviews=reviews, box=box, box_open=sum(1 for b in box if not b["done"]), review_words="\n".join(review_extra_words()), review_stats=_review_stats() if unlocked else None, rp=rp, all_subs=SUBS, rp_text=rp_text, rp_cats=_compress(rp["cats"]) if rp["cats"] else "",
-                                  maint=_maint(), msg=msg, csrf=session["admin_csrf"], unlocked=unlocked, pp=pp, ky=ky, paym=paym, orders=orders, held=held, held_all=held_all, duty=_duty_view(),
+                                  maint=_maint(), msg=msg, billing_link=session.pop("admin_billing_link", ""), csrf=session["admin_csrf"], unlocked=unlocked, pp=pp, ky=ky, paym=paym, orders=orders, held=held, held_all=held_all, duty=_duty_view(),
                                   history=history, hist_user=hist_user, dash=dash,
                                   prices=PRICES, price_labels=PRICE_LABELS, payments=PAYMENTS_ENABLED,
                                   coupon_min=COUPON_MIN, coupon_days=COUPON_DAYS)
