@@ -236,13 +236,25 @@ table.price{width:100%;border-collapse:collapse;font-size:14px}.price td{padding
 <a class="btn full" href="/admin?r={{ csp_nonce[:8] }}#paypay" style="display:flex;align-items:center;justify-content:center;text-decoration:none;color:var(--ink)">↻ 状態を表示し直す（何も送らない）</a>
 <h3 id="ppEgress">通信の出口（IP）</h3>
 <p class="sub">PayPay との通信（ログイン・リンク確認・受け取り）を、どのIPから出すかを決めます。プロキシを入れると、PayPay からはそのプロキシのIPに見えます。空のままならサーバーのIPで直接つなぎます。</p>
-<p><span class="chip {{ 'bad' if pp.egress_error else ('ok' if pp.egress else '') }}">{% if pp.egress_error %}{{ pp.egress_error }}{% elif pp.egress %}プロキシ経由：{{ pp.egress }}{% if pp.egress_env %}（環境変数 PAYPAY_PROXY）{% endif %}{% else %}サーバーから直接{% endif %}</span></p>
+{% set eg = pp.eg or {} %}{% set pl = eg.pool %}
+<p><span class="chip {{ 'bad' if pp.egress_error else ('ok' if eg.mode and eg.mode != 'direct' else '') }}">{% if pp.egress_error %}{{ pp.egress_error }}{% elif eg.mode == 'proxy' %}決めたプロキシ：{{ eg.proxy }}{% elif eg.mode == 'env' %}プロキシ経由：{{ eg.proxy }}（環境変数 PAYPAY_PROXY）{% elif eg.mode == 'pool' %}{% if pl.current %}一覧のプロキシ：{{ pl.current }}（{{ pl.current_ms }}ms）{% elif eg.fallback %}一覧に使えるものが無い → サーバーから直接{% else %}一覧に使えるものが無い → 受け取りを止めています{% endif %}{% else %}サーバーから直接{% endif %}</span></p>
+{% if pl %}<p class="sub">プロキシ一覧：{{ pl.entries }}件中、PayPay までつながったもの {{ pl.alive }}件{% if pl.checking %}（いま確かめています）{% endif %}{% if pl.checked_ja %}　／　最後に確かめた時刻 {{ pl.checked_ja }}{% endif %}　／　出口を替えた回数 {{ pl.switches }}{% if eg.mode == 'proxy' %}<br>※「決めたプロキシ」があるあいだは、一覧は使いません。{% endif %}</p>
+{% if pl.top %}<p class="sub">速い順：{% for t in pl.top %}{{ t.url }}（{{ t.ms }}ms）{% if not loop.last %}・{% endif %}{% endfor %}</p>{% endif %}{% endif %}
 <form method="post"><input type="hidden" name="csrf" value="{{ csrf }}">
 <label for="ppx">プロキシのURL（http:// ・ socks5:// など）</label>
 <input id="ppx" name="proxy" type="password" autocomplete="off" spellcheck="false" placeholder="socks5://ユーザー:パスワード@1.2.3.4:1080">
 <button class="btn pri full" name="action" value="pp_egress_save" data-confirm="このプロキシを通して外から見えるIPを確かめてから、PayPayとの通信をすべてそこへ切り替えます。IPが変わるとPayPayの接続が切れて、ログインし直し（SMS認証）が要ることがあります。よろしいですか？">出口をこのプロキシにする</button>
 <button class="btn full" name="action" value="pp_egress_check">🌐 いまの出口のIPを確かめる（PayPayには何も送らない）</button>
-<button class="btn full" name="action" value="pp_egress_clear" formnovalidate data-confirm="PayPayとの通信を、サーバーのIPで直接つなぐ形に戻します。よろしいですか？">サーバーから直接に戻す</button>
+<button class="btn full" name="action" value="pp_egress_clear" formnovalidate data-confirm="PayPayとの通信を、サーバーのIPで直接つなぐ形に戻します（プロキシ一覧も消します）。よろしいですか？">サーバーから直接に戻す</button>
+</form>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}">
+<label for="ppool">プロキシ一覧（1行に1つ。例: 1.2.3.4:1080 ／ socks5://1.2.3.4:1080 ／ http://ユーザー:パスワード@host:8080）</label>
+<textarea id="ppool" name="pool" rows="5" autocomplete="off" spellcheck="false" placeholder="134.122.169.41:1081&#10;43.153.143.77:1080"></textarea>
+<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="fallback" value="1" {% if not pl or eg.fallback %}checked{% endif %}> 一覧が全部使えないときは、サーバーから直接つなぐ（外すと、そのあいだ受け取りを止めて待ちます）</label>
+<p class="sub">保存すると、それぞれが PayPay まで本当につながるかを確かめて、使えるものだけ残します。使うのはいちばん速い1つで、止まるまで替えません（出口のIPが変わるとPayPayのログインし直しが要ることがあるため）。止まったら次に速いものへ自動で移ります。10分ごとに確かめ直します。</p>
+<button class="btn pri full" name="action" value="pp_pool_save" data-confirm="この一覧で、PayPayとの通信の出口を自動で選ぶようにします。よろしいですか？">一覧を保存して確かめる</button>
+{% if pl %}<button class="btn full" name="action" value="pp_pool_check" formnovalidate>🔍 一覧をいま確かめ直す</button>
+<button class="btn full" name="action" value="pp_pool_clear" formnovalidate data-confirm="プロキシ一覧を消します。よろしいですか？">一覧を消す</button>{% endif %}
 </form>
 <p class="sub">入れたユーザー名・パスワードは暗号化して保存し、画面や操作の記録には出しません。</p>
 <p class="sub" style="margin-top:12px">初めて接続するとき・接続が切れたときは、① 電話番号とパスワードでログイン → ② SMS で届いた4桁のコードを入力、の順です。</p>

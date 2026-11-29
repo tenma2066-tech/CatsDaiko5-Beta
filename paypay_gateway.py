@@ -26,6 +26,7 @@ import aiohttp
 from cryptography.fernet import Fernet
 
 import github_runtime_store
+import paypay_pool
 
 TOKEN_ENDPOINT = "https://www.paypay.ne.jp/app/v1/oauth/token"
 LINK_CHECK_ENDPOINT = "https://www.paypay.ne.jp/app/v2/p2p-api/getP2PLinkInfo"
@@ -141,27 +142,141 @@ def mask_proxy(url: str | None) -> str:
     return f"{u.scheme}://{'***@' if u.username or u.password else ''}{host}:{u.port}"
 
 
-def set_egress(url: str | None) -> str:
-    """出口を保存する（空なら、サーバーのIPで直接つなぐ）。保存した値（隠した形）を返す。"""
-    clean = normalize_proxy(url or "")
-    raw = _cipher().encrypt(json.dumps({"proxy": clean, "at": int(time.time())}).encode())
+def _egress_cfg() -> dict | None:
+    """保存した出口の設定 {"proxy": 1つ決めたプロキシ, "pool": 一覧, "fallback": 一覧が全部だめなら直接}。未保存なら None。"""
+    try:
+        raw = github_runtime_store.read_blob("paypay/egress.enc", _EGRESS_FILE)
+    except github_runtime_store.RuntimeStoreError as exc:
+        raise PayPayError("egress_unreadable", "PayPayの通信の出口の設定を読めません。") from exc
+    if not raw:
+        return None
+    try:
+        data = json.loads(_cipher().decrypt(raw))
+        pool = [p for p in data.get("pool") or [] if isinstance(p, str)][:paypay_pool.MAX_ENTRIES]
+        return {"proxy": normalize_proxy(data.get("proxy") or ""), "pool": pool, "fallback": data.get("fallback", True) is not False}
+    except PayPayError as exc:
+        if exc.code == "bad_proxy":
+            raise PayPayError("egress_unreadable", "PayPayの通信の出口の設定を読めません。管理画面で入れ直してください。") from None
+        raise
+    except Exception:
+        raise PayPayError("egress_unreadable", "PayPayの通信の出口の設定を読めません。管理画面で入れ直してください。") from None
+
+
+def _write_egress_cfg(cfg: dict) -> None:
+    raw = _cipher().encrypt(json.dumps(dict(cfg, at=int(time.time()))).encode())
     if github_runtime_store.enabled():
         try:
             github_runtime_store.write_blob("paypay/egress.enc", raw)
         except github_runtime_store.RuntimeStoreError as exc:
             raise PayPayError("runtime_store", str(exc)) from exc
-    else:
-        _ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
-        fd, temp = tempfile.mkstemp(prefix=".egress-", dir=_ROOT)
-        try:
-            os.chmod(temp, 0o600)
-            with os.fdopen(fd, "wb") as f:
-                f.write(raw); f.flush(); os.fsync(f.fileno())
-            os.replace(temp, _EGRESS_FILE)
-        finally:
-            if os.path.exists(temp):
-                os.unlink(temp)
+        return
+    _write_private(_EGRESS_FILE, raw)
+
+
+def _write_private(path: Path, raw: bytes) -> None:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, temp = tempfile.mkstemp(prefix=".tmp-", dir=path.parent)
+    try:
+        os.chmod(temp, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(raw); f.flush(); os.fsync(f.fileno())
+        os.replace(temp, path)
+    finally:
+        if os.path.exists(temp):
+            os.unlink(temp)
+
+
+def set_egress(url: str | None) -> str:
+    """出口のプロキシを1つに決める（空なら決めない＝一覧があれば一覧、無ければ直接）。保存した値（隠した形）を返す。"""
+    clean = normalize_proxy(url or "")
+    cfg = _egress_cfg() or {"pool": [], "fallback": True}
+    _write_egress_cfg(dict(cfg, proxy=clean))
     return mask_proxy(clean)
+
+
+def clear_egress() -> None:
+    """出口の設定をすべて消して、サーバーから直接つなぐ形に戻す（環境変数 PAYPAY_PROXY より優先）。"""
+    _write_egress_cfg({"proxy": "", "pool": [], "fallback": True})
+    with _POOL_LOCK:
+        POOL.set_entries([])
+        _save_pool_state()
+
+
+def set_pool(text: str, fallback: bool = True) -> tuple[int, int]:
+    """プロキシ一覧を保存する（1行に1つ）。戻り値は（入れた数, 読めなかった行の数）。確かめるのは pool_check()。"""
+    entries, bad = paypay_pool.parse_list(text, normalize_proxy)
+    if not entries and (text or "").strip():
+        raise PayPayError("bad_pool", "使える形の行がありませんでした（1行に1つ、例: 1.2.3.4:1080 ／ socks5://1.2.3.4:1080）。")
+    cfg = _egress_cfg() or {"proxy": ""}
+    _write_egress_cfg(dict(cfg, pool=entries, fallback=bool(fallback)))
+    with _POOL_LOCK:
+        _load_pool_state()
+        POOL.set_entries(entries)
+        _save_pool_state()
+    return len(entries), bad
+
+
+# ---- プロキシ一覧の状態（使えるもの・いま使っているもの）。再起動しても同じ出口を使い続けるよう保存する
+POOL = paypay_pool.Pool()
+_POOL_LOCK = threading.Lock()
+_POOL_STATE_FILE = _ROOT / "egress_pool_state.enc"
+_pool_state = {"loaded": False, "saved": None}
+POOL_PROBE_URL = "https://www.paypay.ne.jp/"
+
+
+def _load_pool_state() -> None:
+    if _pool_state["loaded"]:
+        return
+    _pool_state["loaded"] = True
+    try:
+        POOL.restore(json.loads(_cipher().decrypt(_POOL_STATE_FILE.read_bytes())))
+    except Exception:  # noqa: BLE001  無い・読めない → 一から確かめ直す
+        pass
+
+
+def _save_pool_state() -> None:
+    data = POOL.dump()
+    if data == _pool_state["saved"]:
+        return
+    try:
+        _write_private(_POOL_STATE_FILE, _cipher().encrypt(json.dumps(data).encode()))
+        _pool_state["saved"] = data
+    except Exception:  # noqa: BLE001  保存できなくても通信は止めない
+        _logger.warning("could not save PayPay proxy pool state")
+
+
+def _pool_sync(entries: list) -> None:
+    with _POOL_LOCK:
+        _load_pool_state()
+        if POOL.entries != entries:
+            POOL.set_entries(entries)
+
+
+def egress() -> str | None:
+    """いま使う出口（プロキシURL）。None ならサーバーのIPで直接つなぐ。
+    優先順：管理画面で1つ決めたプロキシ → プロキシ一覧（使えるものを1つ使い続ける）→ 環境変数 PAYPAY_PROXY → 直接。"""
+    cfg = _egress_cfg()
+    if cfg is not None:
+        if cfg["proxy"]:
+            return cfg["proxy"]
+        if cfg["pool"]:
+            _pool_sync(cfg["pool"])
+            url = POOL.pick()
+            with _POOL_LOCK:
+                _save_pool_state()
+            if url:
+                return url
+            if cfg["fallback"]:
+                return None
+            raise PayPayError("egress_unavailable", "PayPayとの通信の出口（プロキシ）が、いま全部使えません。少し待ってからもう一度お試しください（送金し直さないでください）。")
+        return None
+    env = os.environ.get("PAYPAY_PROXY", "").strip()
+    if env:
+        try:
+            return normalize_proxy(env)
+        except PayPayError:
+            raise PayPayError("egress_unreadable", "環境変数 PAYPAY_PROXY の形が正しくありません。") from None
+    return None
 
 
 def egress_saved() -> bool:
@@ -172,38 +287,72 @@ def egress_saved() -> bool:
         return True
 
 
-def egress() -> str | None:
-    """いま使う出口（プロキシURL）。None ならサーバーのIPで直接つなぐ。"""
-    try:
-        raw = github_runtime_store.read_blob("paypay/egress.enc", _EGRESS_FILE)
-    except github_runtime_store.RuntimeStoreError as exc:
-        raise PayPayError("egress_unreadable", "PayPayの通信の出口の設定を読めません。") from exc
-    if raw:
-        try:
-            data = json.loads(_cipher().decrypt(raw))
-            return normalize_proxy(data.get("proxy") or "") or None
-        except PayPayError as exc:
-            if exc.code == "bad_proxy":
-                raise PayPayError("egress_unreadable", "PayPayの通信の出口の設定を読めません。") from None
-            raise
-        except Exception:
-            raise PayPayError("egress_unreadable", "PayPayの通信の出口の設定を読めません。管理画面で入れ直してください。") from None
+def egress_info() -> dict:
+    """管理画面用。パスワードは出さない。"""
+    cfg = _egress_cfg()
     env = os.environ.get("PAYPAY_PROXY", "").strip()
-    if env:
-        try:
-            return normalize_proxy(env)
-        except PayPayError:
-            raise PayPayError("egress_unreadable", "環境変数 PAYPAY_PROXY の形が正しくありません。") from None
-    return None
+    info = {"mode": "direct", "proxy": "", "fallback": True, "pool": None}
+    if cfg is None and env:
+        info.update(mode="env", proxy=mask_proxy(egress()))
+    elif cfg and cfg["proxy"]:
+        info.update(mode="proxy", proxy=mask_proxy(cfg["proxy"]))
+    if cfg and cfg["pool"]:
+        _pool_sync(cfg["pool"])
+        if not cfg["proxy"]:
+            POOL.pick()   # いま通信するなら使う出口（使っているものがあれば、そのまま）
+        info["pool"] = POOL.summary(mask_proxy)
+        info["fallback"] = cfg["fallback"]
+        if info["mode"] == "direct":
+            info["mode"] = "pool"
+    return info
+
+
+async def _probe(url: str) -> float | None:
+    """このプロキシで PayPay（https・証明書も確かめる）までつながるか。つながれば所要ミリ秒。PayPay には何も送らない。"""
+    t = time.monotonic()
+    try:
+        async with _session(url, timeout=aiohttp.ClientTimeout(total=10, sock_connect=6)) as session:
+            async with session.get(POOL_PROBE_URL, allow_redirects=False) as r:
+                await r.content.read(2048)
+                if r.status >= 500:
+                    return None
+    except Exception:  # noqa: BLE001
+        return None
+    return (time.monotonic() - t) * 1000
+
+
+async def pool_check() -> dict:
+    """プロキシ一覧を確かめ直す（使えるものだけ残す）。"""
+    cfg = _egress_cfg()
+    if not cfg or not cfg["pool"]:
+        return {"entries": 0, "alive": 0}
+    _pool_sync(cfg["pool"])
+    result = await POOL.check(_probe)
+    with _POOL_LOCK:
+        _save_pool_state()
+    return result
+
+
+def pool_due() -> bool:
+    try:
+        cfg = _egress_cfg()
+    except PayPayError:
+        return False
+    if not cfg or not cfg["pool"] or cfg["proxy"]:
+        return False
+    _pool_sync(cfg["pool"])
+    return POOL.due()
 
 
 def _session(via: str | None = None, **kwargs) -> aiohttp.ClientSession:
-    """PayPay へつなぐセッション。出口のプロキシが決まっていれば、それを通す（via は保存前の試し用）。"""
+    """PayPay へつなぐセッション。出口のプロキシが決まっていれば、それを通す（via は確かめる用）。"""
     proxy = normalize_proxy(via) if via else egress()
     if proxy:
         rdns = proxy.lower().startswith("socks5h://")
         url = "socks5://" + proxy.split("://", 1)[1] if rdns else proxy
-        kwargs["connector"] = _proxy_connector_class().from_url(url, rdns=True if rdns else None)
+        conn = _proxy_connector_class().from_url(url, rdns=True if rdns else None)
+        conn.egress_url = proxy
+        kwargs["connector"] = conn
     return aiohttp.ClientSession(**kwargs)
 
 
@@ -222,6 +371,10 @@ def _proxy_connector_class():
                 try:
                     return await super().connect(*args, **kwargs)
                 except (aiohttp_socks.ProxyError, aiohttp_socks.ProxyConnectionError, aiohttp_socks.ProxyTimeoutError) as exc:
+                    # 一覧のプロキシなら、しばらく使わない（次の通信から別のものへ）
+                    if POOL.report_bad(getattr(self, "egress_url", "")):
+                        with _POOL_LOCK:
+                            _save_pool_state()
                     raise aiohttp.ClientConnectionError(f"proxy: {type(exc).__name__}") from exc
         _PROXY_CONNECTOR = _Connector
     return _PROXY_CONNECTOR
