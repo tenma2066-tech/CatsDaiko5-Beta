@@ -1,11 +1,60 @@
-/* 「Kyashの決済に移行しました」のお知らせ（管理者以外・画面を開くたびに出す）。
-   出すかどうかはサーバーが決める（Kyash を受け付けていて、管理者でないときだけ、このスクリプトを読み込む）。
-   data-paypay="1" … PayPay もまだ使えるときは、その一言を添える。 */
+/* 支払い方法のお知らせ（管理者以外）。出すかどうかはサーバーが決める（管理者でないときだけ、このスクリプトを読み込む）。
+   data-paypay="1" … PayPay が使える → 「PayPay払いが復活しました」。お客さんが一度 OK を押したら、その端末では出さない。
+   data-paypay="0" … PayPay が使えない → 「Kyashの決済に移行しました」（画面を開くたびに出す。Kyash が使えるときだけ）。 */
 (function () {
   "use strict";
   var me = document.currentScript;
   var paypay = me && me.getAttribute("data-paypay") === "1";
+  var kyash = !me || me.getAttribute("data-kyash") !== "0";
   var offPct = parseInt((me && me.getAttribute("data-off")) || "0", 10) || 0;   /* PayPay 休止中の全品割引（%） */
+  var BACK_KEY = "tn_paypay_back_v1";   /* 「PayPay払いが復活しました」を見た印 */
+  function seenBack() { try { return localStorage.getItem(BACK_KEY) === "1"; } catch (e) { return false; } }
+  function markBack() { try { localStorage.setItem(BACK_KEY, "1"); } catch (e) { /* 保存できなくても閉じるだけ */ } }
+  function dialog(title, parts, onClose) {
+    var wrap = document.createElement("div");
+    wrap.setAttribute("role", "dialog");
+    wrap.setAttribute("aria-modal", "true");
+    wrap.setAttribute("aria-labelledby", "payNoticeTitle");
+    wrap.style.cssText = "position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:16px";
+    var box = document.createElement("div");
+    box.style.cssText = "background:#fff;color:#17181c;max-width:420px;width:100%;border-radius:16px;border:3px solid #17181c;padding:20px 18px 16px;" +
+                        "box-shadow:0 10px 30px rgba(0,0,0,.3);font-size:15px;line-height:1.7;max-height:90vh;overflow:auto";
+    var h = document.createElement("h2");
+    h.id = "payNoticeTitle"; h.textContent = title;
+    h.style.cssText = "margin:0 0 10px;font-size:20px;line-height:1.4";
+    var ok = document.createElement("button");
+    ok.type = "button"; ok.textContent = "OK";
+    ok.style.cssText = "display:block;width:100%;padding:12px;border-radius:12px;border:2px solid #17181c;background:#ffc42e;color:#17181c;font-weight:800;font-size:16px;cursor:pointer";
+    function close() { wrap.remove(); document.removeEventListener("keydown", onKey); if (onClose) onClose(); }
+    function onKey(e) { if (e.key === "Escape") close(); }
+    ok.addEventListener("click", close);
+    wrap.addEventListener("click", function (e) { if (e.target === wrap) close(); });
+    document.addEventListener("keydown", onKey);
+    box.append(h);
+    parts.forEach(function (el) { box.append(el); });
+    box.append(ok);
+    wrap.append(box);
+    document.body.append(wrap);
+    ok.focus();
+  }
+  function para(text, css) { var p = document.createElement("p"); p.style.cssText = css || "margin:0 0 10px"; p.textContent = text; return p; }
+  /* PayPay が使えるようになった（復活）お知らせ */
+  function showBack() {
+    var big = para("🎉 PayPay の送金リンクで、また支払えるようになりました！",
+                   "margin:0 0 10px;padding:10px;border-radius:10px;background:#e8f7ee;border:2px solid #2bb673;color:#14532d;font-weight:800;font-size:16px;text-align:center");
+    var how = document.createElement("ol");
+    how.style.cssText = "margin:0 0 8px;padding-left:1.3em";
+    ["メニューを選んで「お支払いへ進む」を押す",
+     "PayPayアプリで、表示された金額ちょうどの送金リンクを作る",
+     "できたリンクをコピーして、お支払い画面に貼り付ける"].forEach(function (t) {
+      var li = document.createElement("li"); li.textContent = t; how.append(li);
+    });
+    var parts = [big, para("これまでどおり、PayPay で払えます。", "margin:0 0 6px"), how];
+    parts.push(para((kyash ? "Kyash の送金リンクも、引き続き使えます。" : "") + "入金が確認でき次第、自動で実行します。",
+                    "margin:0 0 6px;font-size:13px;color:#5b6472"));
+    parts.push(para("※ PayPay 休止中の全品割引は終了しました。", "margin:0 0 14px;font-size:12px;color:#5b6472"));
+    dialog("PayPay払いが復活しました！", parts, markBack);
+  }
   function show() {
     var wrap = document.createElement("div");
     wrap.setAttribute("role", "dialog");
@@ -79,6 +128,10 @@
     document.body.append(wrap);
     ok.focus();
   }
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", show);
-  else show();
+  function start() {
+    if (paypay) { if (!seenBack()) showBack(); return; }
+    if (kyash) show();
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
+  else start();
 })();

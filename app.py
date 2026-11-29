@@ -41,7 +41,7 @@ from contextlib import ExitStack
 from collections import deque
 from types import SimpleNamespace
 
-from flask import Flask, Response, g, jsonify, redirect, render_template_string, request, session
+from flask import Flask, Response, g, jsonify, redirect, render_template_string, request, send_file, session
 from urllib.parse import urlsplit
 from xml.sax.saxutils import escape as xml_escape
 
@@ -152,15 +152,19 @@ def _shop_context() -> dict:
 
 
 def _pay_notice():
-    """「Kyashの決済に移行しました」のお知らせを出すか（管理者以外・Kyash を受け付けているときだけ）。
-    出すなら {"paypay": PayPay もまだ使えるか}、出さないなら None。"""
+    """支払い方法のお知らせを出すか（管理者以外）。
+    PayPay が使えるとき … 「PayPay払いが復活しました」（お客さんが一度 OK を押すまで）。
+    PayPay が使えず Kyash が使えるとき … 「Kyashの決済に移行しました」（画面を開くたびに）。
+    出すなら {"paypay", "kyash", "off"}、どちらも使えないときは None。"""
     if not PAYMENTS_ENABLED or _is_admin():
         return None
     try:
         av = payments.available()
     except Exception:  # noqa: BLE001  お知らせのために画面を落とさない
         return None
-    return {"paypay": av["paypay"], "off": payments.paypay_off_pct()} if av["kyash"] else None
+    if not (av["kyash"] or av["paypay"]):
+        return None
+    return {"paypay": av["paypay"], "kyash": av["kyash"], "off": payments.paypay_off_pct()}
 
 
 def _csp_nonce() -> str:
@@ -680,6 +684,8 @@ def _page_banners(path: str) -> str:
             names = "・".join(admin_ops.SHOP_LABELS[x] for x in sale["shops"])
             bars.append(("sale", f"🎉 {sale.get('label') or 'セール'}：{names}が {sale['pct']}%引き（{_jst(sale['until'])} まで）。"
                                  "お支払いの金額から自動で割り引きます"))
+        if shop in admin_ops.SALE_SHOPS and admin_ops.min_order(shop):
+            bars.append(("info", f"🛒 ご注文は {admin_ops.min_order(shop):,}円以上から承っています（クーポンを使う前の金額で数えます）"))
         if shop:
             if admin_ops.paused_shop(shop):
                 bars.append(("pause", "⏸ " + (admin_ops.paused_message() or f"{admin_ops.SHOP_LABELS[shop]}は、ただいま受付を一時停止しています。")))
@@ -1955,17 +1961,17 @@ ADMIN_TAB = {"restart_save": "settings", "restart_official": "settings", "pp_log
              "order_paid": "orders", "order_dead": "orders", "order_hold": "orders"}
 
 
-OPS_ACTIONS = ("order_note", "block_add", "block_remove", "block_order", "notice_save", "sale_save", "pause_save", "slots_save",
+OPS_ACTIONS = ("order_note", "block_add", "block_remove", "block_order", "notice_save", "sale_save", "pause_save", "slots_save", "min_order_save",
                "faq_add", "faq_delete", "job_stop", "job_cancel", "job_front", "tsum_orphan_issue")
 ORDER_ACTIONS = ("order_note", "block_order")   # 注文の詳細だけから行う操作：終わったら、その詳細を開き直す
-ADMIN_TAB.update({k: "ops" for k in ("block_add", "block_remove", "notice_save", "sale_save", "pause_save", "slots_save",
+ADMIN_TAB.update({k: "ops" for k in ("block_add", "block_remove", "notice_save", "sale_save", "pause_save", "slots_save", "min_order_save",
                                       "tsum_orphan_issue")},
                  faq_add="box", faq_delete="box", job_stop="home", job_cancel="home", job_front="home", order_note="history",
                  block_order="history", order_recheck="orders", order_start="orders")
 AUDIT_LABELS = {"login": "ログイン", "login_step1": "ログイン（1段目）", "login_failed": "ログイン失敗", "logout": "ログアウト",
                 "order_paid": "支払い済みにした", "order_dead": "注文を停止した", "order_hold": "保留に戻した", "order_recheck": "PayPayに再確認",
                 "order_start": "実行を開始", "order_note": "メモ・返金を保存", "block_add": "受付停止を追加", "block_remove": "受付停止を解除",
-                "block_order": "注文のお客さんを受付停止", "notice_save": "お知らせを変更", "sale_save": "セールを変更", "pause_save": "一時停止を変更",
+                "block_order": "注文のお客さんを受付停止", "notice_save": "お知らせを変更", "sale_save": "セールを変更", "min_order_save": "最低購入額を変更", "pause_save": "一時停止を変更",
                 "slots_save": "実行枠の数を変更", "tsum_orphan_issue": "ツムツムの引き継ぎを再発行", "faq_add": "Q&Aの回答を追加", "faq_delete": "Q&Aの回答を削除", "job_stop": "実行を止めた",
                 "job_cancel": "順番待ちを取り消した", "job_front": "順番待ちを先頭へ", "price_save": "料金を変更", "maint_save": "メンテナンス表示を変更",
                 "coupon_free_issue": "無料クーポンを発行", "coupon_revoke": "クーポンを取り消し", "review_hide": "実績を非表示", "review_show": "実績を再表示",
@@ -2040,6 +2046,10 @@ def _ops_action(action: str) -> str:
             admin_ops.set_paused(f.getlist("shops"), f.getlist("menus"), f.get("message", ""), [k for k, _ in _pausable_menus()])
             n = len(admin_ops.settings()["paused"]["shops"]) + len(admin_ops.paused_menus())
             return f"受付の一時停止を保存しました（止めているもの {n} 件）。" if n else "受付の一時停止をすべて解除しました。"
+        if action == "min_order_save":
+            v = admin_ops.set_min_order({k: f.get("min_" + k, "") for k in admin_ops.SALE_SHOPS})
+            on = [f"{admin_ops.SHOP_LABELS[k]} {v[k]:,}円" for k in admin_ops.SALE_SHOPS if v[k]]
+            return ("最低購入額を保存しました（" + "・".join(on) + "）。これからの新しい注文から反映されます。") if on else "最低購入額をなしにしました。"
         if action == "slots_save":
             want = admin_ops.set_slots(f.get("normal", ""), f.get("long", ""))
             _apply_slot_settings()
@@ -2821,6 +2831,7 @@ def _admin_page(msg):
                    "blocks": [dict(b, until_ja=_jst(b["until"]) if b.get("until") else "無期限", at_ja=_jst(b.get("at") or 0)) for b in admin_ops.blocks()],
                    "slots": admin_ops.slots(), "slot_now": (len(_slots), len(_long_slots)), "slot_default": _SLOT_DEFAULT,
                    "slot_limits": admin_ops.SLOT_LIMITS,
+                   "min_order": {k: admin_ops.min_order(k) for k in admin_ops.SALE_SHOPS},
                    "jobs": admin_ops.job_summary(),
                    "faq": admin_ops.faq_list(),
                    "tsum_orphans": tsum_service.orphans(),
@@ -3284,11 +3295,37 @@ def _site() -> str:
     return f"{scheme}://{request.host}"
 
 
+# ミニゲーム「チンチロ」（chinchiro/index.html。1つのファイルで動く。オンライン対戦だけ /chinchiro/ws へつなぐ）。
+# 中にスクリプトが書かれた作りなので、この画面だけ専用の方針（CSP）にする：中のスクリプトと Google Fonts だけ許し、
+# 通信は同じサイトだけ（オンライン対戦の /chinchiro/ws）。ほかのサイトへの通信・埋め込みは止める。
+CHINCHIRO_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chinchiro", "index.html")
+CHINCHIRO_CSP = "; ".join((
+    "default-src 'none'", "script-src 'unsafe-inline'", "style-src 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src https://fonts.gstatic.com", "img-src data: blob:", "connect-src 'self'", "media-src 'none'",
+    "object-src 'none'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'"))
+
+
+@app.get("/chinchiro")
+def chinchiro_redirect():
+    return redirect("/chinchiro/", 308)
+
+
+@app.get("/chinchiro/")
+def chinchiro_page():
+    if not site_config.CHINCHIRO_ENABLED or not os.path.isfile(CHINCHIRO_FILE):
+        return Response("not found", status=404, mimetype="text/plain")
+    resp = send_file(CHINCHIRO_FILE, mimetype="text/html", conditional=True, max_age=0)
+    resp.headers["Content-Security-Policy"] = CHINCHIRO_CSP
+    resp.headers["Cache-Control"] = "no-cache"
+    resp.headers["X-Robots-Tag"] = "noindex, nofollow"
+    return resp
+
+
 @app.get("/robots.txt")
 def robots_txt():
     return Response(
         "User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /api/\n"
-        "Disallow: /status/\nDisallow: /health\nDisallow: /dya/\nDisallow: /osero/\nDisallow: /hunt/\n"
+        "Disallow: /status/\nDisallow: /health\nDisallow: /dya/\nDisallow: /osero/\nDisallow: /hunt/\nDisallow: /chinchiro/\n"
         f"Sitemap: {_site()}/sitemap.xml\n",
         mimetype="text/plain",
     )
@@ -3597,6 +3634,17 @@ def _place_order(job: dict, arguments: tuple, transfer_key, amount: int, breakdo
                 return reject(jsonify(error=f"クーポンは {COUPON_MIN}円以上のご注文で使えます（いまは {base_amount}円）。", code="coupon_min"), 400)
             amount = base_amount * 9 // 10   # 10%引き（1円未満切り捨て）
             breakdown.append({"label": f"クーポン（10%引き）{coupon}", "count": 1, "unit": amount - base_amount, "coupon": True})
+    # 最低購入額（管理画面で部門ごとに決める）：クーポン・セール・割引を引く前の金額で比べる。
+    # 0円にするチケット（無料クーポン・期間無料チケット）と、支払い済みで実行できなかった注文の入れ直しは対象外
+    min_amt = 0 if free_coupon else admin_ops.min_order(_order_shop({"job": job}))
+    if min_amt and base_amount < min_amt:
+        me_min = _owner()
+        with _orders_lock:
+            has_credit = any(o["owner"] == me_min and o["state"] == "paid" and o.get("retry") and not o.get("product")
+                             and _order_shop(o) == _order_shop({"job": job}) for o in _orders.values())
+        if not has_credit and not own_credit:
+            return reject(jsonify(error=f"{admin_ops.SHOP_LABELS[_order_shop({'job': job})]}は {min_amt:,}円以上のご注文から承っています"
+                                        f"（いまは {base_amount:,}円。クーポンを使う前の金額で数えます）。", code="order_min", min_amount=min_amt), 400)
     sale_pct = 0 if free_coupon else admin_ops.sale_pct(_order_dept({"job": job}))
     if sale_pct:   # セール（管理画面で期間を決める）：クーポンのあとの金額から、さらに割り引く
         sale_info = admin_ops.sale() or {}

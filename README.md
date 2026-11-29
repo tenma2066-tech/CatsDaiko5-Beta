@@ -15,6 +15,9 @@
 | `/source` | ソースコード購入（この仕組み一式の zip） | `templates/extra.html` | `source_pack.py` |
 | `/reviews` | 実績（完了したお客さんの星5段階の評価と感想） | `templates/reviews.html` | 入力欄は `static/review.js` |
 | `/dya/` | ミニゲーム（ダイナマイト野球・暗証番号つき。VPS だけ） | dya-proxy のランチャー | 別コンテナ `dya`（`docs/VPS_DEPLOY.md`） |
+| `/osero/` | ミニゲーム（UltraOSERO・6人まで。VPS だけ） | `osero/` | 別コンテナ `osero` |
+| `/hunt/` | ミニゲーム（彩狩・ひとりでも協力でも。VPS だけ） | `hunt/` | 別コンテナ `hunt`。カードは `HUNT_ENABLED` |
+| `/chinchiro/` | ミニゲーム（チンチロ・1ファイル。オンライン対戦は最大4人の合言葉制） | `chinchiro/index.html` | 画面はお店のアプリが返す（専用の CSP）。`/chinchiro/ws` だけ別コンテナ `chinchiro`。`CHINCHIRO_ENABLED=0` で隠す |
 | `typing.<IP>.sslip.io`（別ホスト） | タイピング（キーポン タイピング アイランド。お店とは別オリジン・リンクなし） | `typing/index.html` | Caddy が静的に配る（`docs/VPS_DEPLOY.md`） |
 | `/admin` | 管理画面（PayPay 接続・注文・料金・クーポン・メンテ表示） | `templates/admin.html` | — |
 

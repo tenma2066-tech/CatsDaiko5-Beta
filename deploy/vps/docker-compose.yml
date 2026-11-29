@@ -45,6 +45,8 @@ services:
       DYA_ENABLED: ${DYA_ENABLED:-0}
       # ミニゲーム（下の osero）のカードをトップのメニューに出すか。remote-setup.sh が .env に書く。
       OSERO_ENABLED: ${OSERO_ENABLED:-0}
+      # ミニゲーム（下の hunt＝彩狩）のカードをトップのメニューに出すか。remote-setup.sh が .env に書く。
+      HUNT_ENABLED: ${HUNT_ENABLED:-0}
     extra_hosts:
       # app コンテナから、ホストで動く Tor（SOCKS 9050）へ届かせるため
       - "host.docker.internal:host-gateway"
@@ -116,6 +118,18 @@ services:
     volumes:
       # アカウント（パスワードはハッシュだけ）・戦績・実績・彩石。コンテナは node ユーザ（uid 1000）で動く
       - ./hunt-data:/app/data
+    expose:
+      - "8080"
+
+  # ミニゲーム「チンチロ」のオンライン対戦（このリポジトリの chinchiro/server.js）。Caddy が /chinchiro/ws をここへ回す（画面はお店のアプリ）。
+  # profile "chinchiro" のときだけ起動する（remote-setup.sh が、ソースがそろったときに COMPOSE_PROFILES へ chinchiro を足す）。
+  # 外部通信なし・保存なし。お店の注文・台帳・データには触れない。
+  chinchiro:
+    profiles: ["chinchiro"]
+    build: ./src/chinchiro
+    restart: unless-stopped
+    environment:
+      PORT: "8080"
     expose:
       - "8080"
 
