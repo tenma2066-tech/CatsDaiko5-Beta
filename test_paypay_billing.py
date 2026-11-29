@@ -75,6 +75,22 @@ class Billing(unittest.TestCase):
         self.assertEqual(fake.last_json["amount"], 300)                       # 金額を渡している
         self.assertIn("sessionId", fake.last_json)
 
+    def test_create_link_under_unexpected_key_still_found(self):
+        # 未知のキー名でも、応答全体から pay.paypay.ne.jp リンクを拾う
+        body = {"header": {"resultCode": "S0000"},
+                "payload": {"somethingNew": {"deep": {"shareUri": "https://pay.paypay.ne.jp/weirdKey123456"}}}}
+        res = self.run_with(MFake(gets=[], posts=[body]), G.create_billing_link(300))
+        self.assertEqual(res["code"], "weirdKey123456")
+
+    def test_create_no_link_reports_keys(self):
+        # リンクが見つからないときは、応答の項目キー名を添える（値は出さない）
+        body = {"header": {"resultCode": "S0000"}, "payload": {"fooId": "x", "barInfo": {"a": 1, "b": 2}}}
+        with self.assertRaises(G.PayPayError) as e:
+            self.run_with(MFake(gets=[], posts=[body]), G.create_billing_link(300))
+        self.assertEqual(e.exception.code, "billing_create_failed")
+        self.assertIn("fooId", e.exception.message)
+        self.assertIn("barInfo", e.exception.message)
+
     def test_create_bad_amount_and_failure(self):
         for bad in (0, -5, 2000000, "x"):
             with self.assertRaises(G.PayPayError) as e:

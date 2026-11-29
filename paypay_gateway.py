@@ -650,17 +650,56 @@ async def create_billing_link(amount: int) -> dict:
     if not isinstance(header, dict) or header.get("resultCode") != "S0000" or not isinstance(payload, dict):
         rc = header.get("resultCode") if isinstance(header, dict) else "?"
         raise PayPayError("billing_create_failed", f"請求リンクを作れませんでした（{rc}）。")
-    raw = ""
-    for key in ("link", "url", "shareLink", "qrCodeUrl", "p2pCodeUrl", "p2pLink", "p2pCode", "p2pcode", "verificationCode"):
+    code = _extract_p2p_code(payload)
+    if not code:
+        keys = _shape_keys(payload)
+        raise PayPayError("billing_create_failed", f"請求リンクの形を確認できませんでした。（応答の項目: {keys}）")
+    return {"link": f"https://pay.paypay.ne.jp/{code}", "code": code}
+
+
+def _shape_keys(payload: dict, limit: int = 20) -> str:
+    """応答のキー名だけを拾う（値は出さない）。未知の項目名を1回で把握するため。ネストも1段だけ辿る。"""
+    out: list = []
+    if isinstance(payload, dict):
+        for k, v in payload.items():
+            if isinstance(v, dict):
+                inner = ", ".join(list(v.keys())[:8])
+                out.append(f"{k}{{{inner}}}")
+            elif isinstance(v, list) and v and isinstance(v[0], dict):
+                out.append(f"{k}[{', '.join(list(v[0].keys())[:8])}]")
+            else:
+                out.append(k)
+    return ", ".join(out[:limit]) or "（なし）"
+
+
+def _extract_p2p_code(payload: dict) -> str:
+    """請求リンクのコードを取り出す。既知のキー→応答全体からの pay.paypay.ne.jp リンク検索、の順で粘る。
+    項目名や入れ子が版で変わっても拾えるようにする。"""
+    # 1) 既知のキー（文字列）。URL でもコード単体でも拾う。
+    for key in ("link", "url", "shareLink", "qrCodeUrl", "p2pCodeUrl", "p2pLink", "p2pCode", "p2pcode", "verificationCode", "codeUrl", "webLink"):
         v = payload.get(key)
         if isinstance(v, str) and v:
-            raw = v
-            break
-    m = LINK_RE.search(raw) if isinstance(raw, str) else None
-    code = m.group(1) if m else (raw if isinstance(raw, str) and CODE_RE.fullmatch(raw) else "")
-    if not code:
-        raise PayPayError("billing_create_failed", "請求リンクの形を確認できませんでした。")
-    return {"link": f"https://pay.paypay.ne.jp/{code}", "code": code}
+            m = LINK_RE.search(v)
+            if m:
+                return m.group(1)
+            if CODE_RE.fullmatch(v):
+                return v
+        if isinstance(v, dict):                                  # {"p2pCode": {"url": "...", "codeId": "..."}} 形
+            for k2 in ("url", "link", "shareLink", "qrCodeUrl", "codeId", "p2pCode"):
+                vv = v.get(k2)
+                if isinstance(vv, str) and vv:
+                    m = LINK_RE.search(vv)
+                    if m:
+                        return m.group(1)
+                    if CODE_RE.fullmatch(vv):
+                        return vv
+    # 2) 応答全体を文字列にして pay.paypay.ne.jp のリンクを探す（キー名・入れ子に依存しない最後の網）。
+    try:
+        blob = json.dumps(payload, ensure_ascii=False)
+    except Exception:  # noqa: BLE001
+        blob = str(payload)
+    m = LINK_RE.search(blob)
+    return m.group(1) if m else ""
 
 
 def _id_match(a: str, b: str) -> bool:
