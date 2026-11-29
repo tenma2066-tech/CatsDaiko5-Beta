@@ -653,7 +653,12 @@ async def create_billing_link(amount: int) -> dict:
     code = _extract_p2p_code(payload)
     if not code:
         keys = _shape_keys(payload)
-        raise PayPayError("billing_create_failed", f"請求リンクの形を確認できませんでした。（応答の項目: {keys}）")
+        pc = payload.get("p2pCode")
+        if isinstance(pc, str):
+            hint = f"p2pCode型=str 長さ={len(pc)} 値={pc[:160]}"
+        else:
+            hint = f"p2pCode型={type(pc).__name__} 値={str(pc)[:160]}"
+        raise PayPayError("billing_create_failed", f"請求リンクの形を確認できませんでした。（応答の項目: {keys}｜{hint}）")
     return {"link": f"https://pay.paypay.ne.jp/{code}", "code": code}
 
 
