@@ -103,15 +103,17 @@
       var c = $("#payCoupon");
       if (c) { c.hidden = !(coupons && coupons.length); c.textContent = (coupons || []).map(function (b) { return "🎟 " + b.label + "：" + yen(b.unit); }).join("\n"); }
       $("#payPanel").hidden = false; document.body.style.overflow = "hidden";
+      if (window.Billing) window.Billing.open(order, amount, fresh, function (no) { payNow(null, no); });
       (fresh ? $("#payLink") : $("#payGo")).focus();
       if (state === "hold") startOrderWatch();
     }
-    function closePay() { $("#payPanel").hidden = true; document.body.style.overflow = ""; cfg.afterClose(); loadResume(); }
-    async function payNow(link) {
+    function closePay() { if (window.Billing) window.Billing.close(); $("#payPanel").hidden = true; document.body.style.overflow = ""; cfg.afterClose(); loadResume(); }
+    async function payNow(link, orderNo) {
       var btn = $("#payGo"); btn.disabled = true;
       $("#payErr").textContent = "決済を確認しています…（画面を閉じずにお待ちください）";
       try {
-        var r = await postJson("/api/orders/" + payOrder + "/pay", { link: link, human: window.Human ? await window.Human.get(8000) : "" });
+        var human = window.Human ? await window.Human.get(8000) : "";
+        var r = await postJson("/api/orders/" + payOrder + "/pay", orderNo ? { order_no: orderNo, human: human } : { link: link, human: human });
         var j = await r.json();
         if (window.Human) window.Human.reset();   /* 確認の印は1回しか使えない */
         if (!r.ok) {

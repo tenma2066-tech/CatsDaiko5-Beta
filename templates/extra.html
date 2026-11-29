@@ -294,6 +294,7 @@ a.dl{text-decoration:none;color:#17181c}
 </div></div>
 
 <script src="/static/paymethods.js?v=1" data-methods="{{ pay_methods() }}"></script>
+<script src="/static/billing.js?v=1" data-billing="{{ pay_billing() }}"></script>
 <script>
 "use strict";
 const $=s=>document.querySelector(s);
@@ -439,9 +440,10 @@ function openPay(order,amount,what,state){
   $('#payGo').textContent=fresh?'支払う':(state==='paid'?PAID_BTN:'今すぐ確認する');
   $('#payErr').textContent=state==='hold'?HOLD_MSG:''; $('#payGo').disabled=false; $('#payLink').value='';
   $('#payPanel').hidden=false; document.body.style.overflow='hidden';
+  if(window.Billing) window.Billing.open(order,amount,fresh,function(no){ payNow(null,no); });
   if(fresh) $('#payLink').focus();
 }
-function closePay(){ $('#payPanel').hidden=true; document.body.style.overflow=''; loadMine(); }
+function closePay(){ if(window.Billing) window.Billing.close(); $('#payPanel').hidden=true; document.body.style.overflow=''; loadMine(); }
 const PAID_BTN=MODE==='source'?'ダウンロードを用意する（再送金なし）':'コードを発行する（再送金なし）';
 const HOLD_MSG='保留中です。送金した方がPayPayアプリで保留を解除すると、自動で確認して'+(MODE==='source'?'ダウンロードできるようになります':'コードを発行します')+'。同じリンクを送り直したり、再送金したりしないでください。この画面は閉じても大丈夫です。';
 $('#payCancel').addEventListener('click',closePay);
@@ -453,10 +455,11 @@ $('#payGo').addEventListener('click',()=>{
   if(!$('#payLinkField').hidden){ const bad=window.PayMethods?window.PayMethods.check(link):(/pay\.paypay\.ne\.jp\/|kyash\.me\/payments\//i.test(link)?'':'PayPayかKyashの送金リンクを貼り付けてください。'); if(bad){ $('#payErr').textContent=bad; return; } }
   payNow(link);
 });
-async function payNow(link){
+async function payNow(link,orderNo){
   const btn=$('#payGo'); btn.disabled=true; $('#payErr').textContent='決済を確認しています…（画面を閉じずにお待ちください）';
   try{
-    const r=await post('/api/orders/'+payOrder+'/pay',{link:link,human:window.Human?await window.Human.get(8000):''}); const j=await r.json();
+    const human=window.Human?await window.Human.get(8000):'';
+    const r=await post('/api/orders/'+payOrder+'/pay',orderNo?{order_no:orderNo,human:human}:{link:link,human:human}); const j=await r.json();
     if(window.Human) window.Human.reset();
     if(!r.ok){
       $('#payErr').textContent=j.error||'決済を確認できませんでした。';

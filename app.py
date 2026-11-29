@@ -148,7 +148,16 @@ def _shop_context() -> dict:
     """すべての画面で使える値：店名・問い合わせ先など（site_config.py）。"""
     return dict(site_config.template_context(), csp_nonce=_csp_nonce(), turnstile_key=human.site_key(),
                 pay_methods=payments.available_json,   # 支払いパネルで使える方法（呼んだときだけ読む）
-                pay_notice=_pay_notice)
+                pay_billing=_pay_billing_on, pay_notice=_pay_notice)
+
+
+def _pay_billing_on() -> int:
+    """請求リンク方式を、お客さんの注文画面に出すか（オン＋PayPayが使える＋モバイル接続済み）。"""
+    try:
+        return 1 if (payments.paypay_billing() and payments.available().get("paypay")
+                     and paypay_gateway.mobile_status().get("connected")) else 0
+    except Exception:  # noqa: BLE001
+        return 0
 
 
 def _pay_notice():

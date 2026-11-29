@@ -818,6 +818,7 @@ details.more > summary small{font-size:12.5px;color:var(--muted)}
 <div class="toast" id="toast" hidden></div>
 
 <script src="/static/paymethods.js?v=1" data-methods="{{ pay_methods() }}"></script>
+<script src="/static/billing.js?v=1" data-billing="{{ pay_billing() }}"></script>
 <script src="/static/holdguide.js?v=3"></script>
 <script src="/static/review.js?v=4"></script>
 <script>
@@ -1878,6 +1879,7 @@ function openPay(id,amount,breakdown,skipped,state,wait){
   if(state==='hold') setHold(true);
   else if(state==='paid'){ $('#payLinkField').hidden=true; $('#paySteps').hidden=true; $('#payGo').textContent='支払い済み・実行を開始'; $('#payInfo').textContent='支払いは確認済みです。ボタンを押すと実行を開始します（再送金は不要です）。'; }
   else setTimeout(()=>$('#payLink').focus(),50);
+  if(window.Billing) window.Billing.open(id,amount,!(state==='hold'||state==='paid'),function(no){ window.__billNo=no; $('#payGo').click(); });
 }
 let holdTimer=null, holdTries=0, payWait='hold';   /* payWait: hold＝お客さんが保留を解除する／check＝お客さんの操作は不要 */
 function setHold(on){
@@ -1889,16 +1891,18 @@ function setHold(on){
   if(holdTimer) return; /* すでに自動確認中（回数は引き継ぐ） */
   holdTimer=setInterval(()=>{ if(!payOrder||payDead||$('#payPanel').hidden||++holdTries>20){ clearInterval(holdTimer); holdTimer=null; if(holdTries>20) $('#payInfo').textContent=payWait==='manual'?'お店でお支払いを確認しています。確認でき次第、自動で始まります（この画面は閉じても大丈夫です）。':payWait==='check'?'受け取りの確認を待っています。サーバーが引き続き自動で確認します（この画面は閉じても大丈夫です）。':'保留の解除を待っています。サーバーが引き続き自動で確認します（この画面は閉じても大丈夫です）。解除したあとすぐ進めたいときは「今すぐ確認する」を押してください。'; return; } if(!$('#payGo').disabled) $('#payGo').click(); },45000);
 }
-function closePay(){ if(window.HoldGuide) HoldGuide.hide(); setTimeout(loadResume,300); clearInterval(holdTimer); holdTimer=null; payOrder=null; $('#payPanel').hidden=true; document.body.style.overflow=''; }
+function closePay(){ if(window.Billing) window.Billing.close(); if(window.HoldGuide) HoldGuide.hide(); setTimeout(loadResume,300); clearInterval(holdTimer); holdTimer=null; payOrder=null; $('#payPanel').hidden=true; document.body.style.overflow=''; }
 $('#payCancel').addEventListener('click',()=>{ closePay(); show('confirm'); });
 $('#payLink').addEventListener('keydown',e=>{ if(e.key==='Enter'){ e.preventDefault(); $('#payGo').click(); } });
 $('#payGo').addEventListener('click',async()=>{
   if(!payOrder||payDead) return;
-  if(!$('#payLinkField').hidden&&window.PayMethods){ const bad=window.PayMethods.check($('#payLink').value.trim()); if(bad){ payError({error:bad},bad); return; } }
+  const billNo=window.__billNo; window.__billNo=null;   /* 請求リンク方式：billing.js が取引番号をここに置いてから押す */
+  if(!billNo&&!$('#payLinkField').hidden&&window.PayMethods){ const bad=window.PayMethods.check($('#payLink').value.trim()); if(bad){ payError({error:bad},bad); return; } }
   const btn=$('#payGo'); btn.disabled=true; payError({error:'決済を確認しています…',code:'x'},'決済を確認しています…','wait');
   $('#payErrTitle').textContent='決済を確認しています…'; $('#payErrHint').textContent='画面を閉じずにお待ちください。';
   try{
-    const r=await api('/api/orders/'+payOrder+'/pay',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({link:$('#payLink').value,human:window.Human?await window.Human.get(8000):''})});
+    const human=window.Human?await window.Human.get(8000):'';
+    const r=await api('/api/orders/'+payOrder+'/pay',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(billNo?{order_no:billNo,human:human}:{link:$('#payLink').value,human:human})});
     if(window.Human) window.Human.reset();
     const j=await r.json();
     if(!r.ok){
