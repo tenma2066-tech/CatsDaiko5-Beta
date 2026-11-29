@@ -134,6 +134,9 @@ services:
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ./caddy-sites:/etc/caddy/sites:ro
+      # タイピング（typing/）の公開ファイル。remote-setup.sh が index.html と vendor/ だけを入れる。
+      # お店とは別のホスト名で配る（caddy-sites/typing.caddy）。
+      - ./typing-www:/srv/typing:ro
       - caddy_data:/data
       - caddy_config:/config
 
