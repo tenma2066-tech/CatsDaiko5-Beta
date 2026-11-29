@@ -315,5 +315,91 @@ class TermsAndSupport(unittest.TestCase):
         asyncio.run(run())
 
 
+class StatusAndAdmin(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_status_texts(self):
+        from discord_free import support
+        for key, (icon, label, _d) in support.STATUS.items():
+            self.assertIn(f"{icon} **{label}**", support.status_text(key))
+            self.assertIn(label, support.ticket_panel_text(key))
+        self.assertIn("対応可能", support.status_text("nonexistent"))       # 不明な値は「対応可能」扱い
+
+    def test_set_status_saves_and_refreshes_status_ticket_admin(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from discord_free import bot as B
+        from discord_free import support
+        fake = SimpleNamespace(settings=support.Settings(os.path.join(self.tmp.name, "set.json")),
+                               refresh_panels=AsyncMock(return_value=3))
+        n = asyncio.run(B.FreeBot.set_support_status(fake, "closed"))
+        self.assertEqual(n, 3)
+        self.assertEqual(fake.refresh_panels.await_args.args[0], {"status", "ticket", "admin"})
+        self.assertEqual(B.FreeBot.support_status(fake)[0], "closed")
+        self.assertEqual(support.Settings(fake.settings.path).get("support_status"), "closed")   # 再起動しても残る
+
+    def test_panel_content_for_each_kind(self):
+        import asyncio
+        from types import SimpleNamespace
+
+        from discord_free import bot as B
+        from discord_free import support
+        st = support.Settings(os.path.join(self.tmp.name, "set.json"))
+        st.set("support_status", "slow")
+        fake = SimpleNamespace(settings=st, cfg=SimpleNamespace(owners={OWNER}),
+                               free=SimpleNamespace(kyash_ready=lambda: True))
+        fake.support_status = lambda: B.FreeBot.support_status(fake)
+
+        async def run():
+            text, view = await B.FreeBot.panel_content(fake, "status")
+            self.assertIn("遅れます", text)
+            self.assertIsNone(view)
+            text, view = await B.FreeBot.panel_content(fake, "ticket")
+            self.assertIn("遅れます", text)
+            self.assertIsInstance(view, support.TicketPanel)
+            text, view = await B.FreeBot.panel_content(fake, "admin")
+            self.assertIn("管理パネル", text)
+            self.assertEqual({c.custom_id for c in view.children} >= {"free:admin:st:open", "free:admin:st:slow",
+                                                                         "free:admin:st:closed", "free:admin:lock"}, True)
+            text, view = await B.FreeBot.panel_content(fake, "tsum")
+            self.assertIn("ツムツム", text)
+        asyncio.run(run())
+        p = core.PanelStore(os.path.join(self.tmp.name, "p.json"))
+        p.put(1, 10, "admin")
+        p.put(2, 20, "status")
+        self.assertEqual(sorted(p.all()), [(1, 10, "admin"), (2, 20, "status")])   # 自動更新の対象
+
+    def test_admin_status_buttons_are_owner_only(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from discord_free import bot as B
+        bot = SimpleNamespace(cfg=SimpleNamespace(owners={OWNER}), set_support_status=AsyncMock(return_value=2))
+
+        def ia(uid):
+            return SimpleNamespace(user=SimpleNamespace(id=uid),
+                                   response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock()),
+                                   followup=SimpleNamespace(send=AsyncMock()))
+
+        async def run():
+            v = B.AdminView(bot)
+            btn = {c.custom_id: c for c in v.children}
+            stranger = ia(U1)
+            await btn["free:admin:st:closed"].callback(stranger)
+            self.assertEqual(stranger.response.send_message.await_args.args[0], B.DENIED)   # 管理者以外は押せない
+            bot.set_support_status.assert_not_awaited()
+            admin = ia(OWNER)
+            await btn["free:admin:st:closed"].callback(admin)
+            bot.set_support_status.assert_awaited_once_with("closed")
+        asyncio.run(run())
+
+
 if __name__ == "__main__":
     unittest.main()

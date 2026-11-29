@@ -168,10 +168,43 @@ def ticket_overwrites(guild, user_id: int, owners) -> dict:
     return ow
 
 
-TICKET_PANEL_TEXT = ("## 🎫 お問い合わせ\n"
-                     "下の「🎫 チケットを作成」を押すと、**あなたと管理者だけが見られる専用チャンネル**ができます。\n"
-                     "注文のトラブル・返金のご相談・ご質問などは、そこで個別に対応します。\n"
-                     "・1人1件まで（終わったら「🔒 チケットを閉じる」で閉じてください）")
+# ---------------------------------------------------------------- 対応状況（管理者が手で切り替える）
+STATUS = {
+    "open": ("🟢", "対応可能", "管理者が対応できます。チケットはすぐに確認します。"),
+    "slow": ("🟡", "対応が遅れます", "いまは返事に時間がかかります。チケットは作成できます。"),
+    "closed": ("🔴", "対応不可", "いまは対応できません。チケットは作成できます。対応できるようになり次第お返事します。"),
+}
+STATUS_KEYS = tuple(STATUS)
+
+
+def _when(ts) -> str:
+    if not ts:
+        return ""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    return datetime.fromtimestamp(float(ts), ZoneInfo("Asia/Tokyo")).strftime("%m/%d %H:%M")
+
+
+def status_line(key: str, ts=None) -> str:
+    icon, label, _ = STATUS.get(key, STATUS["open"])
+    when = _when(ts)
+    return f"{icon} **{label}**" + (f"（{when} 更新）" if when else "")
+
+
+def status_text(key: str, ts=None) -> str:
+    _icon, _label, desc = STATUS.get(key, STATUS["open"])
+    return f"## 📡 いまの対応状況\n# {status_line(key, ts)}\n{desc}"
+
+
+def ticket_panel_text(key: str = "open", ts=None) -> str:
+    return ("## 🎫 お問い合わせ\n"
+            f"いまの対応状況：{status_line(key, ts)}\n\n"
+            "下の「🎫 チケットを作成」を押すと、**あなたと管理者だけが見られる専用チャンネル**ができます。\n"
+            "注文のトラブル・返金のご相談・ご質問などは、そこで個別に対応します。\n"
+            "・1人1件まで（終わったら「🔒 チケットを閉じる」で閉じてください）")
+
+
+TICKET_PANEL_TEXT = ticket_panel_text()
 
 
 class TicketPanel(discord.ui.View):
