@@ -312,6 +312,29 @@ def _learn_version(save) -> None:
             pass
 
 
+def _reception_reason(res) -> str:
+    """引継ぎの受け取りでゲームのサーバーが返した答え（HTTP の番号と、応答の短い要約）。コード・暗証番号は入れない。"""
+    resp = getattr(res, "response", None)
+    if resp is None:
+        return "応答なし（つながらない）"
+    out = f"HTTP {resp.status_code}"
+    try:
+        body = resp.json()
+    except Exception:  # noqa: BLE001
+        body = None
+    if isinstance(body, dict):
+        parts = []
+        for k in ("statusCode", "status", "code", "error", "message", "errorMessage"):
+            v = body.get(k)
+            if isinstance(v, (str, int)) and str(v).strip():
+                parts.append(f"{k}={str(v).strip()[:80]}")
+        if parts:
+            out += " " + " ".join(parts)
+    elif resp.headers.get("content-type"):
+        out += " " + str(resp.headers.get("content-type"))[:40]
+    return re.sub(r"[^\w .:=/()-]", "", out)[:200]
+
+
 def _gv_for(version: str, fallback):
     try:
         return engine.core.GameVersion.from_string(version)
@@ -1434,19 +1457,24 @@ def _run_job(job: dict, transfer: str, confirm: str, items, subs, others, qty=No
         else:
             _step(job, 2, "セーブデータをダウンロード中…")
             handler = None
+            reason = ""
             for attempt in range(3):
                 try:
-                    h, _ = core.ServerHandler.from_codes(transfer, confirm, cc, gv)
+                    h, res = core.ServerHandler.from_codes(transfer, confirm, cc, gv)
                     if h and h.save_file:
                         handler = h
                         break
-                except Exception:
-                    pass
+                    reason = _reception_reason(res)
+                except Exception as e:  # noqa: BLE001
+                    reason = f"通信エラー {type(e).__name__}"
+                if reason:
+                    _log(job, f"ゲームのサーバーの答え: {reason}")
                 if attempt < 2:
                     _log(job, f"再試行します（{attempt + 1}/2）")
                     time.sleep(3)
             if handler is None:
-                raise RuntimeError("ダウンロード失敗：引継ぎコードまたは暗証番号が違うか、サーバーに繋がりませんでした。")
+                raise RuntimeError("ダウンロード失敗：引継ぎコードまたは暗証番号が違うか、サーバーに繋がりませんでした。"
+                                   + (f"（ゲームのサーバーの答え: {reason}）" if reason else ""))
 
         save = handler.save_file
 
