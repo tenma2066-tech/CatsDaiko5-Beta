@@ -5,7 +5,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from pathlib import Path
+
 import app as A
+import paypay_gateway as G
 import puni_service
 import site_config
 import tsum_service
@@ -100,6 +103,7 @@ class ThroughApp(unittest.TestCase):
                   patch.object(A, "_launch_job", fake_launch), patch.object(A, "_persist_orders"),
                   patch.object(A, "_active_transfers", set()),            # 偽の実行はこれを解放しないので毎回空に
                   patch.object(site_config, "REVIEWS_ENABLED", False),   # Discord ではレビュー必須にしない
+                  patch.object(G, "_LEDGER_FILE", Path(self.tmp.name) / "ledger.sqlite3"),   # 台帳もテストごとに別
                   patch.dict(os.environ, {"PAYPAY_DATA_DIR": self.tmp.name})]
         for x in self.p:
             x.start()
@@ -485,6 +489,127 @@ class BuyPanelButtons(unittest.TestCase):
             p = core.PanelStore(d + "/p.json")
             p.put(5, 50, "shop")
             self.assertEqual(p.all(), [(5, 50, "shop")])
+
+
+class Records(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.p = [patch.dict(os.environ, {"PAYPAY_DATA_DIR": self.tmp.name}),
+                  patch.object(G, "_LEDGER_FILE", Path(self.tmp.name) / "ledger.sqlite3")]
+        for x in self.p:
+            x.start()
+
+    def tearDown(self):
+        for x in reversed(self.p):
+            x.stop()
+        self.tmp.cleanup()
+
+    def test_import_pages_in_order_without_duplicates(self):
+        from discord_free import records
+        pages = {None: {"more": True, "reviews": [
+                     {"id": 3, "date": "2026/11/29 23:29", "shop": "にゃんこ代行", "stars": 5, "text": "とても早くて助かりました。また使います！"},
+                     {"id": 2, "date": "2026/11/28 10:00", "shop": "ツムツム代行", "stars": 4, "text": "丁寧に対応していただきありがとうございます"}]},
+                 2: {"more": False, "reviews": [
+                     {"id": 1, "date": "2026/11/27 09:00", "shop": "ぷにぷに代行", "stars": 5, "text": "わかりやすくて最高でした。おすすめです！"}]}}
+
+        def fetch(url):
+            return pages[int(url.split("before=")[1]) if "before=" in url else None]
+        self.assertEqual(records.import_from("https://example.com", fetch), (3, 3))
+        self.assertEqual(records.import_from("https://example.com", fetch), (0, 3))        # 2回目は増えない
+        import paypay_gateway as G
+        rows = G.review_list(10)
+        self.assertEqual([r["shop"] for r in rows], ["nyanko", "tsum", "puni"])          # 新しい順（古い順に入れた）
+        self.assertEqual(G.review_stats()["count"], 3)
+        text = records.panel_text()
+        self.assertIn("評価 3件", text)
+        self.assertLessEqual(len(text), 1990)
+
+    def test_empty_panel_and_check(self):
+        from discord_free import records
+        self.assertIn("まだ評価はありません", records.panel_text())
+        ok, why, _ = records.check(A, 5, "短い")
+        self.assertFalse(ok)
+        self.assertIn("文字以上", why)
+        ok, _why, _ = records.check(A, 6, "とても丁寧で早く、また使いたいと思いました。")
+        self.assertFalse(ok)                                                                # 星は1〜5
+        ok, why, body = records.check(A, 5, "とても丁寧で早く、また使いたいと思いました。")
+        self.assertTrue(ok, why)
+        self.assertTrue(records.add("dc:J1", "nyanko", 5, body))
+        self.assertFalse(records.add("dc:J1", "nyanko", 5, body))                          # 1つの注文に1件だけ
+
+
+class Verify(unittest.TestCase):
+    def test_answer_accepts_fullwidth(self):
+        from discord_free import support
+        self.assertTrue(support.answer_ok("４８３２", "4832"))
+        self.assertTrue(support.answer_ok(" 4832 ", "4832"))
+        self.assertFalse(support.answer_ok("4833", "4832"))
+
+    def _fake(self):
+        import discord
+
+        class FakeChannel:
+            def __init__(self):
+                self.ow, self.calls = {}, []
+
+            def overwrites_for(self, target):
+                return discord.PermissionOverwrite(**dict(self.ow.get(target.id, {})))
+
+            async def set_permissions(self, target, overwrite, reason=None):
+                self.ow[target.id] = {} if overwrite is None else dict((k, v) for k, v in overwrite if v is not None)
+                self.calls.append(target.id)
+        everyone, me, owner, role = (discord.Object(id=i) for i in (1, 2, 3, 4))
+        guild = type("G", (), {"default_role": everyone, "me": me})()
+        return FakeChannel(), guild, owner, role
+
+    def test_gate_order_and_undo(self):
+        import asyncio
+
+        from discord_free import support
+        ch, guild, owner, role = self._fake()
+
+        async def run():
+            self.assertTrue(await support.gate_channel(ch, guild, role, [owner]))
+            self.assertEqual(ch.calls[-1], 1)                       # @everyone を隠すのは最後（先に隠すとボット自身が見えなくなる）
+            seen = {i: ch.overwrites_for(o).view_channel for i, o in ((1, guild.default_role), (2, guild.me), (3, owner), (4, role))}
+            self.assertEqual(seen, {1: False, 2: True, 3: True, 4: True})
+            self.assertFalse(await support.gate_channel(ch, guild, role, [owner]))   # 2回目は何も変えない
+            self.assertTrue(await support.ungate_channel(ch, guild, role))
+            self.assertIsNone(ch.overwrites_for(guild.default_role).view_channel)   # だれでも見える状態に戻る
+        asyncio.run(run())
+
+    def test_gate_refuses_without_verify_panel(self):
+        import asyncio
+        from types import SimpleNamespace
+
+        from discord_free import bot as B
+        fake = SimpleNamespace(panels=SimpleNamespace(all=lambda: [(9, 90, "tsum")]))
+        fake.verify_channels = lambda: B.FreeBot.verify_channels(fake)
+        msg = asyncio.run(B.FreeBot.gate(fake, guild=None))
+        self.assertIn("/verify-setup", msg)                          # 認証パネルが無いと隠さない（全員が何も見えなくなるため）
+
+    def test_buttons_call_bot(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from discord_free import bot as B
+        from discord_free import support
+
+        async def run():
+            c = SimpleNamespace(verify_begin=AsyncMock(), show_terms=AsyncMock(), show_records=AsyncMock())
+            ia = SimpleNamespace(client=c)
+            for b in support.VerifyPanel().children + B.RecordPanel().children:
+                await b.callback(ia)
+            self.assertEqual((c.verify_begin.await_count, c.show_terms.await_count, c.show_records.await_count), (1, 1, 1))
+            ids = {x.custom_id for x in B.AdminView(SimpleNamespace(cfg=SimpleNamespace(owners=set()))).children}
+            self.assertTrue({"free:admin:gate", "free:admin:ungate"} <= ids)
+        asyncio.run(run())
+        with tempfile.TemporaryDirectory() as d:
+            p = core.PanelStore(d + "/p.json")
+            p.put(1, 10, "record")
+            p.put(2, 20, "verify")
+            self.assertEqual(sorted(p.all()), [(1, 10, "record"), (2, 20, "verify")])
 
 
 if __name__ == "__main__":

@@ -23,7 +23,7 @@ from discord import app_commands
 
 import puni_service
 import tsum_service
-from discord_free import core, support, terms
+from discord_free import core, records, support, terms
 from discord_shop.bot import load_config
 
 log = logging.getLogger("discord_free")
@@ -50,6 +50,37 @@ def panel_text(game: str, kyash_ready: bool) -> str:
             "・進み具合は「🔄 自分の状況」で確認できます\n"
             "・前に買ったクーポン（10%引き・期間チケットなど）も使えます（支払い画面の「🎟 クーポンを使う」）\n"
             "・ご利用の前に「📜 利用規約」をお読みください（注文した時点で同意したものとみなします）")
+
+
+# ================================================================ 代行実績・感想
+class RecordPanel(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="📜 もっと見る", style=discord.ButtonStyle.secondary, custom_id="free:record:more")
+    async def more(self, interaction: discord.Interaction, _b):
+        await interaction.client.show_records(interaction)
+
+
+class ReviewModal(discord.ui.Modal, title="感想を書く"):
+    star = discord.ui.TextInput(label="星（1〜5。5がいちばん良い）", min_length=1, max_length=1)
+    body = discord.ui.TextInput(label="感想（20文字以上）", style=discord.TextStyle.paragraph, max_length=400)
+
+    def __init__(self, key: str, shop: str):
+        super().__init__()
+        self.key, self.shop = key, shop
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await interaction.client.review_submit(interaction, self.key, self.shop, str(self.star.value), str(self.body.value))
+
+
+def review_button(key: str, shop: str) -> discord.ui.Button:
+    b = discord.ui.Button(label="⭐ 感想を書く", style=discord.ButtonStyle.secondary)
+
+    async def cb(interaction: discord.Interaction):
+        await interaction.response.send_modal(ReviewModal(key, shop))
+    b.callback = cb
+    return b
 
 
 # ================================================================ 購入パネル（チケット・支援BOX・ソースコード）
@@ -479,6 +510,8 @@ class FreeBot(discord.Client):
         self.add_view(support.TicketControls())
         self.add_view(AdminView(self))
         self.add_view(BuyPanel())
+        self.add_view(RecordPanel())
+        self.add_view(support.VerifyPanel())
 
         @self.tree.command(name="free-setup", description="無料代行パネルを、いまのチャンネルに置く（管理者だけ）")
         @app_commands.describe(game="このチャンネルで受け付けるゲーム")
@@ -502,6 +535,19 @@ class FreeBot(discord.Client):
                 return await interaction.response.send_message(DENIED, ephemeral=True)
             await self.place_panel(interaction, "admin", "管理パネル",
                                    note="\n⚠️ 管理者用の非公開チャンネルに置いてください（ボタンは管理者しか押せませんが、中身は見えます）。")
+
+        @self.tree.command(name="record-setup", description="代行実績パネルを、いまのチャンネルに置く（管理者だけ）")
+        async def record_setup(interaction: discord.Interaction):
+            if interaction.user.id not in self.cfg.owners:
+                return await interaction.response.send_message(DENIED, ephemeral=True)
+            await self.place_panel(interaction, "record", "代行実績パネル", note="\n新しい感想が書かれると自動で更新されます。")
+
+        @self.tree.command(name="verify-setup", description="認証パネルを、いまのチャンネルに置く（管理者だけ）")
+        async def verify_setup(interaction: discord.Interaction):
+            if interaction.user.id not in self.cfg.owners:
+                return await interaction.response.send_message(DENIED, ephemeral=True)
+            await self.place_panel(interaction, "verify", "認証パネル",
+                                   note="\n未認証の人に他のチャンネルを隠すには、管理パネルの「🔐 未認証の人に隠す」を押してください。")
 
         @self.tree.command(name="buy-setup", description="チケット・支援の購入パネルを、いまのチャンネルに置く（管理者だけ）")
         async def buy_setup(interaction: discord.Interaction):
@@ -547,6 +593,10 @@ class FreeBot(discord.Client):
             return support.status_text(*self.support_status()), None
         if kind == "shop":
             return buy_text(self.free.A), BuyPanel()
+        if kind == "record":
+            return await asyncio.to_thread(records.panel_text), RecordPanel()
+        if kind == "verify":
+            return support.VERIFY_TEXT, support.VerifyPanel()
         if kind == "admin":
             return admin_text(*self.support_status()), AdminView(self)
         if ready is None:
@@ -705,22 +755,93 @@ class FreeBot(discord.Client):
         self.tickets.remove(channel.id)    # 手で消されたチケットは忘れる
 
     # ---- 書き込み禁止（一度オンにしたら、あとから作られた公開チャンネルにも効かせる）
+    def verified_role(self, guild):
+        rid = int(self.settings.get("verify_role") or 0)
+        return guild.get_role(rid) if (rid and self.settings.get("verify_gate")) else None
+
+    def verify_channels(self) -> set[int]:
+        return {cid for cid, _m, kind in self.panels.all() if kind == "verify"}
+
     async def lock_public(self, guild) -> tuple[int, int, list[str]]:
-        res = await support.lock_all(guild, self.cfg.owners, self.tickets.ids())
+        res = await support.lock_all(guild, self.cfg.owners, self.tickets.ids(), self.verified_role(guild))
         self.settings.set("lock_public", True)
         return res
 
     async def on_guild_channel_create(self, channel):
-        if not self.settings.get("lock_public") or channel.id in self.tickets.ids():
+        """あとから作られたチャンネルにも、書き込み禁止・認証の隠しを自動で効かせる（チケットは対象外）。"""
+        if channel.id in self.tickets.ids():
             return
-        if not support.is_public(channel, channel.guild.default_role):
-            return
+        guild = channel.guild
         try:
-            keep = await support.owner_members(channel.guild, self.cfg.owners)
-            await support.lock_channel(channel, channel.guild, keep)
-            log.warning("free: 新しい公開チャンネル #%s を書き込み禁止にしました", channel.name)
+            keep = await support.owner_members(guild, self.cfg.owners)
+            if self.settings.get("lock_public") and support.is_public(channel, guild.default_role):
+                await support.lock_channel(channel, guild, keep)
+                log.warning("free: 新しい公開チャンネル #%s を書き込み禁止にしました", channel.name)
+            role = self.verified_role(guild)
+            if role is not None and support._gateable(channel) and channel.permissions_for(guild.default_role).view_channel:
+                await support.gate_channel(channel, guild, role, keep)
+                log.warning("free: 新しいチャンネル #%s を認証済みの人だけに見せます", channel.name)
         except discord.HTTPException:
-            log.exception("free: auto lock failed (#%s)", channel.name)
+            log.exception("free: auto lock/gate failed (#%s)", channel.name)
+
+    # ---- 認証
+    async def verify_begin(self, interaction: discord.Interaction):
+        import random
+        role = interaction.guild.get_role(int(self.settings.get("verify_role") or 0)) if interaction.guild else None
+        if role is not None and role in getattr(interaction.user, "roles", []):
+            return await interaction.response.send_message("✅ もう認証済みです。", ephemeral=True)
+        code = "".join(random.choice("123456789") for _ in range(4))
+        await interaction.response.send_modal(support.VerifyModal(code))
+
+    async def verify_finish(self, interaction: discord.Interaction, typed: str, code: str):
+        if not support.answer_ok(typed, code):
+            return await interaction.response.send_message("⚠️ 数字が違います。もう一度「✅ 認証する」を押してください。", ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            role = await support.ensure_role(interaction.guild, self.settings)
+            await interaction.user.add_roles(role, reason="TN SHOP: 認証")
+        except discord.Forbidden:
+            return await interaction.followup.send(
+                "⚠️ ロールを付けられませんでした（ボットのロールが「認証済み」より下にあります）。管理者にお伝えください。", ephemeral=True)
+        await interaction.followup.send("✅ 認証しました！ほかのチャンネルが見えるようになります。", ephemeral=True)
+
+    async def gate(self, guild) -> str:
+        skip = self.verify_channels()
+        if not skip:
+            return "⚠️ 先に、認証用のチャンネルで `/verify-setup` を実行して認証パネルを置いてください（置かないと、だれも何も見えなくなります）。"
+        role = await support.ensure_role(guild, self.settings)
+        changed, same, failed = await support.gate_all(guild, role, self.cfg.owners, skip | self.tickets.ids())
+        self.settings.set("verify_gate", True)
+        msg = (f"🔐 未認証の人には隠しました：**{changed}件**（もともと {same}件）\n"
+               f"認証パネルのチャンネル（{len(skip)}件）だけは、だれでも見えます。新しく作るチャンネルにも自動で効きます。")
+        if failed:
+            msg += "\n⚠️ 変えられなかったチャンネル：" + "、".join(f"#{n}" for n in failed[:20])
+        return msg
+
+    async def ungate(self, guild) -> str:
+        role = guild.get_role(int(self.settings.get("verify_role") or 0))
+        self.settings.set("verify_gate", False)
+        if role is None:
+            return "隠していたチャンネルはありません。"
+        n = await support.ungate_all(guild, role)
+        return f"🔓 隠すのをやめました：{n}件（だれでも見えるように戻しました）。認証パネルとロールはそのまま残っています。"
+
+    # ---- 実績・感想
+    async def show_records(self, interaction: discord.Interaction):
+        text = await asyncio.to_thread(records.more_text)
+        await interaction.response.send_message(embed=discord.Embed(title="⭐ 最近の感想（最新20件）", description=text, color=0xF5B301),
+                                                ephemeral=True)
+
+    async def review_submit(self, interaction: discord.Interaction, key: str, shop: str, star: str, body: str):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        n = int(star) if star.strip().isdigit() else 0
+        ok, why, clean = await asyncio.to_thread(records.check, self.free.A, n, body)
+        if not ok:
+            return await interaction.followup.send(f"⚠️ {why}\nもう一度「⭐ 感想を書く」からどうぞ。", ephemeral=True)
+        if not await asyncio.to_thread(records.add, key, shop, n, clean):
+            return await interaction.followup.send("この注文の感想は、もういただいています。ありがとうございました！", ephemeral=True)
+        await interaction.followup.send("⭐ ありがとうございます！感想は実績に載ります。", ephemeral=True)
+        await self.refresh_panels({"record"})
 
     # ---- 注文を始める（パネルのボタン）
     async def begin(self, interaction: discord.Interaction, game: str):
@@ -806,6 +927,7 @@ class FreeBot(discord.Client):
             b = discord.ui.Button(label="🔑 結果を見る", style=discord.ButtonStyle.success)
             b.callback = show
             v.add_item(b)
+            v.add_item(review_button("dc:" + order_id, "tsum" if o.get("tsum") else "puni" if o.get("puni") else "nyanko"))
             return await self._reply(interaction, "✅ 完了しました！", ephemeral=True, view=v)
         if state == "unpaid":
             amount = int(o.get("amount") or 0)
@@ -853,6 +975,8 @@ class FreeBot(discord.Client):
                 b = discord.ui.Button(label="🔑 結果を見る", style=discord.ButtonStyle.success)
                 b.callback = show
                 v.add_item(b)
+                if status == "done":
+                    v.add_item(review_button("dc:" + job_id, st.get("mode") if st.get("mode") in ("tsum", "puni") else "nyanko"))
                 head = "✅ 完了しました！" if status == "done" else "⚠️ 途中で止まりましたが、受け取れる情報があります。"
                 return await self._reply(interaction, head, ephemeral=True, view=v)
             note = ""
@@ -876,6 +1000,7 @@ def admin_text(key: str = "open", ts=None) -> str:
     return ("## 🛠 管理パネル（ボタンは管理者だけが押せます）\n"
             f"いまの対応状況：{support.status_line(key, ts)}\n"
             "・上の段：実行中の一覧／今日の無料利用／公開チャンネルの書き込み禁止／無料のリセット\n"
+            "・中の段：認証（未認証の人に隠す／やめる）\n"
             "・下の段：対応状況の切り替え（対応状況の表示・お問い合わせパネルに反映）")
 
 
@@ -922,6 +1047,20 @@ class AdminView(discord.ui.View):
             msg += "\n⚠️ 変えられなかったチャンネル：" + "、".join(f"#{n}" for n in failed[:20]) + \
                    "\n（ボットに「ロールの管理」の権限が無いか、ボットより上のロールの設定があります）"
         await interaction.followup.send(msg, ephemeral=True)
+
+    @discord.ui.button(label="🔐 未認証の人に隠す", style=discord.ButtonStyle.secondary, custom_id="free:admin:gate", row=1)
+    async def gate(self, interaction: discord.Interaction, _b):
+        if not self._guard(interaction):
+            return await interaction.response.send_message(DENIED, ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        await interaction.followup.send(await self.bot.gate(interaction.guild), ephemeral=True)
+
+    @discord.ui.button(label="🔓 隠すのをやめる", style=discord.ButtonStyle.secondary, custom_id="free:admin:ungate", row=1)
+    async def ungate(self, interaction: discord.Interaction, _b):
+        if not self._guard(interaction):
+            return await interaction.response.send_message(DENIED, ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        await interaction.followup.send(await self.bot.ungate(interaction.guild), ephemeral=True)
 
     async def _status(self, interaction: discord.Interaction, key: str):
         if not self._guard(interaction):

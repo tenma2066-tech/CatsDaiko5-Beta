@@ -126,7 +126,7 @@ class PanelStore:
     def all(self) -> list[tuple[int, int, str]]:
         with self._lock:
             return [(int(c), int(v["message"]), str(v["game"])) for c, v in self._data.items()
-                    if str(v.get("game")) in GAMES + ("ticket", "admin", "status", "shop") and str(v.get("message", "")).isdigit()]
+                    if str(v.get("game")) in GAMES + ("ticket", "admin", "status", "shop", "record", "verify") and str(v.get("message", "")).isdigit()]
 
 
 # ---------------------------------------------------------------- 注文内容の組み立て（ウェブの /run と同じ形）

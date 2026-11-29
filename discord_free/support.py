@@ -83,9 +83,12 @@ class Settings(JsonStore):
 
 
 # ---------------------------------------------------------------- 書き込み禁止
-def is_public(channel, default_role) -> bool:
-    """@everyone が見られるテキストチャンネル（ニュース含む）か。"""
-    return isinstance(channel, discord.TextChannel) and channel.permissions_for(default_role).view_channel
+def is_public(channel, default_role, verified_role=None) -> bool:
+    """@everyone（認証を入れているときは「認証済み」ロール）が見られるテキストチャンネル（ニュース含む）か。"""
+    if not isinstance(channel, discord.TextChannel):
+        return False
+    return bool(channel.permissions_for(default_role).view_channel
+                or (verified_role is not None and channel.permissions_for(verified_role).view_channel))
 
 
 ALLOW_FIELDS = {"view_channel": True, "send_messages": True, "embed_links": True, "attach_files": True,
@@ -131,13 +134,13 @@ async def owner_members(guild, owner_ids) -> list:
     return out
 
 
-async def lock_all(guild, owner_ids=(), skip_ids=()) -> tuple[int, int, list[str]]:
+async def lock_all(guild, owner_ids=(), skip_ids=(), verified_role=None) -> tuple[int, int, list[str]]:
     """全公開チャンネルを書き込み禁止に。戻り値 (変えた数, もともと禁止の数, 失敗したチャンネル名)。"""
     changed = same = 0
     failed: list[str] = []
     keep = await owner_members(guild, owner_ids)
     for ch in guild.text_channels:
-        if ch.id in skip_ids or not is_public(ch, guild.default_role):
+        if ch.id in skip_ids or not is_public(ch, guild.default_role, verified_role):
             continue
         try:
             if await lock_channel(ch, guild, keep):
@@ -236,3 +239,121 @@ class TicketControls(discord.ui.View):
     @discord.ui.button(label="🔒 チケットを閉じる", style=discord.ButtonStyle.danger, custom_id="ticket:close")
     async def close(self, interaction: discord.Interaction, _b):
         await interaction.client.ticket_close(interaction)
+
+
+# ---------------------------------------------------------------- 認証（「認証済み」ロール）
+VERIFY_ROLE_NAME = "認証済み"
+VERIFY_TEXT = ("## ✅ 認証\n"
+               "このサーバーを使うには、認証をお願いします。\n"
+               "「✅ 認証する」を押して、表示された**4桁の数字**を入れると、ほかのチャンネルが見えるようになります。\n"
+               "・認証した時点で「📜 利用規約」に同意したものとみなします")
+
+
+class VerifyPanel(discord.ui.View):
+    """認証パネル（置く用・常駐用で共通。押したときの処理を必ず持たせる）。"""
+
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="✅ 認証する", style=discord.ButtonStyle.success, custom_id="free:verify:go")
+    async def go(self, interaction: discord.Interaction, _b):
+        await interaction.client.verify_begin(interaction)
+
+    @discord.ui.button(label="📜 利用規約", style=discord.ButtonStyle.secondary, custom_id="free:verify:terms")
+    async def terms(self, interaction: discord.Interaction, _b):
+        await interaction.client.show_terms(interaction)
+
+
+class VerifyModal(discord.ui.Modal, title="認証"):
+    answer = discord.ui.TextInput(label="数字", min_length=4, max_length=4)
+
+    def __init__(self, code: str):
+        super().__init__()
+        self.code = code
+        self.answer.label = "この数字を入れてください：" + " ".join(code)   # 全角でも読めるよう間をあける
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await interaction.client.verify_finish(interaction, str(self.answer.value), self.code)
+
+
+def answer_ok(typed: str, code: str) -> bool:
+    import unicodedata
+    return unicodedata.normalize("NFKC", str(typed or "")).strip() == code
+
+
+async def ensure_role(guild, settings):
+    """「認証済み」ロール（無ければ作る。権限は何も付けない＝見えるかどうかだけをチャンネルで決める）。"""
+    role = guild.get_role(int(settings.get("verify_role") or 0))
+    if role is None:
+        role = discord.utils.get(guild.roles, name=VERIFY_ROLE_NAME)
+    if role is None:
+        role = await guild.create_role(name=VERIFY_ROLE_NAME, permissions=discord.Permissions.none(),
+                                       reason="TN SHOP: 認証済みの人に付けるロール")
+    settings.set("verify_role", role.id)
+    return role
+
+
+async def gate_channel(channel, guild, role, keep_members=()) -> bool:
+    """未認証の人（@everyone）には見せず、「認証済み」ロールには見せる。変えたら True。
+    ※ 先にボット・管理者・ロールへ「見える」を付けてから @everyone を隠す（逆だとボット自身が見えなくなる）。"""
+    changed = False
+    for member in [guild.me, *keep_members]:
+        cur = channel.overwrites_for(member)
+        if cur.view_channel is not True:
+            cur.update(**ALLOW_FIELDS)
+            await channel.set_permissions(member, overwrite=cur, reason="TN SHOP: ボット・管理者は見える")
+            changed = True
+    cur = channel.overwrites_for(role)
+    if cur.view_channel is not True:
+        cur.update(view_channel=True, read_message_history=True)
+        await channel.set_permissions(role, overwrite=cur, reason="TN SHOP: 認証済みの人には見せる")
+        changed = True
+    ow = channel.overwrites_for(guild.default_role)
+    if ow.view_channel is not False:
+        ow.update(view_channel=False)
+        await channel.set_permissions(guild.default_role, overwrite=ow, reason="TN SHOP: 未認証の人には見せない")
+        changed = True
+    return changed
+
+
+async def ungate_channel(channel, guild, role) -> bool:
+    """隠すのをやめる：認証で隠したチャンネル（ロールに「見える」が付いているもの）の @everyone を元に戻す。"""
+    ow = channel.overwrites_for(guild.default_role)
+    if ow.view_channel is not False or channel.overwrites_for(role).view_channel is not True:
+        return False
+    ow.update(view_channel=None)
+    await channel.set_permissions(guild.default_role, overwrite=None if ow.is_empty() else ow, reason="TN SHOP: 認証の隠しをやめる")
+    return True
+
+
+def _gateable(ch) -> bool:
+    return not isinstance(ch, discord.CategoryChannel)
+
+
+async def gate_all(guild, role, owner_ids=(), skip_ids=()) -> tuple[int, int, list[str]]:
+    """@everyone が見られる全チャンネルを、認証済みの人だけに見せる。skip_ids（認証パネルのチャンネル）は残す。"""
+    changed = same = 0
+    failed: list[str] = []
+    keep = await owner_members(guild, owner_ids)
+    for ch in guild.channels:
+        if not _gateable(ch) or ch.id in skip_ids or not ch.permissions_for(guild.default_role).view_channel:
+            continue
+        try:
+            if await gate_channel(ch, guild, role, keep):
+                changed += 1
+            else:
+                same += 1
+        except discord.HTTPException:
+            failed.append(ch.name)
+    return changed, same, failed
+
+
+async def ungate_all(guild, role) -> int:
+    n = 0
+    for ch in guild.channels:
+        if _gateable(ch):
+            try:
+                n += int(await ungate_channel(ch, guild, role))
+            except discord.HTTPException:
+                pass
+    return n
