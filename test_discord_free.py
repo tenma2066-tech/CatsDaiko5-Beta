@@ -215,16 +215,103 @@ class PanelButtons(unittest.TestCase):
 
         async def run():
             for game in core.GAMES:
-                client = SimpleNamespace(begin=AsyncMock(), show_my_status=AsyncMock())
+                client = SimpleNamespace(begin=AsyncMock(), show_my_status=AsyncMock(), show_terms=AsyncMock())
                 ia = SimpleNamespace(client=client)
                 views = [B.panel_view(game), B.PersistentPanel()]
                 for v in views:
                     buttons = {b.custom_id: b for b in v.children}
                     await buttons[f"free:start:{game}"].callback(ia)
                     await buttons["free:mystatus"].callback(ia)
+                    await buttons["free:terms"].callback(ia)
+                self.assertEqual(client.show_terms.await_count, 2, game)
                 self.assertEqual(client.begin.await_count, 2, game)
                 self.assertEqual(client.begin.await_args.args[1], game)
                 self.assertEqual(client.show_my_status.await_count, 2, game)
+        asyncio.run(run())
+
+
+class TermsAndSupport(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_terms_fit_discord_embed_limits(self):
+        from discord_free import terms
+        parts = terms.chunks()
+        self.assertTrue(all(len(p) <= 4096 for p in parts))                 # 説明欄の上限
+        self.assertLessEqual(len(parts), 10)                                 # 1回に出せる埋め込みは10個まで
+        self.assertLess(sum(map(len, parts)) + len(terms.TITLE) + len(terms.UPDATED), 6000)   # 合計6000文字まで
+        self.assertEqual("\n\n".join(parts), terms.BODY)                   # 1文字も落とさない
+        self.assertIn("チケット", terms.BODY)                                 # お問い合わせはチケットへ
+
+    def test_ticket_store_and_settings(self):
+        from discord_free import support
+        t = support.TicketStore(os.path.join(self.tmp.name, "s", "t.json"))
+        t.add(500, U1)
+        self.assertEqual(support.TicketStore(t.path).open_for(U1), 500)     # 再起動しても残る
+        self.assertEqual(t.owner_of(500), U1)
+        self.assertIsNone(t.open_for(U2))
+        self.assertEqual(stat.S_IMODE(os.stat(t.path).st_mode), 0o600)
+        t.remove(500)
+        self.assertIsNone(t.open_for(U1))
+        st = support.Settings(os.path.join(self.tmp.name, "s", "set.json"))
+        st.set("lock_public", True)
+        self.assertTrue(support.Settings(st.path).get("lock_public"))
+        p = core.PanelStore(os.path.join(self.tmp.name, "s", "p.json"))
+        p.put(1, 2, "ticket")
+        self.assertEqual(p.all(), [(1, 2, "ticket")])                        # チケットのパネルも自動更新の対象
+
+    def test_ticket_name(self):
+        from discord_free import support
+        self.assertEqual(support.ticket_name("Tenma 太郎!!"), "チケット-tenma-太郎")
+        self.assertTrue(support.ticket_name("").startswith("チケット-"))
+
+    def test_ticket_buttons_call_bot(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from discord_free import support
+
+        async def run():
+            client = SimpleNamespace(ticket_begin=AsyncMock(), ticket_close=AsyncMock())
+            ia = SimpleNamespace(client=client)
+            await support.TicketPanel().children[0].callback(ia)
+            await support.TicketControls().children[0].callback(ia)
+            self.assertEqual((client.ticket_begin.await_count, client.ticket_close.await_count), (1, 1))
+        asyncio.run(run())
+
+    def test_lock_keeps_bot_and_owner_writable(self):
+        """@everyone を止めると、ボットも書けなくなる。ボット・管理者には送信OKを付けること。"""
+        import asyncio
+
+        import discord
+
+        from discord_free import support
+
+        class FakeChannel:
+            def __init__(self):
+                self.ow, self.calls = {}, []
+
+            def overwrites_for(self, target):
+                return discord.PermissionOverwrite(**dict(self.ow.get(target.id, {})))
+
+            async def set_permissions(self, target, overwrite, reason=None):
+                self.ow[target.id] = dict((k, v) for k, v in overwrite if v is not None)
+                self.calls.append(target.id)
+
+        everyone, me, owner = (discord.Object(id=1), discord.Object(id=2), discord.Object(id=3))
+        guild = type("G", (), {"default_role": everyone, "me": me})()
+
+        async def run():
+            ch = FakeChannel()
+            self.assertTrue(await support.lock_channel(ch, guild, [owner]))
+            self.assertEqual({k: ch.ow[1][k] for k in support.LOCKED_FIELDS}, dict.fromkeys(support.LOCKED_FIELDS, False))
+            self.assertTrue(ch.ow[2]["send_messages"])                       # ボットは書ける
+            self.assertTrue(ch.ow[3]["send_messages"])                       # 管理者も書ける
+            self.assertFalse(await support.lock_channel(ch, guild, [owner]))  # 2回目は何も変えない
         asyncio.run(run())
 
 

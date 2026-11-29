@@ -4,7 +4,9 @@
 - 専用スレッドは作らない。注文のやり取り（メニュー選択・入力・結果）は、すべて本人にしか見えないメッセージ（エフェメラル）で行う。
 - お金：合計100円以内なら1人1日1回だけ無料（0円で実行）。超える注文・2回目以降は Kyash 支払い（第2段で接続。それまでは「準備中」）。
 - 進み具合・結果は、本人が「🔄 状況を見る」ボタンを押して確認する（スレッドが無いので、押して引き出す形）。
-- 管理者パネル：`/free-admin`（管理者だけ）→ 実行中の一覧・今日の無料利用・無料のリセット。
+- 管理者パネル：`/free-admin`（管理者だけ）→ 実行中の一覧・今日の無料利用・無料のリセット・公開チャンネルの書き込み禁止。
+- お問い合わせ：`/ticket-setup`（管理者だけ）→ 「🎫 チケットを作成」で、本人と管理者だけが見える専用チャンネルを作る（support.py）。
+- 利用規約：各パネルの「📜 利用規約」で、押した人にだけ全文を出す（terms.py）。
 """
 from __future__ import annotations
 
@@ -21,7 +23,7 @@ from discord import app_commands
 
 import puni_service
 import tsum_service
-from discord_free import core
+from discord_free import core, support, terms
 from discord_shop.bot import load_config
 
 log = logging.getLogger("discord_free")
@@ -45,7 +47,8 @@ def panel_text(game: str, kyash_ready: bool) -> str:
             "・**100円以内の注文は、1人1日1回まで無料**（日本時間0時に戻ります）\n"
             f"{paid}\n"
             "・引継ぎコードやパスワードは、あなたにしか見えない形でやり取りします\n"
-            "・進み具合は「🔄 自分の状況」で確認できます")
+            "・進み具合は「🔄 自分の状況」で確認できます\n"
+            "・ご利用の前に「📜 利用規約」をお読みください（注文した時点で同意したものとみなします）")
 
 
 class _PanelBase(discord.ui.View):
@@ -62,6 +65,9 @@ class _PanelBase(discord.ui.View):
         s = discord.ui.Button(label="🔄 自分の状況", style=discord.ButtonStyle.secondary, custom_id="free:mystatus")
         s.callback = self._mystatus
         self.add_item(s)
+        t = discord.ui.Button(label="📜 利用規約", style=discord.ButtonStyle.secondary, custom_id="free:terms")
+        t.callback = self._terms
+        self.add_item(t)
 
     @staticmethod
     def _mk_start(game):
@@ -72,6 +78,10 @@ class _PanelBase(discord.ui.View):
     @staticmethod
     async def _mystatus(interaction: discord.Interaction):
         await interaction.client.show_my_status(interaction)
+
+    @staticmethod
+    async def _terms(interaction: discord.Interaction):
+        await interaction.client.show_terms(interaction)
 
 
 def panel_view(game: str) -> discord.ui.View:
@@ -300,9 +310,11 @@ class StatusView(discord.ui.View):
 
 # ================================================================ ボット本体
 class FreeBot(discord.Client):
-    def __init__(self, free: core.Free, cfg, panels: core.PanelStore):
+    def __init__(self, free: core.Free, cfg, panels: core.PanelStore,
+                 tickets: support.TicketStore, settings: support.Settings):
         super().__init__(intents=discord.Intents.default())
         self.free, self.cfg, self.panels = free, cfg, panels
+        self.tickets, self.settings = tickets, settings
         self.tree = app_commands.CommandTree(self)
         self.active: dict[int, tuple[str, str]] = {}   # 利用者 → ("job"|"order", ID)（同一セッション中のみ）
         self.free_jobs: dict[str, int] = {}            # 無料で始めたジョブ → 利用者
@@ -310,6 +322,8 @@ class FreeBot(discord.Client):
 
     async def setup_hook(self):
         self.add_view(PersistentPanel())
+        self.add_view(support.TicketPanel())
+        self.add_view(support.TicketControls())
 
         @self.tree.command(name="free-setup", description="無料代行パネルを、いまのチャンネルに置く（管理者だけ）")
         @app_commands.describe(game="このチャンネルで受け付けるゲーム")
@@ -337,6 +351,26 @@ class FreeBot(discord.Client):
                 f"{core.GAME_LABELS[g]} のパネルを置きました。これからは再起動のたびに自動で最新になります。\n"
                 "前に置いた古いパネルがあれば、それは消してください（今回だけ）。", ephemeral=True)
 
+        @self.tree.command(name="ticket-setup", description="お問い合わせ（チケット作成）パネルを、いまのチャンネルに置く（管理者だけ）")
+        async def ticket_setup(interaction: discord.Interaction):
+            if interaction.user.id not in self.cfg.owners:
+                return await interaction.response.send_message(DENIED, ephemeral=True)
+            if not isinstance(interaction.channel, discord.TextChannel):
+                return await interaction.response.send_message("テキストチャンネルで実行してください。", ephemeral=True)
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            ch = interaction.channel
+            old = self.panels.get(ch.id)
+            if old:
+                try:
+                    await ch.get_partial_message(old["message"]).edit(content=support.TICKET_PANEL_TEXT, view=support.TicketPanel())
+                    self.panels.put(ch.id, old["message"], "ticket")
+                    return await interaction.followup.send("お問い合わせパネルを最新にしました。", ephemeral=True)
+                except discord.NotFound:
+                    self.panels.drop(ch.id)
+            msg = await ch.send(support.TICKET_PANEL_TEXT, view=support.TicketPanel())
+            self.panels.put(ch.id, msg.id, "ticket")
+            await interaction.followup.send("お問い合わせパネルを置きました。これからは再起動のたびに自動で最新になります。", ephemeral=True)
+
         @self.tree.command(name="free-admin", description="無料代行の管理パネル（管理者だけ）")
         async def free_admin(interaction: discord.Interaction):
             if interaction.user.id not in self.cfg.owners:
@@ -363,7 +397,10 @@ class FreeBot(discord.Client):
         for cid, mid, game in self.panels.all():
             try:
                 ch = self.get_channel(cid) or await self.fetch_channel(cid)
-                await ch.get_partial_message(mid).edit(content=panel_text(game, ready), view=panel_view(game))
+                if game == "ticket":
+                    await ch.get_partial_message(mid).edit(content=support.TICKET_PANEL_TEXT, view=support.TicketPanel())
+                else:
+                    await ch.get_partial_message(mid).edit(content=panel_text(game, ready), view=panel_view(game))
                 done += 1
             except discord.NotFound:
                 self.panels.drop(cid)
@@ -371,6 +408,83 @@ class FreeBot(discord.Client):
                 log.exception("free: panel refresh failed (%s)", cid)
         log.warning("free: パネル %d 件を最新にしました", done)
         return done
+
+    # ---- 利用規約（押した人にだけ。埋め込みなら4096文字まで出せる）
+    async def show_terms(self, interaction: discord.Interaction):
+        parts = terms.chunks()
+        embeds = [discord.Embed(title=terms.TITLE if i == 0 else None, description=t, color=0x5865F2)
+                  for i, t in enumerate(parts)]
+        embeds[-1].set_footer(text=terms.UPDATED)
+        await interaction.response.send_message(embeds=embeds[:10], ephemeral=True)
+
+    # ---- お問い合わせチケット
+    async def ticket_begin(self, interaction: discord.Interaction):
+        cid = self.tickets.open_for(interaction.user.id)
+        if cid and interaction.guild and interaction.guild.get_channel(cid):
+            return await interaction.response.send_message(f"すでにチケットがあります → <#{cid}>", ephemeral=True)
+        if cid:
+            self.tickets.remove(cid)     # チャンネルが消されていた
+        await interaction.response.send_modal(support.TicketModal())
+
+    async def ticket_create(self, interaction: discord.Interaction, subject: str, body: str):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        guild, user = interaction.guild, interaction.user
+        if guild is None:
+            return await interaction.followup.send("サーバーの中で操作してください。", ephemeral=True)
+        cid = self.tickets.open_for(user.id)
+        if cid and guild.get_channel(cid):
+            return await interaction.followup.send(f"すでにチケットがあります → <#{cid}>", ephemeral=True)
+        category = interaction.channel.category if isinstance(interaction.channel, discord.TextChannel) else None
+        try:
+            ch = await guild.create_text_channel(
+                support.ticket_name(user.display_name), category=category,
+                overwrites=support.ticket_overwrites(guild, user.id, self.cfg.owners),
+                topic=f"{support.TICKET_TOPIC}（{user.id}）", reason=f"TN SHOP: チケット作成 {user.id}")
+        except discord.Forbidden:
+            return await interaction.followup.send(
+                "チケットを作れませんでした（ボットに「チャンネルの管理」の権限がありません）。管理者にお伝えください。", ephemeral=True)
+        self.tickets.add(ch.id, user.id)
+        embed = discord.Embed(title=f"🎫 {subject[:200]}", description=(body or "（内容なし）")[:4000], color=0x5865F2)
+        embed.set_footer(text=f"作成：{user.display_name}（{user.id}）")
+        owners = " ".join(f"<@{o}>" for o in sorted(self.cfg.owners))
+        await ch.send(f"{user.mention} お問い合わせありがとうございます。管理者が確認して、ここでお返事します。\n{owners}",
+                      embed=embed, view=support.TicketControls())
+        await interaction.followup.send(f"チケットを作りました → {ch.mention}", ephemeral=True)
+
+    async def ticket_close(self, interaction: discord.Interaction):
+        owner = self.tickets.owner_of(interaction.channel_id)
+        if owner is None:
+            return await interaction.response.send_message("このチャンネルはチケットではありません。", ephemeral=True)
+        if interaction.user.id not in self.cfg.owners and interaction.user.id != owner:
+            return await interaction.response.send_message("本人か管理者だけが閉じられます。", ephemeral=True)
+        await interaction.response.send_message(f"🔒 {interaction.user.mention} がチケットを閉じました。5秒後にこのチャンネルを削除します。")
+        self.tickets.remove(interaction.channel_id)
+        await asyncio.sleep(5)
+        try:
+            await interaction.channel.delete(reason=f"TN SHOP: チケットを閉じた {interaction.user.id}")
+        except discord.HTTPException:
+            log.exception("free: ticket delete failed")
+
+    async def on_guild_channel_delete(self, channel):
+        self.tickets.remove(channel.id)    # 手で消されたチケットは忘れる
+
+    # ---- 書き込み禁止（一度オンにしたら、あとから作られた公開チャンネルにも効かせる）
+    async def lock_public(self, guild) -> tuple[int, int, list[str]]:
+        res = await support.lock_all(guild, self.cfg.owners, self.tickets.ids())
+        self.settings.set("lock_public", True)
+        return res
+
+    async def on_guild_channel_create(self, channel):
+        if not self.settings.get("lock_public") or channel.id in self.tickets.ids():
+            return
+        if not support.is_public(channel, channel.guild.default_role):
+            return
+        try:
+            keep = await support.owner_members(channel.guild, self.cfg.owners)
+            await support.lock_channel(channel, channel.guild, keep)
+            log.warning("free: 新しい公開チャンネル #%s を書き込み禁止にしました", channel.name)
+        except discord.HTTPException:
+            log.exception("free: auto lock failed (#%s)", channel.name)
 
     # ---- 注文を始める（パネルのボタン）
     async def begin(self, interaction: discord.Interaction, game: str):
@@ -548,6 +662,21 @@ class AdminView(discord.ui.View):
         body = "\n".join(f"・<@{u}>" for u in users[:30]) if users else "まだ誰も使っていません。"
         await interaction.response.send_message(head + "\n" + body, ephemeral=True)
 
+    @discord.ui.button(label="🔒 公開チャンネルを書き込み禁止", style=discord.ButtonStyle.secondary, custom_id="free:admin:lock")
+    async def lock(self, interaction: discord.Interaction, _b):
+        if not self._guard(interaction):
+            return await interaction.response.send_message(DENIED, ephemeral=True)
+        if interaction.guild is None:
+            return await interaction.response.send_message("サーバーの中で操作してください。", ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        changed, same, failed = await self.bot.lock_public(interaction.guild)
+        msg = (f"🔒 公開チャンネルを書き込み禁止にしました：**{changed}件**（もともと禁止 {same}件）\n"
+               "パネルのボタンはそのまま使えます。これから作る公開チャンネルにも自動で効きます。")
+        if failed:
+            msg += "\n⚠️ 変えられなかったチャンネル：" + "、".join(f"#{n}" for n in failed[:20]) + \
+                   "\n（ボットに「ロールの管理」の権限が無いか、ボットより上のロールの設定があります）"
+        await interaction.followup.send(msg, ephemeral=True)
+
     @discord.ui.button(label="♻️ 無料をリセット", style=discord.ButtonStyle.danger, custom_id="free:admin:reset")
     async def reset(self, interaction: discord.Interaction, _b):
         if not self._guard(interaction):
@@ -578,12 +707,14 @@ def start(app_module) -> threading.Thread | None:
     base = os.environ.get("PAYPAY_DATA_DIR", "instance/paypay")
     free = core.Free(app_module, core.DailyStore(os.path.join(base, "discord_free.json")), cfg.owners)
     panels = core.PanelStore(os.path.join(base, "discord_free_panels.json"))
+    tickets = support.TicketStore(os.path.join(base, "discord_free_tickets.json"))
+    settings = support.Settings(os.path.join(base, "discord_free_settings.json"))
 
     def run():
         delay = 5
         while True:
             try:
-                asyncio.run(_serve(free, cfg, panels))
+                asyncio.run(_serve(free, cfg, panels, tickets, settings))
                 return
             except discord.LoginFailure:
                 log.error("Discord のトークンが正しくありません（DISCORD_SHOP_TOKEN）。ボットは起動しません")
@@ -598,7 +729,7 @@ def start(app_module) -> threading.Thread | None:
     return t
 
 
-async def _serve(free: core.Free, cfg, panels: core.PanelStore):
-    bot = FreeBot(free, cfg, panels)
+async def _serve(free: core.Free, cfg, panels: core.PanelStore, tickets: support.TicketStore, settings: support.Settings):
+    bot = FreeBot(free, cfg, panels, tickets, settings)
     async with bot:
         await bot.start(cfg.token)

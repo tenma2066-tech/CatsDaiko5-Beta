@@ -1,0 +1,205 @@
+"""お問い合わせチケット（個別チャンネル）と、公開チャンネルの書き込み禁止。
+
+- 🎫 チケット：お問い合わせパネルのボタン → 件名・内容を入れる → その人と管理者とボットだけが見えるチャンネルを作る。
+  1人1件まで。「🔒 チケットを閉じる」で閉じる（チャンネルを消す）。管理者・本人のどちらでも閉じられる。
+- 🔒 書き込み禁止：@everyone が見られるテキストチャンネルで、@everyone の「メッセージ送信」「スレッド作成」「スレッド内の送信」を止める。
+  パネルのボタン・コマンドはそのまま使える。管理者・ボットは影響を受けない。一度オンにすると、あとから作られた公開チャンネルにも自動で効く。
+必要な権限：チャンネルの管理・ロールの管理（招待URLで追加）。
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import threading
+import time
+
+import discord
+
+TICKET_TOPIC = "TN SHOP お問い合わせチケット"
+LOCKED_FIELDS = {"send_messages": False, "create_public_threads": False, "create_private_threads": False,
+                 "send_messages_in_threads": False}
+
+
+# ---------------------------------------------------------------- 保存（どちらも権限600）
+class JsonStore:
+    def __init__(self, path: str):
+        self.path = path
+        self._lock = threading.Lock()
+        self._data: dict = {}
+        try:
+            with open(path, encoding="utf-8") as f:
+                raw = json.load(f)
+            if isinstance(raw, dict):
+                self._data = raw
+        except (OSError, ValueError):
+            pass
+
+    def _save(self) -> None:
+        os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+        tmp = self.path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(self._data, f)
+        os.replace(tmp, self.path)
+
+
+class TicketStore(JsonStore):
+    """チケットのチャンネルID → {user, created}。"""
+
+    def open_for(self, user_id: int) -> int | None:
+        with self._lock:
+            return next((int(c) for c, v in self._data.items() if int(v.get("user", 0)) == int(user_id)), None)
+
+    def owner_of(self, channel_id: int) -> int | None:
+        with self._lock:
+            v = self._data.get(str(channel_id))
+            return int(v["user"]) if v else None
+
+    def add(self, channel_id: int, user_id: int) -> None:
+        with self._lock:
+            self._data[str(channel_id)] = {"user": int(user_id), "created": time.time()}
+            self._save()
+
+    def remove(self, channel_id: int) -> None:
+        with self._lock:
+            if self._data.pop(str(channel_id), None) is not None:
+                self._save()
+
+    def ids(self) -> set[int]:
+        with self._lock:
+            return {int(c) for c in self._data}
+
+
+class Settings(JsonStore):
+    def get(self, key: str, default=None):
+        with self._lock:
+            return self._data.get(key, default)
+
+    def set(self, key: str, value) -> None:
+        with self._lock:
+            self._data[key] = value
+            self._save()
+
+
+# ---------------------------------------------------------------- 書き込み禁止
+def is_public(channel, default_role) -> bool:
+    """@everyone が見られるテキストチャンネル（ニュース含む）か。"""
+    return isinstance(channel, discord.TextChannel) and channel.permissions_for(default_role).view_channel
+
+
+ALLOW_FIELDS = {"view_channel": True, "send_messages": True, "embed_links": True, "attach_files": True,
+                "read_message_history": True}
+
+
+def already_locked(channel, default_role) -> bool:
+    ow = channel.overwrites_for(default_role)
+    return all(getattr(ow, k) is False for k in LOCKED_FIELDS)
+
+
+async def lock_channel(channel, guild, keep_members=()) -> bool:
+    """@everyone の書き込みを止める（ほかの設定はそのまま残す）。変えたら True。
+    ※ @everyone への禁止はボット自身にも効く（ロールの許可より優先）。なのでボットと管理者には
+      チャンネル単位で「送信OK」を付ける。付けないと、パネルの置き直し・案内の送信ができなくなる。"""
+    changed = False
+    role = guild.default_role
+    if not already_locked(channel, role):
+        ow = channel.overwrites_for(role)
+        ow.update(**LOCKED_FIELDS)
+        await channel.set_permissions(role, overwrite=ow, reason="TN SHOP: 公開チャンネルの書き込み禁止")
+        changed = True
+    for member in [guild.me, *keep_members]:
+        cur = channel.overwrites_for(member)
+        if cur.send_messages is not True:
+            cur.update(**ALLOW_FIELDS)
+            await channel.set_permissions(member, overwrite=cur, reason="TN SHOP: ボット・管理者は書き込みOK")
+            changed = True
+    return changed
+
+
+async def owner_members(guild, owner_ids) -> list:
+    out = []
+    for oid in owner_ids:
+        m = guild.get_member(int(oid))
+        if m is None:
+            try:
+                m = await guild.fetch_member(int(oid))
+            except discord.HTTPException:
+                m = None
+        if m is not None and m.id != guild.owner_id:   # サーバーの持ち主は、もともと何でもできる
+            out.append(m)
+    return out
+
+
+async def lock_all(guild, owner_ids=(), skip_ids=()) -> tuple[int, int, list[str]]:
+    """全公開チャンネルを書き込み禁止に。戻り値 (変えた数, もともと禁止の数, 失敗したチャンネル名)。"""
+    changed = same = 0
+    failed: list[str] = []
+    keep = await owner_members(guild, owner_ids)
+    for ch in guild.text_channels:
+        if ch.id in skip_ids or not is_public(ch, guild.default_role):
+            continue
+        try:
+            if await lock_channel(ch, guild, keep):
+                changed += 1
+            else:
+                same += 1
+        except discord.HTTPException:
+            failed.append(ch.name)
+    return changed, same, failed
+
+
+# ---------------------------------------------------------------- チケット
+def ticket_name(display_name: str) -> str:
+    base = re.sub(r"[^0-9a-zぁ-んァ-ヶー一-龥_-]+", "-", str(display_name or "user").lower()).strip("-") or "user"
+    return f"チケット-{base}"[:90]
+
+
+def ticket_overwrites(guild, user_id: int, owners) -> dict:
+    """本人・管理者・ボットだけが見られる。"""
+    member_ok = discord.PermissionOverwrite(view_channel=True, send_messages=True, attach_files=True,
+                                            read_message_history=True, embed_links=True)
+    ow = {guild.default_role: discord.PermissionOverwrite(view_channel=False),
+          guild.me: discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True,
+                                                manage_channels=True, embed_links=True, attach_files=True),
+          discord.Object(id=int(user_id)): member_ok}
+    for o in owners:
+        ow[discord.Object(id=int(o))] = member_ok
+    return ow
+
+
+TICKET_PANEL_TEXT = ("## 🎫 お問い合わせ\n"
+                     "下の「🎫 チケットを作成」を押すと、**あなたと管理者だけが見られる専用チャンネル**ができます。\n"
+                     "注文のトラブル・返金のご相談・ご質問などは、そこで個別に対応します。\n"
+                     "・1人1件まで（終わったら「🔒 チケットを閉じる」で閉じてください）")
+
+
+class TicketPanel(discord.ui.View):
+    """お問い合わせパネル（置きっぱなし。押したときの処理を必ず持たせる）。"""
+
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="🎫 チケットを作成", style=discord.ButtonStyle.primary, custom_id="ticket:open")
+    async def open(self, interaction: discord.Interaction, _b):
+        await interaction.client.ticket_begin(interaction)
+
+
+class TicketModal(discord.ui.Modal, title="お問い合わせ"):
+    subject = discord.ui.TextInput(label="件名（例：支払ったのに始まらない）", max_length=80)
+    body = discord.ui.TextInput(label="内容（注文した時間・ゲーム・状況など）", style=discord.TextStyle.paragraph,
+                                max_length=1500, required=False)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await interaction.client.ticket_create(interaction, str(self.subject.value), str(self.body.value or ""))
+
+
+class TicketControls(discord.ui.View):
+    """チケットのチャンネルに置くボタン（チャンネルから、どのチケットかを引く）。"""
+
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="🔒 チケットを閉じる", style=discord.ButtonStyle.danger, custom_id="ticket:close")
+    async def close(self, interaction: discord.Interaction, _b):
+        await interaction.client.ticket_close(interaction)
