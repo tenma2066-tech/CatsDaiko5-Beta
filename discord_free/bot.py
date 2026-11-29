@@ -211,8 +211,9 @@ class CaptchaModal(discord.ui.Modal, title="画像認証"):
         self.bot, self.job_id, self.captcha_id = bot, job_id, captcha_id
 
     async def on_submit(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
         err = await asyncio.to_thread(self.bot.free.send_captcha, interaction.user.id, self.job_id, self.captcha_id, str(self.text.value))
-        await interaction.response.send_message(err or "✅ 送りました。「🔄 状況を見る」で続きを確認してください。", ephemeral=True)
+        await interaction.followup.send(err or "✅ 送りました。「🔄 状況を見る」で続きを確認してください。", ephemeral=True)
 
 
 # ---- 確認（金額と、無料/支払いの判定）
@@ -248,8 +249,8 @@ class PayView(discord.ui.View):
 
     @discord.ui.button(label="やめる", style=discord.ButtonStyle.secondary)
     async def cancel(self, interaction: discord.Interaction, _b):
-        await asyncio.to_thread(self.bot.free.forget, interaction.user.id, self.order)
         await interaction.response.edit_message(content="注文をやめました。", view=None)
+        await asyncio.to_thread(self.bot.free.forget, interaction.user.id, self.order)
 
 
 class KyashLinkModal(discord.ui.Modal, title="Kyash の送金リンク"):
@@ -309,18 +310,19 @@ class FreeBot(discord.Client):
                 return await interaction.response.send_message("テキストチャンネルで実行してください。", ephemeral=True)
             g = game.value
             ch = interaction.channel
+            await interaction.response.defer(ephemeral=True, thinking=True)   # 3秒以内に返事（送信を待つと間に合わない）
             text = panel_text(g, await asyncio.to_thread(self.free.kyash_ready))
             old = self.panels.get(ch.id)
             if old:   # このチャンネルに置いたパネルがある → 置き直さず、その場で書き換える
                 try:
                     await ch.get_partial_message(old["message"]).edit(content=text, view=panel_view(g))
                     self.panels.put(ch.id, old["message"], g)
-                    return await interaction.response.send_message(f"{core.GAME_LABELS[g]} のパネルを最新にしました。", ephemeral=True)
+                    return await interaction.followup.send(f"{core.GAME_LABELS[g]} のパネルを最新にしました。", ephemeral=True)
                 except discord.NotFound:
                     self.panels.drop(ch.id)   # 消されていた → 新しく置く
             msg = await ch.send(text, view=panel_view(g))
             self.panels.put(ch.id, msg.id, g)
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 f"{core.GAME_LABELS[g]} のパネルを置きました。これからは再起動のたびに自動で最新になります。\n"
                 "前に置いた古いパネルがあれば、それは消してください（今回だけ）。", ephemeral=True)
 
@@ -363,12 +365,16 @@ class FreeBot(discord.Client):
     async def begin(self, interaction: discord.Interaction, game: str):
         uid = interaction.user.id
         used = not self.free.unlimited(uid) and self.free.store.used_today(uid)
-        if used and not await asyncio.to_thread(self.free.kyash_ready):   # 無料は使い切り・Kyash もまだ → 進めない
-            return await interaction.response.send_message(
+        if not used:   # ふつうはここ（確認なしですぐ返事できる）
+            return await interaction.response.send_message(f"{core.GAME_LABELS[game]} のメニューを選んでください。",
+                                                           view=build_wizard(self, game), ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)   # Kyash の確認を待つので先に返事
+        if not await asyncio.to_thread(self.free.kyash_ready):            # 無料は使い切り・Kyash もまだ → 進めない
+            return await interaction.followup.send(
                 "今日の無料はもう使いました（日本時間0時に戻ります）。Kyash での支払いは準備中です。", ephemeral=True)
-        note = "\n（今日の無料は使用済みのため、Kyash での支払いになります）" if used else ""
-        await interaction.response.send_message(f"{core.GAME_LABELS[game]} のメニューを選んでください。{note}",
-                                                view=build_wizard(self, game), ephemeral=True)
+        await interaction.followup.send(f"{core.GAME_LABELS[game]} のメニューを選んでください。\n"
+                                        "（今日の無料は使用済みのため、Kyash での支払いになります）",
+                                        view=build_wizard(self, game), ephemeral=True)
 
     # ---- 金額を出して確認へ（金額は直接計算。注文はまだ作らない）
     async def quote_and_confirm(self, interaction: discord.Interaction, wizard: Wizard, body: dict):
@@ -405,11 +411,20 @@ class FreeBot(discord.Client):
             return await self.render_order(interaction, ident)
         await self.render_job(interaction, ident)
 
+    async def _reply(self, interaction: discord.Interaction, content: str, **kw):
+        """先に defer していれば followup、まだなら普通の返事（どちらも本人だけに見える）。"""
+        kw.setdefault("ephemeral", True)
+        if interaction.response.is_done():
+            return await interaction.followup.send(content, **kw)
+        return await interaction.response.send_message(content, **kw)
+
     async def render_order(self, interaction: discord.Interaction, order_id: str):
+        if not interaction.response.is_done():
+            await interaction.response.defer(ephemeral=True, thinking=True)   # 3秒以内に返事
         o = await asyncio.to_thread(self.free.my_order, interaction.user.id, order_id)
         if o is None:
             self.active.pop(interaction.user.id, None)
-            return await interaction.response.send_message("注文が見つかりません（期限切れの可能性）。パネルからやり直してください。", ephemeral=True)
+            return await self._reply(interaction, "注文が見つかりません（期限切れの可能性）。パネルからやり直してください。", ephemeral=True)
         state = o.get("state")
         if o.get("job") and state == "started":           # 実行に入った → ジョブの状況へ
             self.active[interaction.user.id] = ("job", o["job"])
@@ -425,25 +440,27 @@ class FreeBot(discord.Client):
             b = discord.ui.Button(label="🔑 結果を見る", style=discord.ButtonStyle.success)
             b.callback = show
             v.add_item(b)
-            return await interaction.response.send_message("✅ 完了しました！", ephemeral=True, view=v)
+            return await self._reply(interaction, "✅ 完了しました！", ephemeral=True, view=v)
         if state == "unpaid":
             amount = int(o.get("amount") or 0)
-            return await interaction.response.send_message(
+            return await self._reply(interaction, 
                 f"まだお支払いが確認できていません（{amount:,}円）。Kyashのリンクを貼ってください。",
                 ephemeral=True, view=PayView(self, order_id, amount))
         if state == "dead":
             self.active.pop(interaction.user.id, None)
-            return await interaction.response.send_message(
+            return await self._reply(interaction, 
                 "自動では入金を確認できませんでした。お支払い済みなら、注文番号を管理者にお伝えください。", ephemeral=True)
-        return await interaction.response.send_message(
+        return await self._reply(interaction, 
             "⏳ 入金を確認中です（自動で確認します）。少し待って、もう一度「🔄 状況を見る」を押してください。",
             ephemeral=True, view=StatusView(self))
 
     async def render_job(self, interaction: discord.Interaction, job_id: str):
+        if not interaction.response.is_done():
+            await interaction.response.defer(ephemeral=True, thinking=True)   # 3秒以内に返事
         st = await asyncio.to_thread(self.free.status, interaction.user.id, job_id)
         if st is None:
             self.active.pop(interaction.user.id, None)
-            return await interaction.response.send_message(
+            return await self._reply(interaction, 
                 "見つかりませんでした（終了したか、サーバーが再起動した可能性）。パネルからやり直してください。", ephemeral=True)
         status = st.get("status")
         cap = st.get("captcha") or {}
@@ -457,7 +474,7 @@ class FreeBot(discord.Client):
             b.callback = press
             v.add_item(b)
             extra = {"file": discord.File(io.BytesIO(data), "captcha.png")} if data else {}
-            return await interaction.response.send_message("🔐 画像認証が出ました。画像の文字を入力してください。", ephemeral=True, view=v, **extra)
+            return await self._reply(interaction, "🔐 画像認証が出ました。画像の文字を入力してください。", ephemeral=True, view=v, **extra)
         if status in ("done", "cancelled", "error") or core.has_delivery(st):
             self.active.pop(interaction.user.id, None)
             if status == "done" or core.has_delivery(st):
@@ -470,8 +487,8 @@ class FreeBot(discord.Client):
                 b.callback = show
                 v.add_item(b)
                 head = "✅ 完了しました！" if status == "done" else "⚠️ 途中で止まりましたが、受け取れる情報があります。"
-                return await interaction.response.send_message(head, ephemeral=True, view=v)
-            return await interaction.response.send_message(f"❌ 実行できませんでした。\n理由：{str(st.get('error') or '不明')[:400]}", ephemeral=True)
+                return await self._reply(interaction, head, ephemeral=True, view=v)
+            return await self._reply(interaction, f"❌ 実行できませんでした。\n理由：{str(st.get('error') or '不明')[:400]}", ephemeral=True)
         # まだ実行中
         step, total = int(st.get("step") or 0), int(st.get("total") or 1)
         fill = round(10 * step / max(total, 1))
@@ -480,7 +497,7 @@ class FreeBot(discord.Client):
         pos = st.get("queue_position")
         head = f"⏳ 順番待ち（{pos}番目）" if status == "queued" and pos else f"⚙️ 実行中 {bar} {step}/{total}"
         body = "\n".join(f"> {x[:150]}" for x in logs)
-        await interaction.response.send_message(f"{head}\n{body}\nもう一度「🔄 状況を見る」で更新できます。", ephemeral=True, view=StatusView(self))
+        await self._reply(interaction, f"{head}\n{body}\nもう一度「🔄 状況を見る」で更新できます。", ephemeral=True, view=StatusView(self))
 
 
 # ================================================================ 管理者パネル
