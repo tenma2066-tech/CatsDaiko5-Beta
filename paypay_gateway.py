@@ -40,8 +40,8 @@ MOBILE_REFRESH = MOBILE_BASE + "/bff/v2/oauth2/refresh"
 MOBILE_BALANCE = MOBILE_BASE + "/bff/v1/getBalanceInfo"
 # 請求リンク方式：お店が請求リンクを作り、お客さんが払い、お店は自分の取引履歴で照合する（受け取りPOST S9999 を使わない）
 MOBILE_CREATE_CODE = MOBILE_BASE + "/bff/v1/createP2PCode"
-MOBILE_HISTORY = MOBILE_BASE + "/bff/v3/getPaymentHistory"
-HISTORY_RECEIVED = {"COMPLETED", "SUCCESS", "RECEIVED"}
+MOBILE_HISTORY = MOBILE_BASE + "/bff/v4/getPaymentHistory"   # POST（pypaypay 実物に合わせる。v3/GET は誤り）
+HISTORY_RECEIVED = {"COMPLETED", "SUCCESS", "RECEIVED", "DONE", "FULFILLED", "ORDER_STATUS_COMPLETED"}
 MOBILE_CLIENT_ID = "pay2-mobile-app-client"
 # アプリが送っているヘッダ一式（取り込んだトークンと同じ端末として見せる）。Device-UUID は取り込みごとに差し替える。
 # PayPay は 2026-11-11 から Android 版 5.72.2 未満を使用禁止にした。これより古い版を名乗ると
@@ -650,7 +650,12 @@ async def create_billing_link(amount: int) -> dict:
     if not isinstance(header, dict) or header.get("resultCode") != "S0000" or not isinstance(payload, dict):
         rc = header.get("resultCode") if isinstance(header, dict) else "?"
         raise PayPayError("billing_create_failed", f"請求リンクを作れませんでした（{rc}）。")
-    raw = payload.get("link") or payload.get("url") or payload.get("p2pLink") or payload.get("p2pCode") or payload.get("verificationCode") or ""
+    raw = ""
+    for key in ("link", "url", "shareLink", "qrCodeUrl", "p2pCodeUrl", "p2pLink", "p2pCode", "p2pcode", "verificationCode"):
+        v = payload.get(key)
+        if isinstance(v, str) and v:
+            raw = v
+            break
     m = LINK_RE.search(raw) if isinstance(raw, str) else None
     code = m.group(1) if m else (raw if isinstance(raw, str) and CODE_RE.fullmatch(raw) else "")
     if not code:
@@ -666,50 +671,119 @@ def _id_match(a: str, b: str) -> bool:
     return len(short) >= 10 and short in long
 
 
+# 取引履歴の項目名は PayPay の版で揺れるので、候補を多めに持っておく（実レスポンスで1つが当たる）。
+_HIST_ID_KEYS = ("orderId", "subOrderId", "transactionId", "merchantOrderId", "orderNo", "id", "requestId")
+_HIST_AMOUNT_KEYS = ("totalAmount", "amount", "receivedAmount", "orderAmount", "settledAmount", "transactionAmount")
+_HIST_STATUS_KEYS = ("orderStatus", "status", "transactionStatus", "paymentStatus", "state")
+_HIST_LIST_KEYS = ("paymentInfoList", "historyList", "paymentHistoryList", "walletHistoryList", "list", "payments", "items", "transactions", "history")
+_HIST_ITEM_PATHS = ("transaction", "order", "payment", "detail")   # 項目がもう一段ネストしている場合の受け皿
+
+
 def _history_item_amount(item: dict):
-    for key in ("totalAmount", "amount", "receivedAmount"):
+    for key in _HIST_AMOUNT_KEYS:
         v = item.get(key)
         if type(v) in (int, float):
             return int(v)
+        if isinstance(v, dict):                       # {"amount": 300, "currency": "JPY"} 形
+            for k2 in ("amount", "value"):
+                if type(v.get(k2)) in (int, float):
+                    return int(v[k2])
     return None
+
+
+def _history_item_id(item: dict) -> str:
+    for key in _HIST_ID_KEYS:
+        v = item.get(key)
+        if isinstance(v, (str, int)) and str(v):
+            return str(v)
+    return ""
+
+
+def _history_item_status(item: dict) -> str:
+    for key in _HIST_STATUS_KEYS:
+        v = item.get(key)
+        if isinstance(v, str) and v:
+            return v
+    return ""
+
+
+def _history_items(payload) -> list:
+    """レスポンスから取引の一覧を取り出す。版によってキーが違うので候補を順に探す。"""
+    if not isinstance(payload, dict):
+        return []
+    for key in _HIST_LIST_KEYS:
+        v = payload.get(key)
+        if isinstance(v, list):
+            return v
+    for v in payload.values():                        # 候補名に無ければ、辞書を含むリストを拾う
+        if isinstance(v, list) and v and isinstance(v[0], dict):
+            return v
+    return []
+
+
+def _history_flatten(item: dict) -> dict:
+    """項目がもう一段ネストしている版のために、内側の辞書をマージして平らに見る。"""
+    if not isinstance(item, dict):
+        return {}
+    flat = dict(item)
+    for key in _HIST_ITEM_PATHS:
+        inner = item.get(key)
+        if isinstance(inner, dict):
+            for k, val in inner.items():
+                flat.setdefault(k, val)
+    return flat
 
 
 async def verify_by_history(order_no: str, amount: int, pages: int = 5) -> dict:
     """取引番号（お客さんが入れる注文ID）が、お店の取引履歴にあり、金額が一致して受け取り済みか確かめる。
-    戻り値は {verified, reason, order_id, amount}。履歴を読むだけ（受け取りPOSTはしない）。"""
+    戻り値は {verified, reason, order_id, amount}。履歴を読むだけ（受け取りPOSTはしない）。
+    PayPay の版で項目名が揺れるため候補を多めに許容し、見つからないときは実際の項目キーを reason に添える
+    （次に本当のキー名が分かるように。値は出さない）。"""
     order_no = (order_no or "").strip()
     if not re.fullmatch(r"[A-Za-z0-9_.:-]{6,80}", order_no):
         return {"verified": False, "reason": "取引番号の形が正しくありません。"}
     page_token = None
+    seen = 0
+    sample_keys: list = []
     for _ in range(max(1, pages)):
-        params = {"pageSize": "20", "orderTypes": "", "paymentMethodTypes": "", "isOverdraftOnly": "false", "payPayLang": "ja"}
+        body_req = {"pageSize": 20}
         if page_token:
-            params["nextPageKey"] = page_token
-        status, body = await _mobile_get(MOBILE_HISTORY, params)
+            body_req["nextPageKey"] = page_token
+        status, body = await _mobile_post(MOBILE_HISTORY, {"payPayLang": "ja"}, body_req)
         header = body.get("header") if isinstance(body, dict) else None
         if status in (401, 403) or (isinstance(header, dict) and header.get("resultCode") in ("S0001", "S0002")):
             raise PayPayError("mobile_login_required", "PayPay（モバイル）の接続が切れました。管理画面で接続し直してください。")
         if not isinstance(header, dict) or header.get("resultCode") != "S0000":
-            return {"verified": False, "reason": "取引履歴を確認できませんでした。少し待ってからお試しください。"}
+            rc = header.get("resultCode") if isinstance(header, dict) else "?"
+            return {"verified": False, "reason": f"取引履歴を確認できませんでした（{rc}）。少し待ってからお試しください。"}
         payload = body.get("payload") if isinstance(body, dict) else {}
-        items = payload.get("paymentInfoList") if isinstance(payload, dict) else None
-        for item in items or []:
-            if not isinstance(item, dict):
+        items = _history_items(payload)
+        for raw_item in items:
+            item = _history_flatten(raw_item)
+            if not item:
                 continue
-            iid = str(item.get("orderId") or item.get("subOrderId") or "")
+            seen += 1
+            if not sample_keys:
+                sample_keys = sorted(item.keys())[:16]
+            iid = _history_item_id(item)
             if iid and _id_match(order_no, iid):
                 amt = _history_item_amount(item)
-                status_name = item.get("orderStatus", "")
-                if amt is not None and abs(amt) == amount and status_name in HISTORY_RECEIVED:
+                status_name = _history_item_status(item)
+                if amt is not None and abs(amt) == amount and (not HISTORY_RECEIVED or status_name in HISTORY_RECEIVED or not status_name):
                     return {"verified": True, "reason": "", "order_id": iid, "amount": abs(amt)}
                 return {"verified": False, "order_id": iid,
-                        "reason": f"見つかりましたが、金額か状態が一致しません（金額 {amt}／状態 {status_name}）。"}
+                        "reason": f"見つかりましたが、金額か状態が一致しません（金額 {amt}／状態 {status_name or '不明'}）。"}
         nxt = payload.get("nextPageKey") if isinstance(payload, dict) else None
-        if payload.get("hasNextPage") and nxt:
+        if (payload.get("hasNextPage") or nxt) and nxt:
             page_token = nxt
             continue
         break
-    return {"verified": False, "reason": "まだ入金が確認できません（取引番号が違うか、反映待ちです）。"}
+    reason = "まだ入金が確認できません（取引番号が違うか、反映待ちです）。"
+    if seen == 0:
+        reason = "取引履歴が空、または項目の取り出しに失敗しました。"
+    if sample_keys:   # 実際の項目キーを添える（値は出さない）。本当のキー名を1回で把握するため。
+        reason += f"（履歴{seen}件を確認。項目キー: {', '.join(sample_keys)}）"
+    return {"verified": False, "reason": reason}
 
 
 def mobile_status() -> dict:

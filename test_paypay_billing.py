@@ -93,36 +93,36 @@ class Billing(unittest.TestCase):
         self.assertEqual(res["code"], "afterRefresh1")
 
     def test_verify_match_success(self):
-        fake = MFake(gets=[history([item("OTHER-1", 500), item("PAY-ORDER-12345", 300, "COMPLETED")])], posts=[])
+        fake = MFake(gets=[], posts=[history([item("OTHER-1", 500), item("PAY-ORDER-12345", 300, "COMPLETED")])])
         res = self.run_with(fake, G.verify_by_history("PAY-ORDER-12345", 300))
         self.assertEqual((res["verified"], res["order_id"], res["amount"]), (True, "PAY-ORDER-12345", 300))
 
     def test_verify_received_negative_amount_ok(self):
         # 受け取りは履歴では -300 のように出ることがある（絶対値で見る）
-        fake = MFake(gets=[history([item("PAY-0009", -300, "RECEIVED")])], posts=[])
+        fake = MFake(gets=[], posts=[history([item("PAY-0009", -300, "RECEIVED")])])
         self.assertTrue(self.run_with(fake, G.verify_by_history("PAY-0009", 300))["verified"])
 
     def test_verify_amount_mismatch(self):
-        fake = MFake(gets=[history([item("PAY-0009", 250, "COMPLETED")])], posts=[])
+        fake = MFake(gets=[], posts=[history([item("PAY-0009", 250, "COMPLETED")])])
         res = self.run_with(fake, G.verify_by_history("PAY-0009", 300))
         self.assertFalse(res["verified"])
         self.assertIn("一致しません", res["reason"])
 
     def test_verify_status_not_received(self):
-        fake = MFake(gets=[history([item("PAY-0009", 300, "PENDING")])], posts=[])
+        fake = MFake(gets=[], posts=[history([item("PAY-0009", 300, "PENDING")])])
         self.assertFalse(self.run_with(fake, G.verify_by_history("PAY-0009", 300))["verified"])
 
     def test_verify_paginates_then_not_found(self):
         pages = [history([item("A", 100)], nxt="k2"), history([item("B", 200)], nxt="k3"), history([item("C", 300)])]
-        fake = MFake(gets=list(pages), posts=[])
+        fake = MFake(gets=[], posts=list(pages))
         res = self.run_with(fake, G.verify_by_history("ZZZ-NOPE", 300))
         self.assertFalse(res["verified"])
         self.assertIn("まだ入金が確認できません", res["reason"])
-        self.assertEqual(len(fake.gets), 0)                                   # 3ページ全部読んだ
+        self.assertEqual(len(fake.posts), 0)                                  # 3ページ全部読んだ
 
     def test_verify_found_on_later_page(self):
         pages = [history([item("A", 100)], nxt="k2"), history([item("PAY-0007", 300, "SUCCESS")])]
-        fake = MFake(gets=list(pages), posts=[])
+        fake = MFake(gets=[], posts=list(pages))
         self.assertTrue(self.run_with(fake, G.verify_by_history("PAY-0007", 300))["verified"])
 
     def test_verify_bad_order_number(self):
@@ -131,7 +131,7 @@ class Billing(unittest.TestCase):
         self.assertIn("取引番号の形", res["reason"])
 
     def test_history_error_is_reported(self):
-        fake = MFake(gets=[{"header": {"resultCode": "S5000"}, "payload": None}], posts=[])
+        fake = MFake(gets=[], posts=[{"header": {"resultCode": "S5000"}, "payload": None}])
         res = self.run_with(fake, G.verify_by_history("PAY-0009", 300))
         self.assertFalse(res["verified"])
         self.assertIn("取引履歴を確認できませんでした", res["reason"])
@@ -148,7 +148,7 @@ class Billing(unittest.TestCase):
                 urls.append(url)
                 return super().post(url, *a, **k)
         self.run_with(Spy(gets=[], posts=[created()]), G.create_billing_link(300))
-        self.run_with(Spy(gets=[history([item("PAY-0009", 300)])], posts=[]), G.verify_by_history("PAY-0009", 300))
+        self.run_with(Spy(gets=[], posts=[history([item("PAY-0009", 300)])]), G.verify_by_history("PAY-0009", 300))
         self.assertFalse(any("acceptP2PSendMoneyLink" in u for u in urls))
         self.assertTrue(any("createP2PCode" in u for u in urls))
         self.assertTrue(any("getPaymentHistory" in u for u in urls))
