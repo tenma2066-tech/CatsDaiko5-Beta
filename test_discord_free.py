@@ -171,11 +171,13 @@ class ThroughApp(unittest.TestCase):
 
         from discord_shop.shop import PayResult
         self.free.shop.submit_link = MagicMock(return_value=PayResult("done", data={"job": "J1"}))
-        self.assertEqual(self.free.pay(U1, "o1", "https://kyash.me/payments/x"), ("done", "J1", ""))
+        self.assertEqual(self.free.pay(U1, "o1", "https://kyash.me/payments/x")[:3], ("done", "J1", ""))
+        self.free.shop.submit_link = MagicMock(return_value=PayResult("done", data={"result": {"coupon": "FR-AAAA-BBBB"}}))
+        self.assertEqual(self.free.pay(U1, "o1", "x")[3]["result"]["coupon"], "FR-AAAA-BBBB")   # 商品はコードを返す
         self.free.shop.submit_link = MagicMock(return_value=PayResult("waiting", "入金確認中", "hold"))
         self.assertEqual(self.free.pay(U1, "o1", "x")[0], "waiting")
         self.free.shop.submit_link = MagicMock(return_value=PayResult("error", "リンクが違います"))
-        self.assertEqual(self.free.pay(U1, "o1", "x"), ("error", "", "リンクが違います"))
+        self.assertEqual(self.free.pay(U1, "o1", "x")[:3], ("error", "", "リンクが違います"))
 
     def test_over_100_makes_unpaid_order_visible(self):
         q = self.free.quote(U1, core.tsum_body("line", ["tsum_all_lv"], "a@example.com", "pw"))   # 300円
@@ -399,6 +401,90 @@ class StatusAndAdmin(unittest.TestCase):
             await btn["free:admin:st:closed"].callback(admin)
             bot.set_support_status.assert_awaited_once_with("closed")
         asyncio.run(run())
+
+
+CATALOG = [{"n": 1, "name": "ネコ", "alt": "ネコビルダー / ネコモヒカン"}, {"n": 2, "name": "タンクネコ", "alt": "ネコカベ / ゴムネコ"},
+           {"n": 3, "name": "バトルネコ", "alt": "勇者ネコ / 暗黒ネコ"}, {"n": 30, "name": "ネコ島", "alt": ""}]
+
+
+class Cats(unittest.TestCase):
+    def test_resolve_names_numbers_and_forms(self):
+        nums, bad = core.resolve_cats("タンクネコ, 勇者ネコ, 10-12, ２５", CATALOG, A.parse_cat_numbers)
+        self.assertEqual(bad, [])
+        self.assertEqual(nums, [2, 3, 10, 11, 12, 25])               # 別形態の名前・全角数字・範囲も読む
+        nums, bad = core.resolve_cats("ネコ", CATALOG, A.parse_cat_numbers)
+        self.assertEqual(nums, [1])                                   # 完全一致を優先（「ネコ」を含むほかのキャラに化けない）
+        nums, bad = core.resolve_cats("ネコ島, モヒカン", CATALOG, A.parse_cat_numbers)
+        self.assertEqual(nums, [30, 1])                               # 部分一致は1体だけのとき採る
+        nums, bad = core.resolve_cats("カベ, そんなキャラ", CATALOG, A.parse_cat_numbers)
+        self.assertEqual(nums, [2])
+        self.assertEqual(bad, ["そんなキャラ"])
+        _nums, bad = core.resolve_cats("ネ", CATALOG, A.parse_cat_numbers)
+        self.assertIn("候補が多すぎます", bad[0])                      # あいまいなら取り違えずに聞き返す
+        self.assertEqual(core.resolve_cats("1, 1, ネコ", CATALOG, A.parse_cat_numbers)[0], [1])   # 重複は1つに
+
+
+class ThroughAppMore(ThroughApp):
+    def test_cat_settings_price_matches_shop(self):
+        body = core.nyanko_body([], [], [], chars="1,2", cat_settings={1: {"base_level": 50, "form": 3, "talents_all": True},
+                                                                       2: {"base_level": 50, "form": 3, "talents_all": True}})
+        price = self.free.price(body)
+        q = self.free.quote(U1, body)
+        self.assertTrue(q.ok, q.error)
+        self.assertEqual(price, q.amount)
+        self.assertGreater(price, 0)
+
+    def test_pct10_coupon_discounts(self):
+        import paypay_gateway as G
+        code = G.coupon_issue("old-order-1")                           # 10%引き（前のお店でもらったもの）
+        body = core.tsum_body("line", ["tsum_all_lv"], "a@example.com", "pw")   # 300円
+        q = self.free.quote(U1, core.with_coupon(body, code))
+        self.assertTrue(q.ok, q.error)
+        self.assertEqual(q.amount, 270)
+
+    def test_period_coupon_runs_for_zero_yen(self):
+        import paypay_gateway as G
+        code, _exp = G.coupon_issue_kind("period", 10, "ticket:x", "期間チケット")
+        q = self.free.quote(U1, core.with_coupon(core.tsum_body("line", ["tsum_all_lv"], "a@example.com", "pw"), code))
+        self.assertTrue(q.ok and q.job, q)                             # 0円でそのまま実行に入る
+        self.assertFalse(self.free.store.used_today(U1))               # 1日の無料は使わない
+
+    def test_buy_ticket_creates_order_with_price(self):
+        c = self.free.shop.ticket_once(U1)
+        self.assertTrue(c.ok, c.error)
+        self.assertEqual(c.amount, A.PRICES["ticket_once"])
+        c = self.free.shop.support(U1, 500)
+        self.assertTrue(c.ok and c.amount == 500, c)
+
+    def test_product_result_text(self):
+        t = core.result_text({"result": {"product": "ticket_once", "coupon": "FR-AAAA-BBBB", "expires": 1800000000}})
+        self.assertIn("FR-AAAA-BBBB", t)
+        self.assertIn("1回無料チケット", t)
+        self.assertIn("無制限", core.result_text({"result": {"product": "ticket_period", "coupon": "PS-A", "unlimited": True}}))
+        self.assertIn("ダウンロード", core.result_text({"result": {"product": "source", "download": True}}))
+
+
+class BuyPanelButtons(unittest.TestCase):
+    def test_buttons_call_bot_and_panel_kind(self):
+        import asyncio
+        import tempfile as _t
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from discord_free import bot as B
+
+        async def run():
+            client = SimpleNamespace(buy=AsyncMock())
+            v = B.BuyPanel()
+            for c in v.children:
+                await c.callback(SimpleNamespace(client=client))
+            self.assertEqual([a.args[1] for a in client.buy.await_args_list], ["once", "period", "support", "source"])
+            self.assertIn("1回無料チケット", B.buy_text(A))
+        asyncio.run(run())
+        with _t.TemporaryDirectory() as d:
+            p = core.PanelStore(d + "/p.json")
+            p.put(5, 50, "shop")
+            self.assertEqual(p.all(), [(5, 50, "shop")])
 
 
 if __name__ == "__main__":

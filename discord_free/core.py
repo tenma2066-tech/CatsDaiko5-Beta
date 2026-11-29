@@ -126,13 +126,54 @@ class PanelStore:
     def all(self) -> list[tuple[int, int, str]]:
         with self._lock:
             return [(int(c), int(v["message"]), str(v["game"])) for c, v in self._data.items()
-                    if str(v.get("game")) in GAMES + ("ticket", "admin", "status") and str(v.get("message", "")).isdigit()]
+                    if str(v.get("game")) in GAMES + ("ticket", "admin", "status", "shop") and str(v.get("message", "")).isdigit()]
 
 
 # ---------------------------------------------------------------- 注文内容の組み立て（ウェブの /run と同じ形）
-def nyanko_body(items, subs, others, transfer="", confirm="", chars="") -> dict:
-    return {"items": list(items), "subs": list(subs), "others": list(others),
+def nyanko_body(items, subs, others, transfer="", confirm="", chars="", cat_settings=None) -> dict:
+    """cat_settings：{表示番号: {base_level, plus_level, form, talents_all}}（ウェブの /run と同じ形）。"""
+    body = {"items": list(items), "subs": list(subs), "others": list(others),
             "transfer": transfer.strip(), "confirm": confirm.strip(), "chars": chars.strip()}
+    if cat_settings:
+        body["cat_settings"] = {str(k): dict(v) for k, v in cat_settings.items()}
+    return body
+
+
+def resolve_cats(text: str, catalog: list, parse_numbers) -> tuple[list[int], list[str]]:
+    """「1-10, タンクネコ, 25」→ ([番号...], [見つからなかった名前...])。
+    番号・範囲はお店と同じ parse_cat_numbers で読み、それ以外は名前（第1形態・ほかの形態のどれでも）で探す。
+    名前は完全一致を優先し、無ければ部分一致がちょうど1体のときだけ採る（取り違えを防ぐ）。"""
+    import re as _re
+    import unicodedata as _ud
+    nums: list[int] = []
+    unknown: list[str] = []
+    numeric: list[str] = []
+
+    def norm(x):
+        return _ud.normalize("NFKC", str(x or "")).strip().lower()
+    for tok in [t for t in _re.split(r"[,、，\n;；・]+", str(text or "")) if t.strip()]:
+        t = tok.strip()
+        if _re.fullmatch(r"[0-9０-９\s~〜～ー−―‐–—-]+", t):
+            numeric.append(t)
+            continue
+        key = norm(t)
+        exact = [c["n"] for c in catalog if key == norm(c.get("name")) or key in [norm(a) for a in str(c.get("alt") or "").split("/")]]
+        part = [c["n"] for c in catalog if key in norm(c.get("name")) or key in norm(c.get("alt"))]
+        hit = exact[:1] or (part if len(part) == 1 else [])
+        if hit:
+            nums.append(int(hit[0]))
+        else:
+            unknown.append(t + ("（候補が多すぎます）" if len(part) > 1 else ""))
+    if numeric:
+        got, err = parse_numbers(", ".join(numeric))
+        if err:
+            unknown.append(err)
+        nums += list(got or [])
+    out = []
+    for n in nums:
+        if n not in out:
+            out.append(n)
+    return out, unknown
 
 
 def tsum_body(mode: str, menus, login="", password="") -> dict:
@@ -195,8 +236,10 @@ class Free:
                 p = body["puni"]
                 return int(compute_puni_amount(p.get("menus") or [], p.get("qty") or {})[0])
             cat_nums, _err = self.A.parse_cat_numbers(str(body.get("chars") or ""))
+            raw = body.get("cat_settings") or {}
+            settings = {int(k) - self.A.DB_OFFSET: v for k, v in raw.items()} or None   # /run と同じ（内部番号に直す）
             return int(compute_amount(body.get("items") or [], body.get("subs") or [], body.get("others") or [],
-                                      {}, cat_nums or [], False, False, None)[0])
+                                      {}, cat_nums or [], False, False, settings)[0])
         except Exception:  # noqa: BLE001
             return None
 
@@ -253,14 +296,21 @@ class Free:
         except Exception:  # noqa: BLE001
             return False
 
-    def pay(self, user_id: int, order: str, link: str) -> tuple[str, str, str]:
-        """Kyash の送金リンクで支払う。戻り値 (kind, job, message)。kind: done/waiting/error。"""
+    def pay(self, user_id: int, order: str, link: str) -> tuple[str, str, str, dict]:
+        """Kyash の送金リンクで支払う。戻り値 (kind, job, message, data)。kind: done/waiting/error。
+        代行は data に job、チケット・支援・ソースは data に result（クーポンコード・ダウンロード可）が入る。"""
         r = self.shop.submit_link(user_id, order, link)
+        data = dict(r.data or {})
         if r.kind == "done":
-            return "done", str((r.data or {}).get("job") or ""), ""
+            return "done", str(data.get("job") or ""), "", data
         if r.kind == "waiting":
-            return "waiting", "", r.message or "入金を確認しています。"
-        return "error", "", r.message or "お支払いを確認できませんでした。"
+            return "waiting", "", r.message or "入金を確認しています。", data
+        return "error", "", r.message or "お支払いを確認できませんでした。", data
+
+    def cat_catalog(self) -> list:
+        """キャラ名の一覧（お店の /api/cats。まだなら裏で取りに行き、空を返す）。"""
+        s, d, _ = self.shop._call(0, "get", "/api/cats")
+        return list(d.get("items") or []) if s == 200 and d.get("state") == "ready" else []
 
     def my_order(self, user_id: int, order_id: str) -> dict | None:
         s, d, _ = self.shop._call(user_id, "get", "/api/orders/mine")
@@ -274,9 +324,21 @@ class Free:
 
 
 # ---------------------------------------------------------------- 結果の文章
+PRODUCT_LABELS = {"ticket_once": "1回無料チケット", "ticket_period": "期間チケット", "support": "支援BOXのお礼（30%引き）"}
+
+
 def result_text(st: dict) -> str:
     parts: list[str] = []
     res = st.get("result") or {}
+    if isinstance(res, dict) and res.get("coupon"):          # チケット・支援BOX：クーポンコード
+        if res.get("unlimited"):
+            until = "無制限"
+        else:
+            until = datetime.datetime.fromtimestamp(int(res.get("expires") or 0), JST).strftime("%Y-%m-%d") + " まで"
+        parts.append(f"**{PRODUCT_LABELS.get(res.get('product'), 'クーポン')}**\nコード：`{res['coupon']}`（{until}）\n"
+                     "使い方：注文の支払い画面で「🎟 クーポンを使う」を押して、このコードを入れてください。")
+    if isinstance(res, dict) and res.get("product") == "source":
+        parts.append("📦 **ソースコード**：下の「📦 ダウンロード」から受け取れます（あなたにしか見えません）。")
     if isinstance(res, dict):
         if res.get("transfer"):
             parts.append(f"**引継ぎコード**：`{res['transfer']}`\n**暗証番号**：`{res.get('confirm') or ''}`")

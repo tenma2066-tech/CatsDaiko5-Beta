@@ -48,7 +48,62 @@ def panel_text(game: str, kyash_ready: bool) -> str:
             f"{paid}\n"
             "・引継ぎコードやパスワードは、あなたにしか見えない形でやり取りします\n"
             "・進み具合は「🔄 自分の状況」で確認できます\n"
+            "・前に買ったクーポン（10%引き・期間チケットなど）も使えます（支払い画面の「🎟 クーポンを使う」）\n"
             "・ご利用の前に「📜 利用規約」をお読みください（注文した時点で同意したものとみなします）")
+
+
+# ================================================================ 購入パネル（チケット・支援BOX・ソースコード）
+BUY_ITEMS = (("once", "🎫 1回無料チケット"), ("period", "📅 期間チケット"), ("support", "💝 支援BOX"), ("source", "📦 ソースコード"))
+
+
+def buy_text(A) -> str:
+    from pricing import SUPPORT_COUPON_PCT, SUPPORT_MAX, SUPPORT_MIN, TICKET_MAX_DAYS, TICKET_ONCE_DAYS, ticket_period_price
+    P = A.PRICES
+    return ("## 🛒 チケット・支援の購入（Kyash でお支払い）\n"
+            f"・🎫 **1回無料チケット**：{P['ticket_once']:,}円（どのメニューでも1回0円・{TICKET_ONCE_DAYS}日有効）\n"
+            f"・📅 **期間チケット**：1日 {ticket_period_price(1):,}円〜（{TICKET_MAX_DAYS}日まで）・無制限 {ticket_period_price(0):,}円"
+            "（期間中は何度でも0円）\n"
+            f"・💝 **支援BOX**：{SUPPORT_MIN:,}円〜{SUPPORT_MAX:,}円（お礼に{SUPPORT_COUPON_PCT}%引きクーポン）\n"
+            f"・📦 **ソースコード**：{P['source_code']:,}円（この仕組み一式の zip）\n"
+            "買ったクーポンコードは、**あなたにしか見えない形**でお渡しします。各ゲームの支払い画面の「🎟 クーポンを使う」で使えます。")
+
+
+class BuyPanel(discord.ui.View):
+    """購入パネル（置く用・常駐用で共通。押したときの処理を必ず持たせる）。"""
+
+    def __init__(self):
+        super().__init__(timeout=None)
+        for key, label in BUY_ITEMS:
+            b = discord.ui.Button(label=label, style=discord.ButtonStyle.primary if key != "source" else discord.ButtonStyle.secondary,
+                                  custom_id=f"free:buy:{key}")
+            b.callback = self._mk(key)
+            self.add_item(b)
+
+    @staticmethod
+    def _mk(key):
+        async def cb(interaction: discord.Interaction):
+            await interaction.client.buy(interaction, key)
+        return cb
+
+
+class DaysModal(discord.ui.Modal, title="期間チケット"):
+    days = discord.ui.TextInput(label="日数（1〜30。0なら無制限）", max_length=2)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        raw = str(self.days.value).strip()
+        if not raw.isdigit():
+            return await interaction.response.send_message("⚠️ 日数は数字で入れてください。", ephemeral=True)
+        await interaction.client.buy_create(interaction, "period", int(raw))
+
+
+class AmountModal(discord.ui.Modal, title="支援BOX"):
+    amount = discord.ui.TextInput(label="金額（円）", max_length=6)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        raw = str(self.amount.value).strip().replace(",", "")
+        if not raw.isdigit():
+            return await interaction.response.send_message("⚠️ 金額は数字で入れてください。", ephemeral=True)
+        await interaction.client.buy_create(interaction, "support", int(raw))
 
 
 class _PanelBase(discord.ui.View):
@@ -137,9 +192,10 @@ def build_wizard(bot: "FreeBot", game: str) -> Wizard:
         v.add_select("subs1", "キャラ・ストーリー", _options(subs[:split], str))
         v.add_select("subs2", "レジェンド・そのほかのステージ", _options(subs[split:], str))
         v.add_select("others", "そのほか", _options(A.OTHERS, str))
+        v.chars, v.cat_settings = [], {}     # 🐾 キャラ個別で選んだもの
 
         async def need_pick(interaction):
-            if v.picked("items", "subs1", "subs2", "others"):
+            if v.picked("items", "subs1", "subs2", "others") or v.chars:
                 return False
             await interaction.response.send_message("先にメニューを1つ以上選んでください。", ephemeral=True)
             return True
@@ -152,8 +208,14 @@ def build_wizard(bot: "FreeBot", game: str) -> Wizard:
         async def new_account(interaction):
             if await need_pick(interaction):
                 return
-            await bot.quote_and_confirm(interaction, v, core.nyanko_body(v.picked("items"), v.picked("subs1", "subs2"), v.picked("others")))
+            await bot.quote_and_confirm(interaction, v, core.nyanko_body(
+                v.picked("items"), v.picked("subs1", "subs2"), v.picked("others"),
+                chars=",".join(map(str, v.chars)), cat_settings=v.cat_settings))
 
+        async def pick_cats(interaction):
+            await interaction.response.send_modal(CatModal(v))
+
+        v.add_button("🐾 キャラを個別に解放", discord.ButtonStyle.success, pick_cats)
         v.add_button("🔑 引継ぎコードで", discord.ButtonStyle.primary, with_code)
         v.add_button("🆕 新規アカウントで", discord.ButtonStyle.secondary, new_account)
 
@@ -192,16 +254,69 @@ def build_wizard(bot: "FreeBot", game: str) -> Wizard:
 class NyankoModal(discord.ui.Modal, title="にゃんこ：引継ぎ"):
     transfer = discord.ui.TextInput(label="引継ぎコード", max_length=64)
     confirm = discord.ui.TextInput(label="暗証番号", max_length=16)
-    chars = discord.ui.TextInput(label="解放したいキャラ番号（任意・例 1-10,25）", required=False, max_length=400)
+    chars = discord.ui.TextInput(label="追加で解放するキャラ番号（任意・例 1-10,25）", required=False, max_length=400)
 
     def __init__(self, v: Wizard):
         super().__init__()
         self.v = v
 
     async def on_submit(self, interaction: discord.Interaction):
+        chars = ",".join([str(n) for n in getattr(self.v, "chars", [])] + [str(self.chars.value or "").strip()]).strip(",")
         body = core.nyanko_body(self.v.picked("items"), self.v.picked("subs1", "subs2"), self.v.picked("others"),
-                                str(self.transfer.value), str(self.confirm.value), str(self.chars.value or ""))
+                                str(self.transfer.value), str(self.confirm.value), chars,
+                                cat_settings=getattr(self.v, "cat_settings", {}))
         await self.v.bot.quote_and_confirm(interaction, self.v, body)
+
+
+YES = ("はい", "yes", "y", "1", "○", "true", "する", "on")
+
+
+class CatModal(discord.ui.Modal, title="にゃんこ：キャラを個別に解放"):
+    cats = discord.ui.TextInput(label="キャラ（名前か番号。例：タンクネコ, 1-10）", style=discord.TextStyle.paragraph, max_length=400)
+    level = discord.ui.TextInput(label="レベル（任意・1〜100）", required=False, max_length=3)
+    plus = discord.ui.TextInput(label="＋値（任意・0〜999）", required=False, max_length=3)
+    form = discord.ui.TextInput(label="形態（任意・1〜4。4＝第4形態）", required=False, max_length=1)
+    talents = discord.ui.TextInput(label="本能を全部開放する（任意・「はい」）", required=False, max_length=4)
+
+    def __init__(self, v: Wizard):
+        super().__init__()
+        self.v = v
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        bot = self.v.bot
+        catalog = await asyncio.to_thread(bot.free.cat_catalog)
+        nums, unknown = core.resolve_cats(str(self.cats.value), catalog, bot.free.A.parse_cat_numbers)
+        if unknown:
+            wait = "" if catalog else "\n（キャラ名の一覧を準備中です。数秒おいてからもう一度お試しください）"
+            return await interaction.followup.send("⚠️ 見つからなかったキャラ：" + "、".join(unknown[:10]) + wait, ephemeral=True)
+        if not nums:
+            return await interaction.followup.send("⚠️ キャラを1体以上入れてください。", ephemeral=True)
+        setting: dict = {}
+        for field, box, low, high in (("base_level", self.level, 1, 100), ("plus_level", self.plus, 0, 999), ("form", self.form, 1, 4)):
+            raw = str(box.value or "").strip()
+            if not raw:
+                continue
+            if not raw.isdigit() or not low <= int(raw) <= high:
+                return await interaction.followup.send(f"⚠️ 「{box.label}」は {low}〜{high} の数字で入れてください。", ephemeral=True)
+            setting[field] = int(raw)
+        if str(self.talents.value or "").strip().lower() in YES:
+            setting["talents_all"] = True
+        self.v.chars = nums
+        self.v.cat_settings = {n: dict(setting) for n in nums} if setting else {}
+        names = {c["n"]: c.get("name") for c in catalog}
+        shown = "、".join(f"{n} {names.get(n) or ''}".strip() for n in nums[:15]) + ("…" if len(nums) > 15 else "")
+        how = []
+        if "base_level" in setting or "plus_level" in setting:
+            how.append(f"レベル{setting.get('base_level', '')}" + (f"+{setting['plus_level']}" if "plus_level" in setting else ""))
+        if "form" in setting:
+            how.append(f"第{setting['form']}形態")
+        if setting.get("talents_all"):
+            how.append("本能すべて開放")
+        await interaction.followup.send(
+            f"🐾 **{len(nums)}体**を選びました：{shown}\n" + (f"設定：{'・'.join(how)}\n" if how else "") +
+            "次に、メニューの画面で「🔑 引継ぎコードで」か「🆕 新規アカウントで」を押してください（ほかのメニューと一緒に頼めます）。",
+            ephemeral=True)
 
 
 class LoginModal(discord.ui.Modal):
@@ -259,13 +374,22 @@ class ConfirmView(discord.ui.View):
 
 # ---- Kyash 支払い（100円超・2回目以降）
 class PayView(discord.ui.View):
-    def __init__(self, bot: "FreeBot", order: str, amount: int):
+    """支払い画面。body（代行の注文内容）があるときは「🎟 クーポンを使う」も出す（チケット・支援・ソースの購入には出さない）。"""
+
+    def __init__(self, bot: "FreeBot", order: str, amount: int, body: dict | None = None):
         super().__init__(timeout=VIEW_TIMEOUT)
-        self.bot, self.order, self.amount = bot, order, amount
+        self.bot, self.order, self.amount, self.body = bot, order, amount, body
+        if body is not None:
+            b = discord.ui.Button(label="🎟 クーポンを使う", style=discord.ButtonStyle.primary)
+            b.callback = self._coupon
+            self.add_item(b)
+
+    async def _coupon(self, interaction: discord.Interaction):
+        await interaction.response.send_modal(CouponModal(self.bot, self.order, self.amount, self.body))
 
     @discord.ui.button(label="💳 Kyashで支払う", style=discord.ButtonStyle.success)
     async def pay(self, interaction: discord.Interaction, _b):
-        await interaction.response.send_modal(KyashLinkModal(self.bot, self.order, self.amount))
+        await interaction.response.send_modal(KyashLinkModal(self.bot, self.order, self.amount, self.body))
 
     @discord.ui.button(label="やめる", style=discord.ButtonStyle.secondary)
     async def cancel(self, interaction: discord.Interaction, _b):
@@ -273,17 +397,46 @@ class PayView(discord.ui.View):
         await asyncio.to_thread(self.bot.free.forget, interaction.user.id, self.order)
 
 
-class KyashLinkModal(discord.ui.Modal, title="Kyash の送金リンク"):
-    link = discord.ui.TextInput(label="送金リンク（https://kyash.me/payments/…）", max_length=300)
+class CouponModal(discord.ui.Modal, title="クーポンを使う"):
+    code = discord.ui.TextInput(label="クーポンコード（例：NK-XXXX-XXXX）", max_length=20)
 
-    def __init__(self, bot: "FreeBot", order: str, amount: int):
+    def __init__(self, bot: "FreeBot", order: str, amount: int, body: dict):
         super().__init__()
-        self.bot, self.order, self.amount = bot, order, amount
+        self.bot, self.order, self.amount, self.body = bot, order, amount, body
 
     async def on_submit(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True, thinking=True)
-        kind, job, msg = await asyncio.to_thread(self.bot.free.pay, interaction.user.id, self.order, str(self.link.value))
         uid = interaction.user.id
+        code = str(self.code.value).strip().upper().replace(" ", "")
+        q = await asyncio.to_thread(self.bot.free.quote, uid, core.with_coupon(self.body, code))
+        if not q.ok:   # 前の注文はそのまま（クーポンなしで払うこともできる）
+            return await interaction.followup.send(f"⚠️ {q.error}", ephemeral=True,
+                                                   view=PayView(self.bot, self.order, self.amount, self.body))
+        await asyncio.to_thread(self.bot.free.forget, uid, self.order)   # クーポンなしの注文は使わない
+        if q.job:      # 期間チケット・1回無料：0円でそのまま実行
+            self.bot.active[uid] = ("job", q.job)
+            return await interaction.followup.send("🎟 クーポンで **0円** になりました。実行を始めます。「🔄 状況を見る」で確認してください。",
+                                                   ephemeral=True, view=StatusView(self.bot))
+        await interaction.followup.send(
+            f"🎟 クーポンを使って **{q.amount:,}円**（{self.amount:,}円から）になりました。\n"
+            f"Kyash で **{q.amount:,}円ちょうど** の送金リンクを作って、「💳 Kyashで支払う」から貼ってください。",
+            ephemeral=True, view=PayView(self.bot, q.order, q.amount))
+
+
+class KyashLinkModal(discord.ui.Modal, title="Kyash の送金リンク"):
+    link = discord.ui.TextInput(label="送金リンク（https://kyash.me/payments/…）", max_length=300)
+
+    def __init__(self, bot: "FreeBot", order: str, amount: int, body: dict | None = None):
+        super().__init__()
+        self.bot, self.order, self.amount, self.body = bot, order, amount, body
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        kind, job, msg, data = await asyncio.to_thread(self.bot.free.pay, interaction.user.id, self.order, str(self.link.value))
+        uid = interaction.user.id
+        if kind == "done" and data.get("result"):   # チケット・支援・ソース：その場でお渡し
+            self.bot.active.pop(uid, None)
+            return await self.bot.send_product(interaction, self.order, data["result"])
         if kind == "done":
             self.bot.active[uid] = ("job", job) if job else ("order", self.order)
             await interaction.followup.send("✅ お支払いを確認しました。実行を始めます。「🔄 状況を見る」で確認してください。",
@@ -294,7 +447,7 @@ class KyashLinkModal(discord.ui.Modal, title="Kyash の送金リンク"):
                                             ephemeral=True, view=StatusView(self.bot))
         else:
             await interaction.followup.send(f"⚠️ {msg}\n金額ちょうど（{self.amount:,}円）の送金リンクか確認して、もう一度どうぞ。",
-                                            ephemeral=True, view=PayView(self.bot, self.order, self.amount))
+                                            ephemeral=True, view=PayView(self.bot, self.order, self.amount, self.body))
 
 
 # ---- 状況（押して引き出す。job でも order でも見られる）
@@ -325,6 +478,7 @@ class FreeBot(discord.Client):
         self.add_view(support.TicketPanel())
         self.add_view(support.TicketControls())
         self.add_view(AdminView(self))
+        self.add_view(BuyPanel())
 
         @self.tree.command(name="free-setup", description="無料代行パネルを、いまのチャンネルに置く（管理者だけ）")
         @app_commands.describe(game="このチャンネルで受け付けるゲーム")
@@ -348,6 +502,12 @@ class FreeBot(discord.Client):
                 return await interaction.response.send_message(DENIED, ephemeral=True)
             await self.place_panel(interaction, "admin", "管理パネル",
                                    note="\n⚠️ 管理者用の非公開チャンネルに置いてください（ボタンは管理者しか押せませんが、中身は見えます）。")
+
+        @self.tree.command(name="buy-setup", description="チケット・支援の購入パネルを、いまのチャンネルに置く（管理者だけ）")
+        async def buy_setup(interaction: discord.Interaction):
+            if interaction.user.id not in self.cfg.owners:
+                return await interaction.response.send_message(DENIED, ephemeral=True)
+            await self.place_panel(interaction, "shop", "購入パネル")
 
         @self.tree.command(name="status-setup", description="対応状況の表示を、いまのチャンネルに置く（管理者だけ）")
         async def status_setup(interaction: discord.Interaction):
@@ -385,6 +545,8 @@ class FreeBot(discord.Client):
             return support.ticket_panel_text(*self.support_status()), support.TicketPanel()
         if kind == "status":
             return support.status_text(*self.support_status()), None
+        if kind == "shop":
+            return buy_text(self.free.A), BuyPanel()
         if kind == "admin":
             return admin_text(*self.support_status()), AdminView(self)
         if ready is None:
@@ -437,6 +599,51 @@ class FreeBot(discord.Client):
         return await self.refresh_panels({"status", "ticket", "admin"})
 
     # ---- 利用規約（押した人にだけ。埋め込みなら4096文字まで出せる）
+    # ---- 購入（チケット・支援・ソース）
+    async def buy(self, interaction: discord.Interaction, key: str):
+        if key == "period":
+            return await interaction.response.send_modal(DaysModal())
+        if key == "support":
+            return await interaction.response.send_modal(AmountModal())
+        await self.buy_create(interaction, key)
+
+    async def buy_create(self, interaction: discord.Interaction, key: str, value: int = 0):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        if not await asyncio.to_thread(self.free.kyash_ready):
+            return await interaction.followup.send("いまは Kyash でのお支払いを受け付けていません。少し時間をおいてお試しください。", ephemeral=True)
+        uid, shop = interaction.user.id, self.free.shop
+        make = {"once": lambda: shop.ticket_once(uid), "period": lambda: shop.ticket_period(uid, value),
+                "support": lambda: shop.support(uid, value), "source": lambda: shop.source(uid)}[key]
+        created = await asyncio.to_thread(make)
+        if not created.ok:
+            return await interaction.followup.send(f"⚠️ {created.error}", ephemeral=True)
+        label = dict(BUY_ITEMS)[key]
+        await interaction.followup.send(
+            f"🛒 **{label}**：**{created.amount:,}円**\n"
+            f"1. Kyash で **{created.amount:,}円ちょうど** の送金リンクを作ります。\n"
+            "2. 下の「💳 Kyashで支払う」を押して、リンク（https://kyash.me/payments/…）を貼ってください。\n"
+            "3. 入金を確認でき次第、ここでお渡しします（あなたにしか見えません）。\n"
+            "⚠️ 送り直し・作り直しはしないでください（二重払いになります）。30分以内にお願いします。",
+            ephemeral=True, view=PayView(self, created.order, created.amount))
+
+    async def send_product(self, interaction: discord.Interaction, order_id: str, result: dict):
+        """買ったもの（クーポンコード・ソースの zip）を本人にだけ渡す。"""
+        text = "✅ お支払いを確認しました。\n\n" + core.result_text({"result": result})
+        view = None
+        if result.get("product") == "source":
+            async def download(ia: discord.Interaction):
+                await ia.response.defer(ephemeral=True, thinking=True)
+                data = await asyncio.to_thread(self.free.shop.download_source, ia.user.id, order_id)
+                if not data:
+                    return await ia.followup.send("⚠️ ダウンロードできませんでした（期限切れの可能性）。お問い合わせください。", ephemeral=True)
+                await ia.followup.send("📦 ソースコードです。", file=discord.File(io.BytesIO(data), "source.zip"), ephemeral=True)
+            view = discord.ui.View(timeout=86400)
+            b = discord.ui.Button(label="📦 ダウンロード", style=discord.ButtonStyle.success)
+            b.callback = download
+            view.add_item(b)
+        kw = {"view": view} if view else {}
+        await self._reply(interaction, text[:1900], ephemeral=True, **kw)
+
     async def show_terms(self, interaction: discord.Interaction):
         parts = terms.chunks()
         embeds = [discord.Embed(title=terms.TITLE if i == 0 else None, description=t, color=0x5865F2)
@@ -555,7 +762,7 @@ class FreeBot(discord.Client):
             f"2. 下の「💳 Kyashで支払う」を押して、リンク（https://kyash.me/payments/…）を貼ってください。\n"
             f"3. 入金を確認でき次第、自動で実行します。\n"
             f"⚠️ 送り直し・作り直しはしないでください（二重払いになります）。30分以内にお願いします。",
-            ephemeral=True, view=PayView(self, q.order, q.amount))
+            ephemeral=True, view=PayView(self, q.order, q.amount, body))
 
     # ---- 状況の表示（本人だけ・押して引き出す）
     async def show_my_status(self, interaction: discord.Interaction):
@@ -585,6 +792,9 @@ class FreeBot(discord.Client):
         if o.get("job") and state == "started":           # 実行に入った → ジョブの状況へ
             self.active[interaction.user.id] = ("job", o["job"])
             return await self.render_job(interaction, o["job"])
+        if state == "done" and isinstance(o.get("result"), dict) and (o["result"].get("coupon") or o["result"].get("product")):
+            self.active.pop(interaction.user.id, None)
+            return await self.send_product(interaction, order_id, o["result"])
         if state == "done":
             self.active.pop(interaction.user.id, None)
             res = o.get("result") or {}
