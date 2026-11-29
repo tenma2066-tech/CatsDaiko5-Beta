@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import os
 import re
 import secrets
 import time
@@ -82,9 +83,32 @@ def _proxies():
     return ({"http": proxy, "https": proxy}, proxy) if proxy else (None, None)
 
 
+def _waf_via_service(proxy: str | None) -> dict | None:
+    """お店の本体にはブラウザが無いので、ブラウザ入りの別コンテナ（waf サービス）に WAF 突破だけを頼む。
+    WAF_SERVICE_URL が設定されているときだけ使う。失敗したら None を返し、呼び元が次の手に進む。"""
+    base = os.environ.get("WAF_SERVICE_URL", "").strip()
+    if not base:
+        return None
+    secret = os.environ.get("WAF_SERVICE_SECRET", "").strip()
+    headers = {"Content-Type": "application/json"}
+    if secret:
+        headers["X-Waf-Secret"] = secret
+    try:
+        r = requests.post(base.rstrip("/") + "/waf", json={"proxy": proxy or ""},
+                          headers=headers, timeout=90)
+        data = r.json()
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(data, dict) or not data.get("ok"):
+        return None
+    cookies = data.get("cookies") or {}
+    return cookies if isinstance(cookies, dict) and cookies.get("aws-waf-token") else None
+
+
 def _waf_cookies(proxy: str | None) -> dict:
     """WAF の Cookie を取る。まずブラウザなしで試し（きれいなIPなら素で返ることがある）、
-    ダメならブラウザ（あれば）で開く。このサーバーにはブラウザが無いので、住宅用プロキシが要る。"""
+    ダメならブラウザ入りの別コンテナ（waf サービス）に頼む。それも無ければ、このプロセス内の
+    Playwright（開発用）を試す。どれも無理なら、住宅用プロキシを促して止める。"""
     sign_in = f"{BASE_PORTAL}/portal/oauth2/sign-in?client_id={CLIENT_ID}"
     try:   # ブラウザなし（住宅用IPなら WAF がトークンを素で返すことがある）
         proxies = {"http": proxy, "https": proxy} if proxy else None
@@ -97,11 +121,14 @@ def _waf_cookies(proxy: str | None) -> dict:
             return cookies
     except Exception:  # noqa: BLE001
         pass
+    via = _waf_via_service(proxy)   # ブラウザ入りの別コンテナ（本番はこれが本線）
+    if via:
+        return via
     try:
         from playwright.sync_api import sync_playwright
     except Exception:  # noqa: BLE001
-        raise LoginError("no_browser", "このサーバーにはブラウザが入っていないため、PayPayの保護（WAF）を通過できませんでした。"
-                         "管理画面の「通信の出口（IP）」に住宅用プロキシを設定してから、もう一度お試しください。") from None
+        raise LoginError("no_browser", "PayPayの保護（WAF）を通過できませんでした。ブラウザのサービスが応答していないか、"
+                         "このIPが弾かれています。管理画面の「通信の出口（IP）」に住宅用プロキシを設定してから、もう一度お試しください。") from None
     pw_proxy = None
     if proxy:
         u = requests.utils.urlparse(proxy)

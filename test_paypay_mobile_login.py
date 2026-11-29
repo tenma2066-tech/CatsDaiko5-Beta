@@ -88,5 +88,64 @@ class Login(unittest.TestCase):
         self.assertEqual(e.exception.code, "bad_otp")
 
 
+class Resp:
+    def __init__(self, data=None, cookies=None):
+        self._data = data
+        self.cookies = cookies or {}
+    def json(self):
+        return self._data
+
+
+class WafService(unittest.TestCase):
+    """ブラウザ入りの別コンテナ（waf サービス）を呼ぶところ。本物のブラウザにはつながない。"""
+
+    def test_service_off_when_unset(self):
+        with patch.dict(os.environ, {"WAF_SERVICE_URL": ""}, clear=False):
+            self.assertIsNone(M._waf_via_service(None))
+
+    def test_service_ok_returns_cookies(self):
+        posts = []
+
+        def fake_post(url, json=None, headers=None, timeout=None):
+            posts.append((url, json, headers))
+            return Resp({"ok": True, "cookies": {"aws-waf-token": "T", "Lang": "ja"}})
+        with patch.dict(os.environ, {"WAF_SERVICE_URL": "http://waf:8099", "WAF_SERVICE_SECRET": "s3cret"}), \
+             patch.object(M.requests, "post", side_effect=fake_post):
+            out = M._waf_via_service("http://u:p@1.2.3.4:8080")
+        self.assertEqual(out["aws-waf-token"], "T")
+        self.assertEqual(posts[0][0], "http://waf:8099/waf")
+        self.assertEqual(posts[0][1]["proxy"], "http://u:p@1.2.3.4:8080")
+        self.assertEqual(posts[0][2]["X-Waf-Secret"], "s3cret")
+
+    def test_service_not_ok_or_no_token_returns_none(self):
+        for body in ({"ok": False, "reason": "waf_blocked"}, {"ok": True, "cookies": {}},
+                     {"ok": True, "cookies": {"other": "x"}}, "garbage"):
+            with patch.dict(os.environ, {"WAF_SERVICE_URL": "http://waf:8099"}), \
+                 patch.object(M.requests, "post", return_value=Resp(body)):
+                self.assertIsNone(M._waf_via_service(None))
+
+    def test_service_network_error_returns_none(self):
+        with patch.dict(os.environ, {"WAF_SERVICE_URL": "http://waf:8099"}), \
+             patch.object(M.requests, "post", side_effect=OSError("boom")):
+            self.assertIsNone(M._waf_via_service(None))
+
+    def test_waf_cookies_uses_service_when_browserless_fails(self):
+        # 素通り（requests.get）は空 → サービスが返す → それを使う（ローカルの Playwright には触れない）
+        with patch.dict(os.environ, {"WAF_SERVICE_URL": "http://waf:8099", "PAYPAY_PROXY": ""}), \
+             patch.object(M.requests, "get", return_value=Resp(cookies={})), \
+             patch.object(M, "_waf_via_service", return_value={"aws-waf-token": "FROM_SVC", "Lang": "ja"}):
+            out = M._waf_cookies(None)
+        self.assertEqual(out["aws-waf-token"], "FROM_SVC")
+
+    def test_waf_cookies_no_service_no_browser_raises(self):
+        with patch.dict(os.environ, {"WAF_SERVICE_URL": ""}), \
+             patch.object(M.requests, "get", return_value=Resp(cookies={})), \
+             patch.object(M, "_waf_via_service", return_value=None), \
+             patch.dict("sys.modules", {"playwright.sync_api": None}):
+            with self.assertRaises(M.LoginError) as e:
+                M._waf_cookies(None)
+        self.assertEqual(e.exception.code, "no_browser")
+
+
 if __name__ == "__main__":
     unittest.main()

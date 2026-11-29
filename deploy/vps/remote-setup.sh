@@ -308,6 +308,20 @@ else
 fi
 [ -n "$PROFILES" ] && echo "COMPOSE_PROFILES=$PROFILES" >> .env
 
+# 4.93) WAF 突破用のブラウザサービス（waf_service/）。ソースがあれば有効にする。
+#       app はこれ（別コンテナ）を内部ネットワークで呼んで、PayPay モバイルログインの WAF を通す。
+#       app と waf の2つの間だけで使う合言葉は初回だけ生成する（以後は上書きしない）。
+#       実際の build・起動は下の「ボットの起動」の近くで行う（失敗してもお店のデプロイは止めない）。
+grep -q '^WAF_SERVICE_SECRET=' .env || echo "WAF_SERVICE_SECRET=$(openssl rand -hex 32)" >> .env
+sed -i '/^WAF_SERVICE_URL=/d' .env
+if [ -f "$APP_DIR/src/waf_service/app.py" ] && [ -f "$APP_DIR/src/waf_service/Dockerfile" ]; then
+  echo "WAF_SERVICE_URL=http://waf:8099" >> .env
+  echo "waf: source present (browser service)"
+else
+  echo "WAF_SERVICE_URL=" >> .env
+  echo "waf: disabled (no source)"
+fi
+
 # 4.95) ミニゲームが書き込む場所。コンテナは node ユーザ（uid 1000）で動くので、持ち主を合わせておく
 #       （root のままだと書き込めず、戦績や採取ファイルが保存されない）
 mkdir -p "$APP_DIR/osero-data" "$APP_DIR/dya-data" "$APP_DIR/hunt-data"
@@ -439,6 +453,18 @@ if [ -f "$APP_DIR/src/discord_bot/bot.py" ] && grep -q '^DISCORD_BOT_TOKEN=' .en
 else
   docker compose --profile discordbot rm -sf discordbot >/dev/null 2>&1 || true
   echo "discordbot: disabled (DISCORD_BOT_TOKEN / DISCORD_OWNER_IDS が未設定)"
+fi
+# WAF 突破用のブラウザサービス。お店の本体とは別に build・起動し、失敗してもお店のデプロイは止めない。
+# 初回はブラウザ入りの大きなイメージ（約2GB）を取るので時間がかかる。VPS のIPでも WAF を通せるかは、やってみないと分からない。
+if [ -f "$APP_DIR/src/waf_service/app.py" ] && [ -f "$APP_DIR/src/waf_service/Dockerfile" ]; then
+  if docker compose --profile waf build waf && docker compose --profile waf up -d waf; then
+    echo "waf: enabled (browser service)"
+  else
+    echo "::warning::WAF 突破用のブラウザサービスを起動できませんでした（お店の本体は動いています）。管理画面のモバイルログインは、ブラウザ無しの素通りだけになります。"
+  fi
+else
+  docker compose --profile waf rm -sf waf >/dev/null 2>&1 || true
+  echo "waf: disabled (no source)"
 fi
 # Caddy はバインドマウントの Caddyfile を自動で読み直さない（compose up -d ではファイル変更だけでは作り直さない）。
 # ルーティングを変えるデプロイ（/dya/ の追加など）が無反応にならないよう、毎回 reload で反映する。
