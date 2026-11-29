@@ -255,7 +255,9 @@ def resolve_appver(force=False):
 
 
 _VER_CACHE0 = _cache_read_all()
-APPVER = (_VER_CACHE0 or {}).get("appver") or APPVER_FALLBACK
+# 保存値が期限切れ（1日）のときは、古い既定値ではなく「実際に通った値(known_good)」を使う。
+# 既定値は古くなりやすく、getPublicKey が retcode 201（要アップデート）で公開鍵を返さず、どの代行も始まらなくなる。
+APPVER = (_VER_CACHE0 or {}).get("appver") or (known_good() or {}).get("appver") or APPVER_FALLBACK
 RESVER = (_VER_CACHE0 or {}).get("resver") or RESVER
 MSTVER = (_VER_CACHE0 or {}).get("mstver") or MSTVER
 del _VER_CACHE0

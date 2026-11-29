@@ -216,7 +216,9 @@ class Free:
             self.shop._call(user_id, "post", f"/api/orders/{order}/forget")
 
     def free_eligible(self, user_id: int, amount: int) -> bool:
-        return amount <= FREE_MAX and (self.unlimited(user_id) or not self.store.used_today(user_id))
+        if self.unlimited(user_id):     # 管理者：金額・回数に関係なく、いつでも無料
+            return True
+        return amount <= FREE_MAX and not self.store.used_today(user_id)
 
     # 無料で実行する：1日の1回を使う → 無料クーポンを発行して実行（/run は1回だけ）。
     def run_free(self, user_id: int, body: dict) -> tuple[str | None, str]:

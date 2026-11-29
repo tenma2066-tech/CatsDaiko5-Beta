@@ -110,6 +110,12 @@ def _get_pub_key(s, proxies=None):
         return _PUB_CACHE["pub"], _PUB_CACHE["kid"]
     _px = _game_proxies(proxies)
     j = s.get(L.GAME_BASE + "api/getPublicKey.nhn?appver=" + L.APPVER, timeout=15, proxies=_px or {}).json()
+    if not (j.get("public_key") or j.get("publicKey")) and _retcode(j) == 201:
+        # 要アップデート：ここで止まると下の retcode201 の再試行まで届かない（公開鍵が None で落ちる）ので、ここでも取り直す
+        L.resolve_appver(force=True)
+        print(f"[guest] getPublicKey が retcode201 → appver={L.APPVER} で再試行")
+        s.headers.update({"User-Agent": "tsumtsum/%s" % L.APPVER})
+        j = s.get(L.GAME_BASE + "api/getPublicKey.nhn?appver=" + L.APPVER, timeout=15, proxies=_px or {}).json()
     pub = j.get("public_key") or j.get("publicKey")
     kid = str(j.get("kid", ""))
     if pub:

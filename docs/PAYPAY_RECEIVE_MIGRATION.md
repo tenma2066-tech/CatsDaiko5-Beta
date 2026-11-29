@@ -286,6 +286,23 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-11-29（ツムツムが全く動かない不具合を修正・管理者は常に無料・失敗時に無料1回を戻す）
+
+- **ツムツムが動かない（Mac）**：ゲスト作成で「ゲスト登録(login)に失敗しました」。実際は送信前に `TypeError`（公開鍵が None）。
+  - 原因：`tsum_engine/appver.json` の保存値は1日で期限切れ（`_VER_TTL`）になり、期限切れだと古い既定値
+    `APPVER_FALLBACK=12.9.2` に戻っていた。ゲーム側は 12.9.2 を **retcode 201（要アップデート）**で拒否し、getPublicKey が
+    公開鍵を返さない。retcode201 で取り直す仕組みは `_game_post` にあるが、その手前の getPublicKey で落ちるため働かなかった。
+    VPS は自動更新で appver.json が毎日新しくなるので起きにくく、Mac（チェックアウトのまま）で顕在化。
+  - 修正：①期限切れのときは既定値ではなく `known_good`（実際に通った値。今回 12.10.3）を使う（`tsum_login.py`）。
+    ②ゲスト作成の getPublicKey が retcode201 のときも `resolve_appver(force=True)` で取り直して再試行（`tsum_guest.py`）。
+    確認：12.9.2＝201・12.10.3/12.12.0＝公開鍵あり。修正後、期限切れ状態から 12.10.3 で公開鍵取得まで通ることを確認。
+    ※`tsum_login.py`・`tsum_forge.py` の通常ログインの getPublicKey は元から再試行あり。
+- **管理者は金額・回数に関係なく常に無料**（オーナーの指示）：`free_eligible` で管理者は常に True。確認画面に「👑 管理者なので無料」。
+- **無料で始めて何も受け取れずに終わったら、その日の1回を戻す**（「🔄 状況を見る」で失敗を見た時点）。今回のツムツムのように
+  エラーで終わっても無料が消費されたままだった。
+- ファイル：`tsum_engine/tsum_login.py`・`tsum_engine/tsum_guest.py`、`discord_free/core.py`・`discord_free/bot.py`、
+  `test_discord_free.py`（19件）、`docs/DISCORD_FREE.md`。
+
 ### 2026-11-29（Discord 無料代行：パネルのボタンを押しても反応しない不具合を修正）
 
 - 症状：パネルの「🎮 注文する」「🔄 自分の状況」を押すと「時間内に応答しませんでした」。直前の defer 修正では直らなかった。

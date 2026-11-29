@@ -142,7 +142,15 @@ class ThroughApp(unittest.TestCase):
         self.assertTrue(self.free.free_eligible(OWNER, 100))
         self.free.store.take(OWNER)
         self.assertTrue(self.free.free_eligible(OWNER, 100))           # 管理者は何度でも
-        self.assertFalse(self.free.free_eligible(OWNER, 101))          # ただし100円超は対象外
+        self.assertTrue(self.free.free_eligible(OWNER, 500))           # 管理者は金額にも関係なく無料
+        self.assertFalse(self.free.free_eligible(U1, 101))             # ふつうの人は100円超は対象外
+
+    def test_owner_runs_over_100_for_free(self):
+        body = core.tsum_body("line", ["tsum_all_lv"], "a@example.com", "pw")    # 300円
+        job, err = self.free.run_free(OWNER, body)
+        self.assertTrue(job, err)
+        self.assertEqual(self.launched[-1][0], "tsum")
+        self.assertFalse(self.free.store.used_today(OWNER))             # 管理者は回数を数えない
 
     def test_bad_input_is_rejected_by_shop(self):
         q = self.free.quote(U1, core.tsum_body("line", ["tsum_box"], "09012345678", "pw"))   # 電話番号はNG

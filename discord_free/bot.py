@@ -238,6 +238,7 @@ class ConfirmView(discord.ui.View):
         if not job_id:
             return await interaction.edit_original_response(content=f"⚠️ {err}\nメニューや入力を直して、もう一度お試しください。")
         self.bot.active[interaction.user.id] = ("job", job_id)
+        self.bot.free_jobs[job_id] = interaction.user.id   # 何も渡せずに終わったら、その日の1回を戻すため
         await interaction.edit_original_response(content="✅ 受け付けました。下の「🔄 状況を見る」で進み具合を確認できます。",
                                                  view=StatusView(self.bot))
 
@@ -304,6 +305,7 @@ class FreeBot(discord.Client):
         self.free, self.cfg, self.panels = free, cfg, panels
         self.tree = app_commands.CommandTree(self)
         self.active: dict[int, tuple[str, str]] = {}   # 利用者 → ("job"|"order", ID)（同一セッション中のみ）
+        self.free_jobs: dict[str, int] = {}            # 無料で始めたジョブ → 利用者
         self._refreshed = False
 
     async def setup_hook(self):
@@ -392,8 +394,10 @@ class FreeBot(discord.Client):
         if amount is None:
             return await interaction.followup.send("⚠️ 金額を計算できませんでした。選び直してお試しください。", ephemeral=True)
         if self.free.free_eligible(interaction.user.id, amount):
+            why = ("👑 **管理者なので無料**（何度でも）" if self.free.unlimited(interaction.user.id)
+                   else "🎁 **今日の1回分で無料**")
             return await interaction.followup.send(
-                f"内容を確認してください。\n金額：**{amount:,}円** → 🎁 **今日の1回分で無料**になります。\n"
+                f"内容を確認してください。\n金額：**{amount:,}円** → {why}になります。\n"
                 "よければ下のボタンを押してください。", ephemeral=True, view=ConfirmView(self, body))
         # 100円超・2回目以降 → Kyash で支払う
         if not self.free.kyash_ready():
@@ -486,6 +490,7 @@ class FreeBot(discord.Client):
             return await self._reply(interaction, "🔐 画像認証が出ました。画像の文字を入力してください。", ephemeral=True, view=v, **extra)
         if status in ("done", "cancelled", "error") or core.has_delivery(st):
             self.active.pop(interaction.user.id, None)
+            owner = self.free_jobs.pop(job_id, None)
             if status == "done" or core.has_delivery(st):
                 secret = core.result_text(st)
 
@@ -497,7 +502,11 @@ class FreeBot(discord.Client):
                 v.add_item(b)
                 head = "✅ 完了しました！" if status == "done" else "⚠️ 途中で止まりましたが、受け取れる情報があります。"
                 return await self._reply(interaction, head, ephemeral=True, view=v)
-            return await self._reply(interaction, f"❌ 実行できませんでした。\n理由：{str(st.get('error') or '不明')[:400]}", ephemeral=True)
+            note = ""
+            if owner is not None and not self.free.unlimited(owner):   # 無料で始めて何も渡せなかった → 今日の1回を戻す
+                self.free.store.give_back(owner)
+                note = "\n今回は回数に数えていません。もう一度お試しいただけます。"
+            return await self._reply(interaction, f"❌ 実行できませんでした。\n理由：{str(st.get('error') or '不明')[:400]}{note}", ephemeral=True)
         # まだ実行中
         step, total = int(st.get("step") or 0), int(st.get("total") or 1)
         fill = round(10 * step / max(total, 1))
