@@ -2626,7 +2626,7 @@ def _admin_post(token):
     elif action == "pp_recheck_all":
         with _orders_lock:
             targets = [k for k, o in sorted(_orders.items(), key=lambda kv: kv[1]["created"])
-                       if o["state"] in ("hold", "dead") and o.get("link_code")]
+                       if o["state"] in ("hold", "dead") and o.get("link_code") and not _is_billing_code(o.get("link_code"))]
         results = {}
         for k in targets[:20]:
             r = _recheck_and_start(k, "admin")
@@ -2953,7 +2953,10 @@ def _admin_change_order(action: str, oid: str) -> str:
     if msg == "注文を更新しました。":
         if code_for_ledger:
             try:
-                paypay_gateway.mark_paid_by_admin(code_for_ledger, oid)
+                if _is_billing_code(code_for_ledger):   # 請求式は台帳に行が無いので、支払い済みとして記録する（売上に出す）
+                    paypay_gateway.record_billing_paid(oid, code_for_ledger, int(o["amount"]))
+                else:
+                    paypay_gateway.mark_paid_by_admin(code_for_ledger, oid)
             except Exception:
                 pass
         if action == "order_paid":
@@ -5236,12 +5239,20 @@ def _release_unused_coupon(order_id: str, order: dict) -> None:
             _log_orders.exception("coupon release failed")
 
 
+def _is_billing_code(code) -> bool:
+    """請求式で入金確認した注文のコード（"bill:取引番号"）か。送金リンクの再確認・受け取り経路に
+    流してはいけない（PayPay送金リンクとして確認しようとして誤作動する）。請求式は取引番号での照合済み。"""
+    return isinstance(code, str) and code.startswith("bill:")
+
+
 def _recheck_and_start(order_id: str, who: str) -> str:
     """送金リンクがある注文を、サーバー側でPayPayに確認し直す。入金済みなら支払い済みにして実行を開始する。
     利用者が画面を開いていなくても動く（保留の自動確認・管理者の「再確認」で使う）。戻り値は結果の説明。"""
     with _orders_lock:
         order = _orders.get(order_id)
         if not order or not order.get("link_code") or order["state"] not in ("hold", "unpaid", "dead"):
+            return "skip"
+        if _is_billing_code(order.get("link_code")):   # 請求式は送金リンクの再確認対象外（取引番号で照合済み・入金記録済み）
             return "skip"
         previous = order["state"]
         order["state"] = "paying"
@@ -5298,7 +5309,7 @@ def _hold_due(now: float) -> list:
     with _orders_lock:
         due = []
         for k, o in _orders.items():
-            if o["state"] != "hold" or not o.get("link_code") or now - o["created"] >= HOLD_WATCH_DAYS * 86400:
+            if o["state"] != "hold" or not o.get("link_code") or _is_billing_code(o.get("link_code")) or now - o["created"] >= HOLD_WATCH_DAYS * 86400:
                 continue
             gap = _hold_interval(now - o["created"])
             if o.get("wait") == "manual":   # 手動受け取りの待ち：管理者がアプリで受け取ったかを、1分ごとに見るだけ
@@ -5387,6 +5398,12 @@ def _pay_order(order_id: str):
     billing_no = str(data.get("order_no", "")).strip()
     if need_pay and billing_no and payments.paypay_billing() and payments.switches().get("paypay"):
         return _pay_order_billing(order_id, order, billing_no, prev_state)
+    if need_pay and _is_billing_code(order.get("link_code")):
+        # 請求式で支払い済みの注文（"bill:"）。送金リンクとして再確認してはいけない（取引番号で照合済み）。
+        with _orders_lock:
+            order["state"] = prev_state   # paying に変えた分を戻す
+        return jsonify(error="この注文は請求リンク方式でお支払い済みです。問題があれば注文番号を添えて管理者にご連絡ください。",
+                       code="billing_order"), 409
     if need_pay:
         try:
             if mode == "link":

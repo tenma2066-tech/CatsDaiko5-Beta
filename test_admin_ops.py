@@ -7,7 +7,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from cryptography.fernet import Fernet
 
@@ -161,6 +161,38 @@ class Orders(Base):
         self.assertEqual((n["note"], n["refund"], n["refund_note"]), ("お詫び済み", 1000, "失敗"))
         self.admin("order_note", order=oid, note="x", refund="abc")
         self.assertEqual(admin_ops.note_of(oid)["refund"], 1000)                # 数字でなければ変えない
+
+
+class BillingGuards(Base):
+    """請求式（link_code="bill:..."）に変えたことによる弊害が無いか。"""
+    def test_recheck_skips_billing_order(self):
+        oid = self.c.post("/run", json={"tsum": TSUM}).get_json()["order"]
+        A._orders[oid].update(state="dead", link_code="bill:PAY-TXN-9")   # 支払い済み後に管理者が停止にした想定
+        spy = AsyncMock()
+        with patch.object(A.payments, "confirm_received", spy):
+            self.assertEqual(A._recheck_and_start(oid, "admin"), "skip")   # 送金リンクとして再確認しない
+        spy.assert_not_called()
+
+    def test_recheck_all_excludes_billing(self):
+        oid = self.c.post("/run", json={"tsum": TSUM}).get_json()["order"]
+        A._orders[oid].update(state="dead", link_code="bill:PAY-TXN-9")
+        self.login()
+        spy = AsyncMock()
+        with patch.object(A.payments, "confirm_received", spy):
+            self.admin("pp_recheck_all")
+        spy.assert_not_called()                                           # 請求式は一括再確認の対象外
+
+    def test_admin_mark_paid_records_billing_in_ledger(self):
+        oid = self.c.post("/run", json={"tsum": TSUM}).get_json()["order"]
+        amount = A._orders[oid]["amount"]
+        A._orders[oid].update(state="hold", link_code="bill:PAY-TXN-9")
+        self.login()
+        with patch.object(A, "_start_paid_order", return_value=("ok", 200)):
+            self.admin("order_paid", order=oid)
+        with G._ledger() as db:
+            row = db.execute("SELECT state, amount FROM links WHERE order_id=?", (oid,)).fetchone()
+        self.assertIsNotNone(row)                                         # 台帳に支払い済みが残る
+        self.assertEqual((row["state"], row["amount"]), ("paid", amount))
 
 
 class Gates(Base):

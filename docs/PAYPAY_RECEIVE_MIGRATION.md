@@ -275,6 +275,18 @@ python3 mint_paypay_token.py
 
 ### 2026-11-29
 
+- **請求式に切り替えたことによる弊害を一掃**（送金リンク前提の経路が `bill:` コードで誤作動する問題）。
+  - 送金リンクの再確認・受け取りの経路に請求式コード（`bill:取引番号`）が流れると、PayPay送金リンクとして
+    確認しようとして誤作動していた。`_is_billing_code()` を追加し、次をすべて `bill:` 除外に：
+    `_recheck_and_start`（管理の再確認・一括再確認・保留監視の共通点）、`_hold_due`（保留監視）、
+    `pp_recheck_all`（一括再確認の対象選び）、お客さんの `/pay` の recheck 分岐。
+  - 管理の手動「支払い済みにする」は `mark_paid_by_admin` が `bill:` を弾いて記録されず売上に出なかった。
+    請求式コードのときは `record_billing_paid` で台帳に記録するよう修正。
+  - 確認済みで安全（変更不要）：`link_diag`/`link_order_id`/`mark_used`（LEDGER_CODE_RE が `bill:` を弾く）、
+    `remember_links`（CODE_RE が弾く）、`held_links`（請求式は保留印が付かない）、注文の復元
+    （`bill:` は支払い成功時のみ・paid と原子的）、管理の注文一覧の表示（link_url・ledger が空で綺麗に出る）。
+  - ファイル：`app.py`（_is_billing_code・各ガード・order_paid 記録）、
+    `test_admin_ops.py`（BillingGuards 3本）。
 - **請求式の入金を台帳（links）に記録するよう修正**（売上に出ない不具合）。
   - 請求式で入金確認できた注文は `links` 行を作っておらず、売上集計（`admin_ops.report` は
     `history JOIN links ON l.state='paid'`）に一切カウントされていなかった。入金・納品はできても
