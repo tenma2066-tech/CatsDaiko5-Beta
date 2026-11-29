@@ -245,6 +245,30 @@ if command -v python3 >/dev/null 2>&1 && [ -f "$APP_DIR/src/deploy/vps/paypay_eg
   PUB_V4=$( { ip -4 -o addr show scope global 2>/dev/null || true; } | awk '{print $4}' | cut -d/ -f1 \
     | { grep -Ev '^(10\.|127\.|169\.254\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)' || true; } | wc -l)
   echo "paypay egress relay: $(systemctl is-active catsdaiko-paypay-egress 2>/dev/null || echo inactive)  公開IPv4=${PUB_V4}件"
+  # 追加IP用のネットワーク（XServer のプライベートネットワーク「SubPayPay」192.168.200.0/24・サーバー側 .10）。
+  # 後から足したネットワークカードは Ubuntu が自動では設定しないので、主の経路（enp3s0）に触れずに設定する：
+  #   - 追加のカードだけに systemd-networkd の設定を置く（まず DHCP、だめなら 192.168.200.10/24 の固定）
+  #   - 経路は別の表（200）に入れ、「192.168.200.x から出る通信」だけがその表を使う（ふだんの通信は今までどおり）
+  SUB_NET="192.168.200.0/24"; SUB_ADDR="192.168.200.10/24"; SUB_GW="192.168.200.1"
+  MAIN_IF=$( { ip -4 route show default 2>/dev/null || true; } | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
+  for SUB_IF in $( { ip -o link show 2>/dev/null || true; } | awk -F': ' '{print $2}' | cut -d@ -f1 | { grep -E '^(en|eth)' || true; }); do
+    [ "$SUB_IF" = "$MAIN_IF" ] && continue
+    MAC=$(cat "/sys/class/net/$SUB_IF/address" 2>/dev/null || true)
+    [ -n "$MAC" ] || continue
+    NETF=/etc/systemd/network/60-catsdaiko-sub.network
+    NEWF=$(printf '%s\n' '# managed by catsdaiko（PayPay 追加IP用）' '[Match]' "MACAddress=${MAC}" '[Network]' 'DHCP=ipv4' 'LinkLocalAddressing=no' 'IPv6AcceptRA=no' \
+      "Address=${SUB_ADDR}" '[DHCPv4]' 'UseDNS=no' 'UseRoutes=no' 'UseGateway=no' \
+      '[Route]' "Gateway=${SUB_GW}" 'Table=200' 'GatewayOnLink=yes' \
+      '[RoutingPolicyRule]' "From=${SUB_NET}" 'Table=200' 'Priority=1000')
+    if [ "$(cat "$NETF" 2>/dev/null || true)" != "$NEWF" ]; then
+      printf '%s\n' "$NEWF" > "$NETF"
+      networkctl reload >/dev/null 2>&1 || true
+      networkctl reconfigure "$SUB_IF" >/dev/null 2>&1 || true
+      sleep 3
+    fi
+    echo "追加ネットワーク: ${SUB_IF} を設定（主の経路 ${MAIN_IF:-?} には触れない）"
+    break
+  done
   # 追加IP用の診断：インターフェースごとのアドレスと、そこから外へ出たときの見え方（公開IPは末尾だけ出す）。
   mask_ip() { case "$1" in 10.*|127.*|169.254.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*|'') echo "$1";; *) echo "x.x.x.${1##*.}";; esac; }
   MAIN_SEEN=$(curl -s -m 8 https://api.ipify.org 2>/dev/null || true)
@@ -259,6 +283,9 @@ if command -v python3 >/dev/null 2>&1 && [ -f "$APP_DIR/src/deploy/vps/paypay_eg
     echo "  route: $(echo "$L" | awk '{for(i=1;i<=NF;i++) if($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/[0-9]+)?$/){split($i,p,"/"); m=p[1]; if(m !~ /^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)/){n=split(m,o,"."); m="x.x.x." o[4]} $i=m (p[2]!=""?"/" p[2]:"")} print}')"
   done
   { ip rule show 2>/dev/null || true; } | { grep -v -E 'lookup (local|main|default)$' || true; } | sed 's/^/  rule: /'
+  { ip -o link show 2>/dev/null || true; } | awk -F': ' '{print $2}' | cut -d@ -f1 | { grep -Ev '^(lo|docker|br-|veth)' || true; } \
+    | while read -r IFC; do echo "  link: ${IFC} $(cat "/sys/class/net/$IFC/operstate" 2>/dev/null || echo '?')"; done
+  { ip -4 route show table 200 2>/dev/null || true; } | sed 's/^/  table200: /'
 else
   echo "::warning::PayPay の追加IP用の中継を入れられませんでした（python3 が無い）。管理画面の「追加IPから出す」は使えません。"
 fi
