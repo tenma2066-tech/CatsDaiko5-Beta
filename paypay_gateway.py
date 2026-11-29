@@ -531,8 +531,17 @@ async def _mobile_refresh(account: dict) -> dict:
     payload = body.get("payload") if isinstance(body, dict) else None
     at = payload.get("accessToken") if isinstance(payload, dict) else None
     if not isinstance(at, str) or len(at) < 20:
-        if status_code in (401, 403):
-            raise PayPayError("mobile_login_required", "PayPay（モバイル）の接続が切れました。管理画面で取り込み直してください（送金はしないでください）。")
+        header = body.get("header") if isinstance(body, dict) else None
+        rc = header.get("resultCode") if isinstance(header, dict) else None
+        # 診断のため、HTTP状態と resultCode だけ記録する（トークン・本文は出さない）。
+        _logger.warning("PayPay mobile refresh failed (http_status=%s resultCode=%s)", status_code, rc or "unavailable")
+        # 401/403、または PayPay がはっきり失敗を返した（resultCode が S0000 以外）＝リフレッシュトークンが無効。
+        # PayPay 側でログアウトされた・期限切れ等。待っても直らないので、取り込み直し（Mac で作り直し）を案内する。
+        # resultCode が取れない（5xx・本文なし等の一時不調）ときだけ「少し待って」にする。
+        if status_code in (401, 403) or (isinstance(rc, str) and rc and rc != "S0000"):
+            raise PayPayError("mobile_login_required",
+                              "PayPay（モバイル）の接続が切れました（PayPay側でログアウトされた可能性があります）。"
+                              "Mac でトークンを作り直して、管理画面で取り込み直してください（送金はしないでください）。")
         raise PayPayError("mobile_refresh_failed", "PayPay（モバイル）のトークンを更新できませんでした。少し待ってからお試しください。")
     rt = payload.get("refreshToken") if isinstance(payload.get("refreshToken"), str) and payload.get("refreshToken") else account["refresh_token"]
     account = dict(account, access_token=at, refresh_token=rt, refreshed_at=time.time(), login_at=time.time())

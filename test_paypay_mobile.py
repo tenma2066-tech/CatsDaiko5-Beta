@@ -174,6 +174,23 @@ class RefreshVerify(Base):
         self.assertEqual(e.exception.code, "mobile_login_required")
         self.assertIn("mobile_login_required", A.RECHECK_WAIT)
 
+    def test_refresh_error_resultcode_means_login_required(self):
+        # PayPay 側でログアウト等：HTTP200 でも resultCode が S0000 以外なら、取り込み直しを案内する（「待って」ではない）
+        self.imp()
+        fake = MFake(gets=[], posts=[(200, {"header": {"resultCode": "S0001"}, "payload": None})])
+        with self.assertRaises(G.PayPayError) as e:
+            self.run_with(fake, G._mobile_refresh(G.mobile_account()))
+        self.assertEqual(e.exception.code, "mobile_login_required")
+        self.assertIn("取り込み直して", e.exception.message)
+
+    def test_refresh_5xx_without_code_means_wait(self):
+        # 本当の一時不調（5xx・resultCode 取れず）だけは「少し待って」
+        self.imp()
+        fake = MFake(gets=[], posts=[(503, None)])
+        with self.assertRaises(G.PayPayError) as e:
+            self.run_with(fake, G._mobile_refresh(G.mobile_account()))
+        self.assertEqual(e.exception.code, "mobile_refresh_failed")
+
     def test_verify_ok_and_fail(self):
         self.imp()
         fake = MFake(gets=[balance_reply(1200)], posts=[refresh_reply()])
