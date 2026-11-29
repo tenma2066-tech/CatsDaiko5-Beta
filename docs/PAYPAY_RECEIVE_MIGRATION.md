@@ -286,6 +286,24 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-11-29（Discord 無料代行 第2段：Kyash 支払いを実装＆Macに接続）
+
+100円超・2回目以降の注文を **Kyash** で支払えるようにした（オーナーの指示④）。
+
+- **支払いフロー**：100円超・2回目は未払い注文を作り、お客さんが Kyash 送金リンク（`https://kyash.me/payments/…`）を貼る →
+  `/api/orders/<id>/pay`（＝ウェブと同じ `payments.receive_payment`）で確認 → 実行。入金確認中（hold）は `/api/orders/mine`
+  で注文状態を追い、`started` になったらジョブの状況へ切り替える。Kyash 未接続時は `payments.available()` で判定して「準備中」表示。
+- **状況表示を job/order 両対応に一般化**（無料＝ジョブ直、支払い＝注文経由で started を待つ）。
+- **Kyash を自宅Macに接続**（`kyash_gateway.begin_login`→確認リンク→`finish_login`。住宅IP）。保存用に
+  `PAYPAY_ENCRYPTION_KEY`（Fernet）を Mac の `~/.catsdaiko5.env` に生成して設定（ローカル専用）。トークン・パスワードは
+  画面・ログ・リポジトリに出さない（暗号化してMacのデータDIRに保存）。
+- **運用上の注意（未解決のリスク）**：Discord用に **VPS と同じ Kyash アカウント**を使っている。VPS も Kyash 受け取りを
+  続けると、セッション（トークン）を取り合って不安定になる恐れ（PayPay の IP/競合問題と同じ構図）。安定しなければ
+  Discord 用に別アカウントへ。VPS は止めない方針のため、ここは様子見。
+- **実地未確認**：本物の決済での通し（リンク→確認→実行）はまだ。最初は少額で要確認。
+- ファイル：`discord_free/core.py`（kyash_ready/pay/my_order）、`discord_free/bot.py`（PayView/KyashLinkModal・order状況）、
+  `test_discord_free.py`（16件）。Mac設定：`~/.catsdaiko5.env` に `PAYPAY_ENCRYPTION_KEY` 追加。
+
 ### 2026-11-29（Discord 無料代行を作り直し：フリーミアム・ゲーム別・スレッドなし・管理パネル）
 
 同日、オーナーの追加指示で `discord_free` を作り直した（ブランチ `discord-free`、Mac常駐のまま。main 未反映＝VPS無関係）。

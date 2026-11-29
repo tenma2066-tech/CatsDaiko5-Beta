@@ -61,10 +61,14 @@ launchctl bootout   gui/$(id -u)/com.tnshop.discordfree      # 止める
 tail -f ~/catsdaiko-host/logs/app.log                         # ログ
 ```
 
-## 第2段（これから）：Kyash で超過分を支払う
-- Kyash を **Mac に接続**する（受け取り用口座）。VPS と**別の口座**にすると競合しない（PayPay トークンと同じ理屈）。
-- 超過・2回目以降の注文は、お客さんが Kyash リンク（`https://kyash.me/payments/…`）を貼って支払い → 確認 → 実行。
-- 仕組みは既存の `kyash_gateway.py`／`payments.py` をそのまま使う。
+## Kyash で超過分を支払う（第2段・稼働中）
+- 100円超・2回目以降の注文は、お客さんが Kyash リンク（`https://kyash.me/payments/…`）を**金額ちょうど**で作って貼る →
+  確認 → 実行。仕組みは既存の `kyash_gateway.py`／`payments.py` をそのまま使う。
+- **Kyash は Mac に接続済み**（住宅IP）。保存用の鍵 `PAYPAY_ENCRYPTION_KEY` を `~/.catsdaiko5.env` に設定済み。
+- 再接続が必要になったら（トークン切れ等）：`kyash_gateway.begin_login(email, password)` → 確認リンク → `finish_login(link)`。
+  管理画面（決済タブ）からも接続できる。
+- **注意**：いまは VPS と同じ Kyash アカウント。VPS も Kyash 受け取りを続けると競合して不安定になる恐れがある
+  （PayPay の IP/競合と同じ）。不安定なら Discord 用に別アカウントへ。
 
 ## 注意
 - Mac がスリープすると止まる。`sudo pmset -a disablesleep 1` 済み（蓋を閉じても止まらない）。電源につないでおくこと。
