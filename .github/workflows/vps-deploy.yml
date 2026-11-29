@@ -88,6 +88,9 @@ jobs:
           TURNSTILE_SITE_KEY: ${{ secrets.TURNSTILE_SITE_KEY }}
           TURNSTILE_SECRET_KEY: ${{ secrets.TURNSTILE_SECRET_KEY }}
           DYA_PIN: ${{ secrets.DYA_PIN }}
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          DISCORD_OWNER_IDS: ${{ secrets.DISCORD_OWNER_IDS }}
+          DISCORD_GUILD_ID: ${{ secrets.DISCORD_GUILD_ID }}
         run: |
           set -eu
           AF="/tmp/.ap-$GITHUB_RUN_ID"
@@ -111,12 +114,19 @@ jobs:
             DF="/tmp/.dp-$GITHUB_RUN_ID"
             printf '%s' "$DYA_PIN" | $SSH_CMD "$TARGET" "umask 077; cat > $DF"
           fi
+          # PayPay ログイン用 Discord ボット（任意）。トークンと「使ってよい人のID」の2つがそろっていれば一時ファイルで渡す（第8引数）。
+          DISF=""
+          if [ -n "${DISCORD_BOT_TOKEN:-}" ] && [ -n "${DISCORD_OWNER_IDS:-}" ]; then
+            DISF="/tmp/.dc-$GITHUB_RUN_ID"
+            { printf 'DISCORD_BOT_TOKEN=%s\nDISCORD_OWNER_IDS=%s\n' "$DISCORD_BOT_TOKEN" "$DISCORD_OWNER_IDS"
+              [ -n "${DISCORD_GUILD_ID:-}" ] && printf 'DISCORD_GUILD_ID=%s\n' "$DISCORD_GUILD_ID"; true; } | $SSH_CMD "$TARGET" "umask 077; cat > $DISF"
+          fi
           # sudo を使うユーザーの場合は、同じパスワードを標準入力で渡す（root なら不要）
           if [ -n "$SUDO" ] && [ -n "${USE_SSHPASS:-}" ]; then
-            printf '%s\n' "$SSHPASS" | $SSH_CMD "$TARGET" "sudo -S -p '' bash $NEW_SRC/deploy/vps/remote-setup.sh '$SITE_HOST' '$NEW_SRC' '$AF' '$KF' '$TF' '$DF' '$TYPING_HOST'"
+            printf '%s\n' "$SSHPASS" | $SSH_CMD "$TARGET" "sudo -S -p '' bash $NEW_SRC/deploy/vps/remote-setup.sh '$SITE_HOST' '$NEW_SRC' '$AF' '$KF' '$TF' '$DF' '$TYPING_HOST' '$DISF'"
           else
             AR="${{ github.event.inputs.allow_running || '0' }}"; case "$AR" in ''|*[!0-9]*) AR=0;; esac
-            $SSH_CMD "$TARGET" "ALLOW_RUNNING=$AR $SUDO bash $NEW_SRC/deploy/vps/remote-setup.sh '$SITE_HOST' '$NEW_SRC' '$AF' '$KF' '$TF' '$DF' '$TYPING_HOST'"
+            $SSH_CMD "$TARGET" "ALLOW_RUNNING=$AR $SUDO bash $NEW_SRC/deploy/vps/remote-setup.sh '$SITE_HOST' '$NEW_SRC' '$AF' '$KF' '$TF' '$DF' '$TYPING_HOST' '$DISF'"
           fi
       - name: Health check
         if: env.SKIP != 'true'

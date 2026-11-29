@@ -5,6 +5,7 @@
 #       $5 = TURNSTILE_SITE_KEY / TURNSTILE_SECRET_KEY を書いたファイル（任意・読んだら削除。空なら .env は変更しない）
 #       $6 = ミニゲーム（ダイナマイト野球）の暗証番号を書いたファイル（任意・読んだら削除。空なら .env は変更しない）
 #       $7 = タイピングを出すホスト名（任意。空なら typing.<SITE_HOST>）
+#       $8 = PayPay ログイン用 Discord ボットの DISCORD_BOT_TOKEN / DISCORD_OWNER_IDS / DISCORD_GUILD_ID を書いたファイル（任意・読んだら削除）
 set -euo pipefail
 SITE_HOST="$1"
 NEW_SRC="$2"
@@ -85,6 +86,19 @@ if [ -n "$TURNSTILE_FILE" ] && [ -s "$TURNSTILE_FILE" ]; then
     echo "::warning::Turnstile の鍵の形が正しくないため、.env は変更しませんでした（これまでの設定のまま動きます）。"
   fi
   shred -u "$TURNSTILE_FILE" 2>/dev/null || rm -f "$TURNSTILE_FILE"
+fi
+# PayPay ログイン用 Discord ボットの設定。第8引数のファイル（KEY=値）があれば .env に反映する。
+# DISCORD_BOT_TOKEN と DISCORD_OWNER_IDS（使ってよい人のID）がそろったときだけ有効（下の「ボットの起動」）。
+DISCORD_FILE="${8:-}"
+if [ -n "$DISCORD_FILE" ] && [ -s "$DISCORD_FILE" ]; then
+  DC_LINES="$(tr -d '\r ' < "$DISCORD_FILE" | grep -E '^DISCORD_(BOT_TOKEN=[A-Za-z0-9._-]{20,200}|OWNER_IDS=[0-9,]{15,300}|GUILD_ID=[0-9]{15,22})$' || true)"
+  if printf '%s\n' "$DC_LINES" | grep -q '^DISCORD_BOT_TOKEN=' && printf '%s\n' "$DC_LINES" | grep -q '^DISCORD_OWNER_IDS='; then
+    sed -i '/^DISCORD_BOT_TOKEN=/d; /^DISCORD_OWNER_IDS=/d; /^DISCORD_GUILD_ID=/d' .env
+    printf '%s\n' "$DC_LINES" >> .env
+  else
+    echo "::warning::Discord ボットの設定の形が正しくないため、.env は変更しませんでした（トークンはその値を出さずに確認してください）。"
+  fi
+  shred -u "$DISCORD_FILE" 2>/dev/null || rm -f "$DISCORD_FILE"
 fi
 # ミニゲームの暗証番号（数字4〜12桁）。第6引数のファイルがあれば .env の DYA_PIN に反映する。
 DYA_PIN_FILE="${6:-}"
@@ -410,6 +424,18 @@ if [ "$PW_CHANGED" = "1" ] && [ -n "$APP_BEFORE" ] && [ "$APP_BEFORE" = "$(docke
   # 管理者パスワードだけが変わった（プログラムは同じ）→ コンテナが作り直されていないので、読み直させるために作り直す
   echo "admin password changed -> recreate app"
   docker compose up -d --no-deps --force-recreate app
+fi
+# ボットの起動（PayPay ログイン用 Discord ボット）。お店の本体とは別に build・起動し、失敗してもお店のデプロイは止めない。
+# 初回はブラウザ入りの大きなイメージ（約2GB）を取るので時間がかかる。
+if [ -f "$APP_DIR/src/discord_bot/bot.py" ] && grep -q '^DISCORD_BOT_TOKEN=' .env && grep -q '^DISCORD_OWNER_IDS=' .env; then
+  if docker compose --profile discordbot build discordbot && docker compose --profile discordbot up -d discordbot; then
+    echo "discordbot: enabled"
+  else
+    echo "::warning::PayPay ログイン用の Discord ボットを起動できませんでした（お店の本体は動いています）。イメージの取得・ビルドに失敗した可能性があります。"
+  fi
+else
+  docker compose --profile discordbot rm -sf discordbot >/dev/null 2>&1 || true
+  echo "discordbot: disabled (DISCORD_BOT_TOKEN / DISCORD_OWNER_IDS が未設定)"
 fi
 # Caddy はバインドマウントの Caddyfile を自動で読み直さない（compose up -d ではファイル変更だけでは作り直さない）。
 # ルーティングを変えるデプロイ（/dya/ の追加など）が無反応にならないよう、毎回 reload で反映する。

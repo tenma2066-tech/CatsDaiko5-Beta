@@ -134,6 +134,28 @@ services:
     expose:
       - "8080"
 
+  # PayPay（モバイル）ログイン用の Discord ボット。お店の本体とは別のコンテナ（ブラウザを持つ）で、同じ ./data を共有する。
+  # 取ったトークンは、お店が読むのと同じ暗号化ファイル（/data/paypay/mobile.enc）に入る。
+  # profile "discordbot" のときだけ動く。remote-setup.sh が、シークレット DISCORD_BOT_TOKEN と DISCORD_OWNER_IDS がそろったときだけ
+  # 別に build して起動する（ここが失敗してもお店のデプロイは止めない）。
+  discordbot:
+    profiles: ["discordbot"]
+    build:
+      context: ./src
+      dockerfile: discord_bot/Dockerfile
+    restart: unless-stopped
+    shm_size: "512m"   # Chromium が共有メモリ不足で落ちないように
+    environment:
+      TZ: Asia/Tokyo
+      PAYPAY_ENCRYPTION_KEY: ${PAYPAY_ENCRYPTION_KEY}
+      PAYPAY_DATA_DIR: /data/paypay
+      PAYPAY_PROXY: ${PAYPAY_PROXY:-}
+      DISCORD_BOT_TOKEN: ${DISCORD_BOT_TOKEN:-}
+      DISCORD_OWNER_IDS: ${DISCORD_OWNER_IDS:-}
+      DISCORD_GUILD_ID: ${DISCORD_GUILD_ID:-}
+    volumes:
+      - ./data:/data
+
   caddy:
     image: caddy:2
     restart: unless-stopped
