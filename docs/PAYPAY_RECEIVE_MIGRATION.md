@@ -286,6 +286,17 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-11-29（Discord 無料代行：パネルの自動更新・無料使用後に Kyash へ進めない不具合を修正）
+
+- **パネルの自動更新**：`/free-setup` で置いたパネル（チャンネルID→メッセージID・ゲーム）を `discord_free_panels.json`（権限600）に
+  覚え、**Bot 起動のたびに全パネルを最新の文章・ボタンへ書き換える**（`PartialMessage.edit`。メッセージ履歴の権限は不要）。
+  同じチャンネルで `/free-setup` を打つと、置き直さずにその場で更新。消されたパネルは自動で忘れる。
+  オーナーの要望「毎回置き直すのがだるい」への対応。パネル文章は `bot.panel_text()` の1か所で、Kyash 接続状態で文言が変わる。
+- **不具合修正**：今日の無料を使った人がパネルを押すと「もう使いました」で止まり、Kyash 払いに進めなかった。
+  Kyash が使えるときは進めるように（無料は使用済み → Kyash 払いになる旨を表示）。
+- ファイル：`discord_free/core.py`（PanelStore）、`discord_free/bot.py`（panel_text・refresh_panels・free_setup・begin）、
+  `test_discord_free.py`（17件）。
+
 ### 2026-11-29（Discord 無料代行 第2段：Kyash 支払いを実装＆Macに接続）
 
 100円超・2回目以降の注文を **Kyash** で支払えるようにした（オーナーの指示④）。

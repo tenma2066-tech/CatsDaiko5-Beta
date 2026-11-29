@@ -36,9 +36,21 @@ def _options(keys, label_of, limit=25):
 
 
 # ================================================================ パネル（置きっぱなし・ゲームごと）
+def panel_text(game: str, kyash_ready: bool) -> str:
+    """パネルの文章（ここを直せば、再起動のたびに置いてある全パネルがこの文章になる）。"""
+    paid = ("・それを超える注文・2回目以降は **Kyash で支払い**（金額ちょうどの送金リンクを貼るだけ）" if kyash_ready
+            else "・それを超える注文・2回目以降は Kyash での支払い（準備中）")
+    return (f"## {core.GAME_LABELS[game]}｜代行\n"
+            "「🎮 注文する」を押すと、**あなたにしか見えない画面**でメニューを選べます（スレッドは作りません）。\n"
+            "・**100円以内の注文は、1人1日1回まで無料**（日本時間0時に戻ります）\n"
+            f"{paid}\n"
+            "・引継ぎコードやパスワードは、あなたにしか見えない形でやり取りします\n"
+            "・進み具合は「🔄 自分の状況」で確認できます")
+
+
 def panel_view(game: str) -> discord.ui.View:
     v = discord.ui.View(timeout=None)
-    v.add_item(discord.ui.Button(label="🎮 注文する（無料）", style=discord.ButtonStyle.primary, custom_id=f"free:start:{game}"))
+    v.add_item(discord.ui.Button(label="🎮 注文する", style=discord.ButtonStyle.primary, custom_id=f"free:start:{game}"))
     v.add_item(discord.ui.Button(label="🔄 自分の状況", style=discord.ButtonStyle.secondary, custom_id="free:mystatus"))
     return v
 
@@ -49,7 +61,7 @@ class PersistentPanel(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
         for game in core.GAMES:
-            b = discord.ui.Button(label="🎮 注文する（無料）", style=discord.ButtonStyle.primary, custom_id=f"free:start:{game}")
+            b = discord.ui.Button(label="🎮 注文する", style=discord.ButtonStyle.primary, custom_id=f"free:start:{game}")
             b.callback = self._mk_start(game)
             self.add_item(b)
         s = discord.ui.Button(label="🔄 自分の状況", style=discord.ButtonStyle.secondary, custom_id="free:mystatus")
@@ -277,11 +289,12 @@ class StatusView(discord.ui.View):
 
 # ================================================================ ボット本体
 class FreeBot(discord.Client):
-    def __init__(self, free: core.Free, cfg):
+    def __init__(self, free: core.Free, cfg, panels: core.PanelStore):
         super().__init__(intents=discord.Intents.default())
-        self.free, self.cfg = free, cfg
+        self.free, self.cfg, self.panels = free, cfg, panels
         self.tree = app_commands.CommandTree(self)
-        self.active: dict[int, str] = {}     # 利用者 → 直近のジョブ（同一セッション中のみ）
+        self.active: dict[int, tuple[str, str]] = {}   # 利用者 → ("job"|"order", ID)（同一セッション中のみ）
+        self._refreshed = False
 
     async def setup_hook(self):
         self.add_view(PersistentPanel())
@@ -295,14 +308,21 @@ class FreeBot(discord.Client):
             if not isinstance(interaction.channel, discord.TextChannel):
                 return await interaction.response.send_message("テキストチャンネルで実行してください。", ephemeral=True)
             g = game.value
-            await interaction.channel.send(
-                f"## {core.GAME_LABELS[g]}｜無料代行\n"
-                "「🎮 注文する」を押すと、**あなたにしか見えない画面**でメニューを選べます（スレッドは作りません）。\n"
-                f"・**100円以内の注文は、1人1日1回まで無料**（日本時間0時に戻ります）\n"
-                "・それを超える注文は Kyash での支払い（準備中）\n"
-                "・引継ぎコードやパスワードは、あなたにしか見えない形でやり取りします",
-                view=panel_view(g))
-            await interaction.response.send_message(f"{core.GAME_LABELS[g]} のパネルを置きました。", ephemeral=True)
+            ch = interaction.channel
+            text = panel_text(g, await asyncio.to_thread(self.free.kyash_ready))
+            old = self.panels.get(ch.id)
+            if old:   # このチャンネルに置いたパネルがある → 置き直さず、その場で書き換える
+                try:
+                    await ch.get_partial_message(old["message"]).edit(content=text, view=panel_view(g))
+                    self.panels.put(ch.id, old["message"], g)
+                    return await interaction.response.send_message(f"{core.GAME_LABELS[g]} のパネルを最新にしました。", ephemeral=True)
+                except discord.NotFound:
+                    self.panels.drop(ch.id)   # 消されていた → 新しく置く
+            msg = await ch.send(text, view=panel_view(g))
+            self.panels.put(ch.id, msg.id, g)
+            await interaction.response.send_message(
+                f"{core.GAME_LABELS[g]} のパネルを置きました。これからは再起動のたびに自動で最新になります。\n"
+                "前に置いた古いパネルがあれば、それは消してください（今回だけ）。", ephemeral=True)
 
         @self.tree.command(name="free-admin", description="無料代行の管理パネル（管理者だけ）")
         async def free_admin(interaction: discord.Interaction):
@@ -319,14 +339,35 @@ class FreeBot(discord.Client):
 
     async def on_ready(self):
         log.warning("discord free bot ready as %s（管理者 %d人）", self.user, len(self.cfg.owners))
+        if not self._refreshed:
+            self._refreshed = True
+            await self.refresh_panels()
+
+    async def refresh_panels(self) -> int:
+        """覚えている全パネルを、いまの文章・ボタンに書き換える（再起動のたび）。消されたものは忘れる。"""
+        ready = await asyncio.to_thread(self.free.kyash_ready)
+        done = 0
+        for cid, mid, game in self.panels.all():
+            try:
+                ch = self.get_channel(cid) or await self.fetch_channel(cid)
+                await ch.get_partial_message(mid).edit(content=panel_text(game, ready), view=panel_view(game))
+                done += 1
+            except discord.NotFound:
+                self.panels.drop(cid)
+            except discord.HTTPException:
+                log.exception("free: panel refresh failed (%s)", cid)
+        log.warning("free: パネル %d 件を最新にしました", done)
+        return done
 
     # ---- 注文を始める（パネルのボタン）
     async def begin(self, interaction: discord.Interaction, game: str):
         uid = interaction.user.id
-        if not self.free.unlimited(uid) and self.free.store.used_today(uid):
+        used = not self.free.unlimited(uid) and self.free.store.used_today(uid)
+        if used and not await asyncio.to_thread(self.free.kyash_ready):   # 無料は使い切り・Kyash もまだ → 進めない
             return await interaction.response.send_message(
                 "今日の無料はもう使いました（日本時間0時に戻ります）。Kyash での支払いは準備中です。", ephemeral=True)
-        await interaction.response.send_message(f"{core.GAME_LABELS[game]} のメニューを選んでください。",
+        note = "\n（今日の無料は使用済みのため、Kyash での支払いになります）" if used else ""
+        await interaction.response.send_message(f"{core.GAME_LABELS[game]} のメニューを選んでください。{note}",
                                                 view=build_wizard(self, game), ephemeral=True)
 
     # ---- 金額を出して確認へ（金額は直接計算。注文はまだ作らない）
@@ -499,14 +540,15 @@ def start(app_module) -> threading.Thread | None:
     cfg = load_config()
     if not cfg:
         return None
-    path = os.path.join(os.environ.get("PAYPAY_DATA_DIR", "instance/paypay"), "discord_free.json")
-    free = core.Free(app_module, core.DailyStore(path), cfg.owners)
+    base = os.environ.get("PAYPAY_DATA_DIR", "instance/paypay")
+    free = core.Free(app_module, core.DailyStore(os.path.join(base, "discord_free.json")), cfg.owners)
+    panels = core.PanelStore(os.path.join(base, "discord_free_panels.json"))
 
     def run():
         delay = 5
         while True:
             try:
-                asyncio.run(_serve(free, cfg))
+                asyncio.run(_serve(free, cfg, panels))
                 return
             except discord.LoginFailure:
                 log.error("Discord のトークンが正しくありません（DISCORD_SHOP_TOKEN）。ボットは起動しません")
@@ -521,7 +563,7 @@ def start(app_module) -> threading.Thread | None:
     return t
 
 
-async def _serve(free: core.Free, cfg):
-    bot = FreeBot(free, cfg)
+async def _serve(free: core.Free, cfg, panels: core.PanelStore):
+    bot = FreeBot(free, cfg, panels)
     async with bot:
         await bot.start(cfg.token)

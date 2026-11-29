@@ -85,6 +85,50 @@ class DailyStore:
             return [u for u, d in self._data.items() if d == today()]
 
 
+class PanelStore:
+    """/free-setup で置いたパネル（チャンネルID → メッセージID・ゲーム）。再起動のたびに最新の文章へ書き換えるために覚えておく。"""
+
+    def __init__(self, path: str):
+        self.path = path
+        self._lock = threading.Lock()
+        self._data: dict[str, dict] = {}
+        try:
+            with open(path, encoding="utf-8") as f:
+                raw = json.load(f)
+            if isinstance(raw, dict):
+                self._data = {str(k): v for k, v in raw.items() if isinstance(v, dict)}
+        except (OSError, ValueError):
+            pass
+
+    def _save(self) -> None:
+        os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+        tmp = self.path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(self._data, f)
+        os.replace(tmp, self.path)
+
+    def get(self, channel_id: int) -> dict | None:
+        with self._lock:
+            v = self._data.get(str(channel_id))
+            return dict(v) if v else None
+
+    def put(self, channel_id: int, message_id: int, game: str) -> None:
+        with self._lock:
+            self._data[str(channel_id)] = {"message": int(message_id), "game": game}
+            self._save()
+
+    def drop(self, channel_id: int) -> None:
+        with self._lock:
+            if self._data.pop(str(channel_id), None) is not None:
+                self._save()
+
+    def all(self) -> list[tuple[int, int, str]]:
+        with self._lock:
+            return [(int(c), int(v["message"]), str(v["game"])) for c, v in self._data.items()
+                    if str(v.get("game")) in GAMES and str(v.get("message", "")).isdigit()]
+
+
 # ---------------------------------------------------------------- 注文内容の組み立て（ウェブの /run と同じ形）
 def nyanko_body(items, subs, others, transfer="", confirm="", chars="") -> dict:
     return {"items": list(items), "subs": list(subs), "others": list(others),

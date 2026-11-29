@@ -34,6 +34,18 @@ class Daily(unittest.TestCase):
         s.give_back(U1)
         self.assertTrue(s.take(U1))
 
+    def test_panel_store_remembers_and_forgets(self):
+        p = core.PanelStore(os.path.join(self.tmp.name, "p", "panels.json"))
+        p.put(10, 100, "nyanko")
+        p.put(20, 200, "tsum")
+        p.put(10, 101, "nyanko")                                   # 同じチャンネルは上書き
+        again = core.PanelStore(p.path)                            # 再起動しても残る
+        self.assertEqual(sorted(again.all()), [(10, 101, "nyanko"), (20, 200, "tsum")])
+        self.assertEqual(stat.S_IMODE(os.stat(p.path).st_mode), 0o600)
+        again.drop(10)
+        self.assertEqual(again.all(), [(20, 200, "tsum")])
+        self.assertIsNone(again.get(10))
+
     def test_next_day_resets(self):
         s = core.DailyStore(self.path)
         with patch.object(core, "today", return_value="2026-01-01"):
