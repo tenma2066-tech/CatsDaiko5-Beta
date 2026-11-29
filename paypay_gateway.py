@@ -680,7 +680,8 @@ def _ledger():
                           at REAL NOT NULL, state TEXT, text TEXT)""")
             db.execute("CREATE INDEX IF NOT EXISTS order_events_order ON order_events(order_id)")
             for column in ("receiver TEXT", "last_status TEXT", "amount INTEGER", "used INTEGER", "sender_id TEXT", "sender_name TEXT", "accept_status TEXT",
-                           "provider TEXT", "extra TEXT", "accept_message TEXT", "accept_at REAL", "manual INTEGER"):
+                           "provider TEXT", "extra TEXT", "accept_message TEXT", "accept_at REAL", "manual INTEGER",
+                           "held INTEGER", "link_enc TEXT"):
                 try:
                     db.execute("ALTER TABLE links ADD COLUMN " + column)
                 except sqlite3.OperationalError:
@@ -688,6 +689,13 @@ def _ledger():
                 if column.startswith("used"):
                     # この列ができる前に支払い済みになったリンクは「使用済み」とみなす（使い回し防止）
                     db.execute("UPDATE links SET used=1 WHERE state='paid'")
+            # 一度でも保留・受け取り待ち（pending / review）になったリンクに印を付ける（管理画面の「保留リンク」用）
+            db.execute("""CREATE TRIGGER IF NOT EXISTS links_held_upd AFTER UPDATE OF state ON links
+                          WHEN NEW.state IN ('pending','review') AND COALESCE(NEW.held,0)=0
+                          BEGIN UPDATE links SET held=1 WHERE digest=NEW.digest; END""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS links_held_ins AFTER INSERT ON links
+                          WHEN NEW.state IN ('pending','review')
+                          BEGIN UPDATE links SET held=1 WHERE digest=NEW.digest; END""")
             if not github_runtime_store.enabled():
                 os.chmod(_LEDGER_FILE, 0o600)
             yield db
@@ -863,6 +871,7 @@ async def _receive_once(code: str, amount: int, purchase_id: str, force_login: b
                 try: db.execute("INSERT INTO links(digest,order_id,state,created,receiver,amount,sender_id,sender_name) VALUES(?,?,?,?,?,?,?,?)",(digest,purchase_id,"attempted",time.time(),verified["receiver"],amount,verified["sender_id"],verified["sender_name"]))
                 except sqlite3.IntegrityError:
                     raise PayPayError("duplicate","このリンクまたは注文はすでに使用済みです。新しい送金リンクを作ってください。") from None
+                _remember_link(db, digest, code)
             if manual:   # 手動受け取り：お店は受け取らない（管理者が PayPay アプリで受け取ってから実行する）
                 with _ledger() as db: db.execute("UPDATE links SET manual=1 WHERE digest=?",(digest,))
             if verified["blocked"]:
@@ -876,6 +885,54 @@ async def _receive_once(code: str, amount: int, purchase_id: str, force_login: b
             return await _accept(session, account, code, verified, digest)
 
 
+def _remember_link(db, digest: str, code: str) -> None:
+    """リンクそのもの（暗号化）を台帳に残す。管理画面の「保留リンク」で、あとから開けるように。"""
+    try:
+        db.execute("UPDATE links SET link_enc=? WHERE digest=? AND link_enc IS NULL",
+                   (_cipher().encrypt(code.encode()).decode("ascii"), digest))
+    except Exception:  # noqa: BLE001  残せなくても受け取りは止めない
+        pass
+
+
+def remember_links(codes) -> None:
+    """注文に残っているリンクを台帳にも残す（この機能より前に受け付けたリンクの分）。PayPay のリンクだけ。"""
+    picked = [c for c in codes if isinstance(c, str) and CODE_RE.fullmatch(c)]
+    if not picked:
+        return
+    with _ledger() as db:
+        for c in picked:
+            _remember_link(db, hashlib.sha256(c.encode()).hexdigest(), c)
+
+
+def held_links(open_only: bool = True, limit: int = 200) -> list:
+    """一度でも保留・受け取り待ち・受け取りに失敗したことのある PayPay のリンク（新しい順）。
+    open_only なら、まだ支払い済みになっていないものだけ。"""
+    where = ("COALESCE(l.provider,'paypay')='paypay' AND (COALESCE(l.held,0)=1 OR l.state IN ('pending','review','attempted')"
+             " OR (l.accept_status IS NOT NULL AND l.accept_status NOT LIKE '200/S0000%'))")
+    if open_only:
+        where += " AND l.state<>'paid'"
+    with _ledger() as db:
+        rows = db.execute(f"""SELECT l.order_id, l.created, l.amount, l.state, l.last_status, l.accept_status, l.accept_message,
+                                     l.sender_name, l.manual, l.link_enc, h.state AS order_state
+                              FROM links l LEFT JOIN history h ON h.order_id=l.order_id
+                              WHERE {where} ORDER BY l.created DESC LIMIT ?""", (int(limit),)).fetchall()
+    out = []
+    for r in rows:
+        url = ""
+        if r["link_enc"]:
+            try:
+                code = _cipher().decrypt(r["link_enc"].encode("ascii")).decode()
+                if CODE_RE.fullmatch(code):
+                    url = f"https://pay.paypay.ne.jp/{code}"
+            except Exception:  # noqa: BLE001
+                url = ""
+        out.append({"order_id": r["order_id"], "created": r["created"], "amount": r["amount"], "state": r["state"],
+                    "last_status": r["last_status"] or "", "accept_status": r["accept_status"] or "",
+                    "message": r["accept_message"] or "", "sender": r["sender_name"] or "", "manual": bool(r["manual"]),
+                    "order_state": r["order_state"] or "", "url": url})
+    return out
+
+
 def _register_manual_unverified(code: str, amount: int, purchase_id: str) -> None:
     """リンクの確認ができないまま、手動受け取りの待ちとして台帳に載せる（同じリンクを別の注文に使わせない）。"""
     digest = hashlib.sha256(code.encode()).hexdigest()
@@ -885,6 +942,7 @@ def _register_manual_unverified(code: str, amount: int, purchase_id: str) -> Non
                        (digest, purchase_id, "pending", time.time(), amount, 1, "manual_unverified"))
         except sqlite3.IntegrityError:
             raise PayPayError("duplicate", "このリンクまたは注文はすでに使用済みです。新しい送金リンクを作ってください。") from None
+        _remember_link(db, digest, code)
 
 
 async def receive_payment(raw_link: str, amount: int, purchase_id: str, manual: bool = False):

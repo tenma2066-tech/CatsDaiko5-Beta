@@ -110,6 +110,7 @@ table.price{width:100%;border-collapse:collapse;font-size:14px}.price td{padding
 <button class="tab" role="tab" data-sec="orders">注文{% if dash.attention %}<span class="badge">{{ dash.attention|length }}</span>{% endif %}</button>
 <button class="tab" role="tab" data-sec="history">履歴</button>
 <button class="tab" role="tab" data-sec="paypay">決済{% if not (paym.live and (paym.live.paypay or paym.live.kyash)) or (paym.switch and paym.switch.paypay and not pp.ready) or (paym.switch and paym.switch.kyash and not paym.live.kyash) %}<span class="badge">!</span>{% endif %}</button>
+<button class="tab" role="tab" data-sec="heldlinks">保留リンク{% set held_open = held|selectattr('state', 'ne', 'paid')|list %}{% if held_open %}<span class="badge">{{ held_open|length }}</span>{% endif %}</button>
 <button class="tab" role="tab" data-sec="reviews">実績</button>
 <button class="tab" role="tab" data-sec="box">意見箱{% if box_open %}<span class="badge">{{ box_open }}</span>{% endif %}</button>
 <button class="tab" role="tab" data-sec="ops">運用{% if ops.paused_count or ops.sale or ops.notice_on %}<span class="badge warn">{{ (ops.paused_count or 0) + (1 if ops.sale else 0) + (1 if ops.notice_on else 0) }}</span>{% endif %}</button>
@@ -200,6 +201,22 @@ table.price{width:100%;border-collapse:collapse;font-size:14px}.price td{padding
 </div></div></section>
 
 <!-- ===== 決済（PayPay・Kyash） ===== -->
+<section class="view" id="sec-heldlinks">
+<div class="card"><h2>保留になった PayPay リンク</h2>
+<p class="sub">今までに保留・受け取り待ち・受け取り失敗になった PayPay の送金リンクです。リンクは PayPay アプリで開けます（受け取ったら、その注文を「注文」タブで「支払い済みにする」）。
+この機能より前のリンクは、注文の記録が残っている分（およそ7日）だけ表示できます。</p>
+<p>{% if held_all %}<a class="btn" href="/admin#heldlinks">未払いのものだけ表示</a>{% else %}<a class="btn" href="/admin?held=all#heldlinks">支払い済みになったものも表示</a>{% endif %}</p>
+{% for h in held %}
+<div class="order {{ '' if h.state == 'paid' else 'warn' }}">
+<div class="top"><span class="chip {{ 'ok' if h.state == 'paid' else 'warn' }}">{{ '支払い済み' if h.state == 'paid' else ('手動受け取り' if h.manual else '保留・待ち') }}</span><span class="chip">{{ h.created_ja }}</span><span class="amt">{{ h.amount if h.amount is not none else '?' }}円</span></div>
+<div class="meta">注文番号 <code>{{ h.order_id }}</code>　注文の状態: {{ h.order_state_ja }}{% if h.sender %}　送った人: {{ h.sender }}{% endif %}</div>
+<div class="meta">PayPay: {{ h.last_status or '-' }}{% if h.accept_status %}　受取: {{ h.accept_status }}{% endif %}{% if h.message %}　説明: 「{{ h.message }}」{% endif %}</div>
+{% if h.url %}<div class="meta"><a class="btn {{ '' if h.state == 'paid' else 'pri' }}" href="{{ h.url }}" target="_blank" rel="noopener noreferrer">PayPayで開く</a> <code style="user-select:all;word-break:break-all">{{ h.url }}</code></div>
+{% else %}<div class="meta">リンクの記録がありません（この機能より前で、注文の記録も消えています）。</div>{% endif %}
+</div>
+{% else %}<div class="empty">{{ '保留になったリンクはありません' if held_all else '未払いの保留リンクはありません 🎉' }}</div>{% endfor %}
+</div></section>
+
 <section class="view" id="sec-paypay">
 <div class="card"><h2>受け付ける決済方法</h2>
 <p class="sub">オンにした方法のうち、受取用アカウントが接続済みのものだけがお客さんの支払い画面に出ます。お客さんが貼ったリンク（PayPay／Kyash）で、どちらで受け取るかは自動で決まります。オフにしても、受け付け済みの注文（保留中など）の確認は続けます。</p>

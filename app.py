@@ -2817,6 +2817,23 @@ def _admin_page(msg):
                                         and payments.provider_of(v.get("link_code")) == "paypay" else "")})
             if orders[-1]["manual"]:
                 orders[-1]["state_ja"] = "手動受け取り待ち"
+    held, held_all = [], request.args.get("held") == "all"
+    if unlocked:   # 保留になった PayPay リンク（今まで分）。注文に残っているリンクも台帳へ写してから並べる
+        try:
+            with _orders_lock:
+                codes = [o.get("link_code") for o in _orders.values() if o.get("link_code")]
+                live_states = {k: o["state"] for k, o in _orders.items()}
+                live_wait = {k: o.get("wait") for k, o in _orders.items()}
+            paypay_gateway.remember_links(codes)
+            for h in paypay_gateway.held_links(open_only=not held_all):
+                st = live_states.get(h["order_id"]) or h["order_state"]
+                h["order_state_ja"] = ("手動受け取り待ち" if st == "hold" and live_wait.get(h["order_id"]) == "manual"
+                                       else HISTORY_STATE_JA.get(st, st or "（記録なし）"))
+                h["created_ja"] = _jst(h["created"])
+                h["live"] = h["order_id"] in live_states
+                held.append(h)
+        except paypay_gateway.PayPayError:
+            held = []
     history, hist_user = [], (request.args.get("user", "") or "").strip()[:80]
     if unlocked:
         _reconcile_orders()
@@ -2927,7 +2944,7 @@ def _admin_page(msg):
     tfa = {"on": admin_2fa.enabled(), "waiting": not unlocked and _admin_2fa_waiting(),
            "setup": admin_2fa.pending("admin", site_config.SHOP_NAME) if unlocked and not admin_2fa.enabled() else None}
     return render_template_string(ADMIN_HTML, tfa=tfa, ops=ops, faq_shops=FAQ_SHOPS, coupons=coupons, reviews=reviews, box=box, box_open=sum(1 for b in box if not b["done"]), review_words="\n".join(review_extra_words()), review_stats=_review_stats() if unlocked else None, rp=rp, all_subs=SUBS, rp_text=rp_text, rp_cats=_compress(rp["cats"]) if rp["cats"] else "",
-                                  maint=_maint(), msg=msg, csrf=session["admin_csrf"], unlocked=unlocked, pp=pp, ky=ky, paym=paym, orders=orders,
+                                  maint=_maint(), msg=msg, csrf=session["admin_csrf"], unlocked=unlocked, pp=pp, ky=ky, paym=paym, orders=orders, held=held, held_all=held_all,
                                   history=history, hist_user=hist_user, dash=dash,
                                   prices=PRICES, price_labels=PRICE_LABELS, payments=PAYMENTS_ENABLED,
                                   coupon_min=COUPON_MIN, coupon_days=COUPON_DAYS)
