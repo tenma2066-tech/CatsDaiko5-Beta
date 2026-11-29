@@ -1955,7 +1955,34 @@ def admin():
     return _admin_page(msg)
 
 
+def _pp_egress_action(action: str) -> str:
+    """PayPay との通信の出口（プロキシ）を変える・確かめる。記録・画面にはユーザー名とパスワードを出さない。"""
+    try:
+        if action == "pp_egress_check":
+            ip = asyncio.run(paypay_gateway.egress_ip())
+            via = paypay_gateway.mask_proxy(paypay_gateway.egress()) or "サーバーから直接"
+            return f"PayPayとの通信は、いま {ip} から出ています（{via}）。"
+        url = request.form.get("proxy", "") if action == "pp_egress_save" else ""
+        if action == "pp_egress_save" and not url.strip():
+            return "プロキシのURLを入れてください（直接つなぐときは「サーバーから直接に戻す」）。"
+        if url.strip():
+            paypay_gateway.normalize_proxy(url)
+            ip = asyncio.run(paypay_gateway.egress_ip(via=url))   # 保存する前に、つながるか・どのIPになるかを確かめる
+        label = paypay_gateway.set_egress(url)
+        payments.forget()
+        if not label:
+            return "PayPayとの通信を、サーバーから直接（サーバーのIP）に戻しました。"
+        return (f"PayPayとの通信の出口を {label} にしました（外から見えるIP: {ip}）。"
+                "PayPayの接続が切れたら「PayPayの接続を更新」でログインし直してください。")
+    except paypay_gateway.PayPayError as exc:
+        return exc.message
+    except Exception:
+        _log_orders.exception("paypay egress action failed")
+        return "出口の設定を変えられませんでした。少し待ってからもう一度お試しください。"
+
+
 ADMIN_TAB = {"restart_save": "settings", "restart_official": "settings", "pp_login": "paypay", "pp_otp": "paypay", "pp_refresh": "paypay", "pp_recheck_all": "paypay",
+             "pp_egress_save": "paypay", "pp_egress_clear": "paypay", "pp_egress_check": "paypay",
              "ky_login": "paypay", "ky_verify": "paypay", "ky_refresh": "paypay", "ky_logout": "paypay", "paymethods_save": "paypay",
              "maint_save": "settings", "price_save": "settings", "review_hide": "reviews", "review_show": "reviews", "review_words_save": "reviews", "coupon_free_issue": "settings", "coupon_revoke": "settings", "tfa_begin": "settings", "tfa_confirm": "settings", "tfa_cancel": "settings", "tfa_disable": "settings", "box_done": "box", "box_undo": "box", "box_delete": "box", "order_recheck": "orders", "order_start": "orders",
              "order_paid": "orders", "order_dead": "orders", "order_hold": "orders"}
@@ -1977,6 +2004,7 @@ AUDIT_LABELS = {"login": "ログイン", "login_step1": "ログイン（1段目�
                 "coupon_free_issue": "無料クーポンを発行", "coupon_revoke": "クーポンを取り消し", "review_hide": "実績を非表示", "review_show": "実績を再表示",
                 "review_words_save": "実績に載せない言葉を変更", "box_done": "意見箱：対応済み", "box_undo": "意見箱：未対応に戻す", "box_delete": "意見箱：削除",
                 "backup_download": "バックアップをダウンロード", "pp_login": "PayPayにログイン", "pp_otp": "PayPayのSMS認証", "pp_refresh": "PayPayの接続を更新",
+                "pp_egress_save": "PayPayの通信の出口を変更", "pp_egress_clear": "PayPayの通信を直接に戻した", "pp_egress_check": "PayPayの通信の出口を確認",
                 "pp_recheck_all": "保留をまとめて再確認",
                 "ky_login": "Kyashにログイン", "ky_verify": "Kyashの確認リンクを入力", "ky_refresh": "Kyashの接続を更新", "ky_logout": "Kyashの接続を解除",
                 "paymethods_save": "決済方法の受付を変更", "restart_save": "初期垢作成を変更", "restart_official": "初期垢作成を公式の中身に",
@@ -2409,6 +2437,8 @@ def _admin_post(token):
         except Exception:
             _log_orders.exception("paypay refresh failed")
             msg = "PayPayの接続を更新できませんでした。少し待ってからもう一度お試しください。"
+    elif action in ("pp_egress_save", "pp_egress_clear", "pp_egress_check"):
+        msg = _pp_egress_action(action)
     elif action == "pp_recheck_all":
         with _orders_lock:
             targets = [k for k, o in sorted(_orders.items(), key=lambda kv: kv[1]["created"])
@@ -2709,6 +2739,11 @@ def _admin_page(msg):
             pp = paypay_gateway.status()
         except paypay_gateway.PayPayError as exc:
             msg = msg or exc.message
+        try:
+            pp = dict(pp, egress=paypay_gateway.mask_proxy(paypay_gateway.egress()), egress_env=not paypay_gateway.egress_saved()
+                      and bool(os.environ.get("PAYPAY_PROXY", "").strip()))
+        except paypay_gateway.PayPayError as exc:
+            pp = dict(pp, egress_error=exc.message)
         try:
             ky = kyash_gateway.status()
         except paypay_gateway.PayPayError as exc:
@@ -4856,7 +4891,7 @@ def _adopt_existing_link(order_id: str, order: dict) -> None:
 
 RECHECK_WAIT = ("temporary_hold", "link_blocked", "accept_uncertain", "accept_unconfirmed", "still_pending", "link_network", "link_check",
                 "rate_limited", "paypay_unavailable", "session_rejected", "login_required", "otp_required", "cookie_missing",
-                "oauth_rejected", "oauth_network", "oauth_response", "runtime_store", "account_unreadable", "missing_key", "invalid_key",
+                "oauth_rejected", "oauth_network", "oauth_response", "runtime_store", "account_unreadable", "missing_key", "invalid_key", "egress_unreadable",
                 "ky_network", "ky_unavailable", "ky_rate_limited", "ky_busy", "ky_login_required", "ky_verify_required", "ky_unconfirmed")
 # Kyash: 受け取りの結果を明細で確かめられていない（自動で確認を続ける）
 HOLDISH = ("temporary_hold", "accept_uncertain", "accept_unconfirmed", "ky_unconfirmed", "link_blocked")

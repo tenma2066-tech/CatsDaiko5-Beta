@@ -234,6 +234,17 @@ table.price{width:100%;border-collapse:collapse;font-size:14px}.price td{padding
 <button class="btn full" name="action" value="pp_refresh" data-confirm="保存済みの電話番号・パスワードでPayPayにログインし直します。SMS認証を求められることがあります。よろしいですか？">🔄 PayPayの接続を更新（ログインし直す）</button>
 </form>
 <a class="btn full" href="/admin?r={{ csp_nonce[:8] }}#paypay" style="display:flex;align-items:center;justify-content:center;text-decoration:none;color:var(--ink)">↻ 状態を表示し直す（何も送らない）</a>
+<h3 id="ppEgress">通信の出口（IP）</h3>
+<p class="sub">PayPay との通信（ログイン・リンク確認・受け取り）を、どのIPから出すかを決めます。プロキシを入れると、PayPay からはそのプロキシのIPに見えます。空のままならサーバーのIPで直接つなぎます。</p>
+<p><span class="chip {{ 'bad' if pp.egress_error else ('ok' if pp.egress else '') }}">{% if pp.egress_error %}{{ pp.egress_error }}{% elif pp.egress %}プロキシ経由：{{ pp.egress }}{% if pp.egress_env %}（環境変数 PAYPAY_PROXY）{% endif %}{% else %}サーバーから直接{% endif %}</span></p>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}">
+<label for="ppx">プロキシのURL（http:// ・ socks5:// など）</label>
+<input id="ppx" name="proxy" type="password" autocomplete="off" spellcheck="false" placeholder="socks5://ユーザー:パスワード@1.2.3.4:1080">
+<button class="btn pri full" name="action" value="pp_egress_save" data-confirm="このプロキシを通して外から見えるIPを確かめてから、PayPayとの通信をすべてそこへ切り替えます。IPが変わるとPayPayの接続が切れて、ログインし直し（SMS認証）が要ることがあります。よろしいですか？">出口をこのプロキシにする</button>
+<button class="btn full" name="action" value="pp_egress_check">🌐 いまの出口のIPを確かめる（PayPayには何も送らない）</button>
+<button class="btn full" name="action" value="pp_egress_clear" formnovalidate data-confirm="PayPayとの通信を、サーバーのIPで直接つなぐ形に戻します。よろしいですか？">サーバーから直接に戻す</button>
+</form>
+<p class="sub">入れたユーザー名・パスワードは暗号化して保存し、画面や操作の記録には出しません。</p>
 <p class="sub" style="margin-top:12px">初めて接続するとき・接続が切れたときは、① 電話番号とパスワードでログイン → ② SMS で届いた4桁のコードを入力、の順です。</p>
 <form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="pp_login">
 <h3>① ログイン</h3>

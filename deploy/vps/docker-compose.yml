@@ -11,6 +11,7 @@ services:
       PAYPAY_ENCRYPTION_KEY: ${PAYPAY_ENCRYPTION_KEY}
       PAYPAY_DATA_DIR: /data/paypay
       PAYPAY_LEDGER_PATH: /data/paypay/payments.sqlite3
+      PAYPAY_PROXY: ${PAYPAY_PROXY:-}  # 任意：PayPay との通信の出口（管理画面で保存した値が優先）
       TSUM_DATA_DIR: /data/tsum       # ツムツム代行の作業用（引き継ぎ情報の控え・バージョンのキャッシュ）
       PUNI_DATA_DIR: /data/puni       # ぷにぷに代行の作業用（udkey・ログ・マスタのキャッシュ）
       # Q&Aチャットの AI回答を使うなら、/opt/catsdaiko/.env に ANTHROPIC_API_KEY=sk-ant-... を書く。

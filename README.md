@@ -41,7 +41,7 @@
 | `app.py` | サーバー本体。画面・注文・支払い・実行枠・管理画面。先頭に目次があります |
 | `site_config.py` | 店名・問い合わせ先など、お店ごとに変わる値（環境変数で上書き） |
 | `pricing.py` | 料金の計算。料金そのものは管理画面で変えられる（`PRICES`） |
-| `paypay_gateway.py` | PayPay とのやり取り・台帳（SQLite）・クーポン・暗号化保存 |
+| `paypay_gateway.py` | PayPay とのやり取り・台帳（SQLite）・クーポン・暗号化保存・通信の出口（プロキシ。管理画面の「PayPay 受取アカウント」→「通信の出口（IP）」） |
 | `engine.py` `save_audit.py` `save_repair.py` | にゃんこのセーブ編集・検査・修復 |
 | `tsum_service.py` `puni_service.py` | ツムツム・ぷにぷにのメニュー定義と実行 |
 | `qa_bot.py` | Q&A チャット（Claude API） |

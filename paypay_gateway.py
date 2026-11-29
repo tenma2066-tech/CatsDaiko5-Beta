@@ -45,6 +45,7 @@ RECEIVED_STATUSES = {"SUCCESS", "COMPLETED"}
 CANCELLED_STATUSES = {"CANCELED", "CANCELLED", "REJECTED", "REFUNDED", "FAILED"}
 _ROOT = Path(os.environ.get("PAYPAY_DATA_DIR", "instance/paypay")).resolve()
 _ACCOUNT_FILE = _ROOT / "account.enc"
+_EGRESS_FILE = _ROOT / "egress.enc"   # PayPay との通信の出口（プロキシURL・暗号化して保存）
 _LEDGER_FILE = Path(os.environ.get("PAYPAY_LEDGER_PATH", str(_ROOT / "payments.sqlite3")))
 _LOCK = threading.Lock()
 _pending_otp: dict = {}
@@ -104,6 +105,143 @@ def _load_account():
     except Exception:
         raise PayPayError("account_unreadable", "保存済みPayPay認証情報を読み取れません。") from None
 
+# ---- PayPay との通信の出口（IP）------------------------------------------------
+# 管理画面で決めたプロキシ（無ければ環境変数 PAYPAY_PROXY）を、PayPay への通信すべて
+# （ログイン・リンク確認・受け取り）に使う。設定したのに読めないときは直結に戻さず止める
+# （サーバーのIPが黙って出てしまわないように）。
+PROXY_SCHEMES = ("http", "https", "socks4", "socks5", "socks5h")
+IP_CHECK_URL = "https://api.ipify.org"
+
+
+def normalize_proxy(url: str) -> str:
+    """プロキシURLを確かめて整える（例: socks5://user:pass@1.2.3.4:1080 ／ http://host:8080）。"""
+    raw = (url or "").strip()
+    if not raw:
+        return ""
+    if "://" not in raw:
+        raw = "http://" + raw
+    try:
+        u = urlsplit(raw)
+        port = u.port
+    except ValueError:
+        raise PayPayError("bad_proxy", "プロキシのポート番号が正しくありません。") from None
+    if u.scheme.lower() not in PROXY_SCHEMES:
+        raise PayPayError("bad_proxy", "プロキシは http:// ・ https:// ・ socks4:// ・ socks5:// のどれかで入れてください。")
+    if not u.hostname or not port or u.path not in ("", "/") or u.query or u.fragment or any(c.isspace() for c in raw):
+        raise PayPayError("bad_proxy", "プロキシは「方式://ホスト:ポート」の形で入れてください（例: socks5://ユーザー:パスワード@1.2.3.4:1080）。")
+    return raw.rstrip("/")
+
+
+def mask_proxy(url: str | None) -> str:
+    """画面・記録用。ユーザー名とパスワードは出さない。"""
+    if not url:
+        return ""
+    u = urlsplit(url)
+    host = f"[{u.hostname}]" if u.hostname and ":" in u.hostname else u.hostname
+    return f"{u.scheme}://{'***@' if u.username or u.password else ''}{host}:{u.port}"
+
+
+def set_egress(url: str | None) -> str:
+    """出口を保存する（空なら、サーバーのIPで直接つなぐ）。保存した値（隠した形）を返す。"""
+    clean = normalize_proxy(url or "")
+    raw = _cipher().encrypt(json.dumps({"proxy": clean, "at": int(time.time())}).encode())
+    if github_runtime_store.enabled():
+        try:
+            github_runtime_store.write_blob("paypay/egress.enc", raw)
+        except github_runtime_store.RuntimeStoreError as exc:
+            raise PayPayError("runtime_store", str(exc)) from exc
+    else:
+        _ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd, temp = tempfile.mkstemp(prefix=".egress-", dir=_ROOT)
+        try:
+            os.chmod(temp, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                f.write(raw); f.flush(); os.fsync(f.fileno())
+            os.replace(temp, _EGRESS_FILE)
+        finally:
+            if os.path.exists(temp):
+                os.unlink(temp)
+    return mask_proxy(clean)
+
+
+def egress_saved() -> bool:
+    """管理画面で出口を保存したことがあるか（直接に戻した場合も含む）。"""
+    try:
+        return bool(github_runtime_store.read_blob("paypay/egress.enc", _EGRESS_FILE))
+    except github_runtime_store.RuntimeStoreError:
+        return True
+
+
+def egress() -> str | None:
+    """いま使う出口（プロキシURL）。None ならサーバーのIPで直接つなぐ。"""
+    try:
+        raw = github_runtime_store.read_blob("paypay/egress.enc", _EGRESS_FILE)
+    except github_runtime_store.RuntimeStoreError as exc:
+        raise PayPayError("egress_unreadable", "PayPayの通信の出口の設定を読めません。") from exc
+    if raw:
+        try:
+            data = json.loads(_cipher().decrypt(raw))
+            return normalize_proxy(data.get("proxy") or "") or None
+        except PayPayError as exc:
+            if exc.code == "bad_proxy":
+                raise PayPayError("egress_unreadable", "PayPayの通信の出口の設定を読めません。") from None
+            raise
+        except Exception:
+            raise PayPayError("egress_unreadable", "PayPayの通信の出口の設定を読めません。管理画面で入れ直してください。") from None
+    env = os.environ.get("PAYPAY_PROXY", "").strip()
+    if env:
+        try:
+            return normalize_proxy(env)
+        except PayPayError:
+            raise PayPayError("egress_unreadable", "環境変数 PAYPAY_PROXY の形が正しくありません。") from None
+    return None
+
+
+def _session(via: str | None = None, **kwargs) -> aiohttp.ClientSession:
+    """PayPay へつなぐセッション。出口のプロキシが決まっていれば、それを通す（via は保存前の試し用）。"""
+    proxy = normalize_proxy(via) if via else egress()
+    if proxy:
+        rdns = proxy.lower().startswith("socks5h://")
+        url = "socks5://" + proxy.split("://", 1)[1] if rdns else proxy
+        kwargs["connector"] = _proxy_connector_class().from_url(url, rdns=True if rdns else None)
+    return aiohttp.ClientSession(**kwargs)
+
+
+_PROXY_CONNECTOR = None
+
+
+def _proxy_connector_class():
+    """プロキシにつながらないときも、ふつうの通信エラー（aiohttp.ClientConnectionError）として扱う
+    （そのままだと aiohttp_socks 独自の例外になり、「通信エラー・あとで再確認」に入らない）。"""
+    global _PROXY_CONNECTOR
+    if _PROXY_CONNECTOR is None:
+        import aiohttp_socks
+
+        class _Connector(aiohttp_socks.ProxyConnector):
+            async def connect(self, *args, **kwargs):
+                try:
+                    return await super().connect(*args, **kwargs)
+                except (aiohttp_socks.ProxyError, aiohttp_socks.ProxyConnectionError, aiohttp_socks.ProxyTimeoutError) as exc:
+                    raise aiohttp.ClientConnectionError(f"proxy: {type(exc).__name__}") from exc
+        _PROXY_CONNECTOR = _Connector
+    return _PROXY_CONNECTOR
+
+
+async def egress_ip(via: str | None = None) -> str:
+    """いまの出口（via を渡したらそのプロキシ）から外に見えるIP（確認用。PayPay には何も送らない）。"""
+    try:
+        async with _session(via, timeout=aiohttp.ClientTimeout(total=20)) as session:
+            async with session.get(IP_CHECK_URL) as r:
+                text = (await r.text()).strip()
+    except PayPayError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise PayPayError("egress_failed", f"出口のプロキシにつながりません（{type(exc).__name__}）。URL・ポート・ユーザー名・パスワードを確かめてください。") from None
+    if r.status != 200 or not re.fullmatch(r"[0-9a-fA-F:.]{3,45}", text):
+        raise PayPayError("egress_failed", "出口のIPを確かめられませんでした。")
+    return text
+
+
 def status():
     account = _load_account()
     valid = bool(account and float(account.get("expires_at", 0)) > time.time() + 60
@@ -124,7 +262,7 @@ async def _oauth(payload: dict, referer: str, cookies: dict | None = None):
     from yarl import URL
     timeout = aiohttp.ClientTimeout(total=25)
     try:
-        async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with _session(timeout=timeout) as session:
             if cookies:
                 session.cookie_jar.update_cookies(cookies, response_url=URL("https://www.paypay.ne.jp/"))
             async with session.post(TOKEN_ENDPOINT, json=payload,
@@ -471,7 +609,7 @@ async def _receive_once(code: str, amount: int, purchase_id: str, force_login: b
         referer=f"https://www.paypay.ne.jp/app/p2p/{code}?pid=SMS&link_key={code}&af_dp=paypay%3A%2F%2Fpending%2Fdetail%3Fsource%3Dsns_link"
         headers=_headers(referer)
         timeout=aiohttp.ClientTimeout(total=25)
-        async with aiohttp.ClientSession(timeout=timeout,headers=headers,cookies={"token":account["session_cookie"]}) as session:
+        async with _session(timeout=timeout,headers=headers,cookies={"token":account["session_cookie"]}) as session:
             try:
                 async with session.get(LINK_CHECK_ENDPOINT,params={"verificationCode":code,"client_uuid":account["uuid"]}) as r:
                     if r.status == 404:
@@ -550,7 +688,7 @@ async def _confirm_once(code: str, purchase_id: str, amount: int | None, force_l
         account = await _fresh_account(force=force_login)
         referer = f"https://www.paypay.ne.jp/app/p2p/{code}?pid=SMS&link_key={code}&af_dp=paypay%3A%2F%2Fpending%2Fdetail%3Fsource%3Dsns_link"
         timeout = aiohttp.ClientTimeout(total=25)
-        async with aiohttp.ClientSession(timeout=timeout, headers=_headers(referer), cookies={"token": account["session_cookie"]}) as session:
+        async with _session(timeout=timeout, headers=_headers(referer), cookies={"token": account["session_cookie"]}) as session:
             try:
                 async with session.get(LINK_CHECK_ENDPOINT, params={"verificationCode": code, "client_uuid": account["uuid"]}) as r:
                     if r.status in (401, 403):
