@@ -317,12 +317,12 @@ HTTP {{ d.http if d.http is not none else '-' }}／resultCode {{ d.rc or '-' }}{
 {% if mob.connected %}
 <div style="margin-top:12px;padding:10px 12px;border:2px solid var(--line);border-radius:12px">
 <p style="font-weight:800;margin:0 0 4px">請求リンク方式でお客さんから受け取る{% if paym.billing %}<span class="chip ok">オン</span>{% else %}<span class="chip">オフ</span>{% endif %}</p>
-<p class="sub" style="margin:0 0 8px">オンにすると、お客さんの注文画面に「請求リンクで払う」が<b>追加</b>されます（従来の送金リンク貼り付けはそのまま残ります）。お客さんは請求リンクに払い、取引番号を入れて進みます。<b>※まだ実地未確認。</b>別アカウントでの支払い確認を先におすすめします。</p>
+<p class="sub" style="margin:0 0 8px">オンにすると、お客さんの支払いは<b>請求リンク方式だけ</b>になります（PayPayの送金リンク貼り付けは出なくなります）。お客さんは請求リンクに払い、取引番号を入れて進みます。<b>※まだ実地未確認。</b>別アカウントでの支払い確認を先におすすめします。Kyash を併用中の場合、この間は Kyash も出ません。</p>
 <form method="post"><input type="hidden" name="csrf" value="{{ csrf }}">
 {% if paym.billing %}<input type="hidden" name="on" value="0">
 <button class="btn full" name="action" value="pp_billing_mode" formnovalidate data-confirm="請求リンク方式（お客さんの注文での利用）をオフにしますか？">🔴 請求リンク方式をオフにする</button>
 {% else %}<input type="hidden" name="on" value="1">
-<button class="btn pri full" name="action" value="pp_billing_mode" formnovalidate data-confirm="請求リンク方式を、お客さんの注文でも使えるようにします（追加）。よろしいですか？">🟢 請求リンク方式をオンにする（追加）</button>{% endif %}
+<button class="btn pri full" name="action" value="pp_billing_mode" formnovalidate data-confirm="お客さんの支払いを請求リンク方式だけにします（送金リンク貼り付けは出なくなります）。よろしいですか？">🟢 請求リンク方式をオンにする（送金リンクは隠す）</button>{% endif %}
 </form></div>
 <details style="margin-top:10px"><summary class="sub" style="cursor:pointer">請求リンク方式を試す（受け取りPOSTを使わない・新方式）</summary>
 <p class="sub" style="margin-top:8px">お店が請求リンクを作り、お客さんがそれに払い、お店は取引履歴で照合します（S9999 を避けられる見込み）。ここは動作確認用です。</p>

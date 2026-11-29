@@ -2073,9 +2073,10 @@ def _pp_mobile_action(action: str) -> str:
             want = f.get("on") == "1"
             payments.set_switches(payments.switches(), paypay_billing_on=want)
             if want:
-                return ("請求リンク方式を「お客さんの注文でも使える」ようにしました（追加）。従来の送金リンク貼り付けはそのまま残ります。"
-                        "お客さんは注文画面で請求リンクを受け取って払い、取引番号を入れて進めます。※この方式はまだ実地未確認なので、別アカウントでの支払い確認を先におすすめします。")
-            return "請求リンク方式（お客さんの注文での利用）をオフにしました。受け取りは従来どおりです。"
+                return ("請求リンク方式をオンにしました。お客さんの支払いは請求リンク方式だけになります"
+                        "（PayPayの送金リンク貼り付けは出なくなります）。お客さんは請求リンクに払って取引番号を入れて進めます。"
+                        "※まだ実地未確認なので、別アカウントでの支払い確認を先におすすめします。Kyash を併用している場合、この間は Kyash も出ません。")
+            return "請求リンク方式をオフにしました。お客さんの支払いは元の送金リンク貼り付けに戻ります。"
         if action == "pp_mobile_verify":
             res = asyncio.run(paypay_gateway.mobile_verify())
             if res["ok"]:
