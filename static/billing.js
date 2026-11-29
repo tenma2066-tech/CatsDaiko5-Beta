@@ -2,6 +2,7 @@
 /* 請求リンク方式のお客さん側UI（共有）。data-billing="1"（＝管理でオン＋PayPay可＋モバイル接続）のときだけ動く。
    オンのときは、新規の支払い画面から「元の送金リンク貼り付け」を隠し、請求リンク方式だけにする。
    実際の確認(/pay)は各ページの payNow(null, 取引番号) に委譲するので、成功・保留・エラー表示は再利用される。
+   見た目はお店のテーマ変数（--ink/--soft/--line/--accent/--muted/--panel/--bad）に揃える（4ページ共通・ダーク対応）。
    CSP の都合でインラインの onclick は使わず addEventListener で配線する。 */
 (function () {
   var tag = document.currentScript;
@@ -23,39 +24,80 @@
     saved = {};
   }
 
+  /* お店のテーマ変数を使ったスコープCSS（#billWrap 配下だけ）。クラス名に依存せず、全ページで同じ見た目になる。 */
+  function injectStyle() {
+    if (byId("billStyle")) return;
+    var css =
+      "#billWrap{margin-top:8px}" +
+      "#billWrap .bnote{margin:0 0 10px;padding:10px 12px;border:2px solid var(--line,#17181c);border-radius:12px;background:var(--soft,#f1f4f8);font-size:13.5px;line-height:1.6;color:var(--ink,#17181c)}" +
+      "#billWrap .bnote b{color:var(--ink,#17181c)}" +
+      "#billWrap .bhead{display:block;font-weight:800;font-size:14px;margin-bottom:3px}" +
+      "#billWrap .bsteps{margin:10px 0;padding:10px 12px 10px 30px;border-radius:12px;background:var(--soft,#f1f4f8);font-size:13.5px;line-height:1.8;color:var(--ink,#17181c)}" +
+      "#billWrap .bsteps li{margin:1px 0}" +
+      "#billWrap .blabel{display:block;font-size:13px;font-weight:700;color:var(--muted,#5b6472);margin:12px 0 4px}" +
+      "#billWrap .binput{width:100%;box-sizing:border-box;padding:11px 12px;font-size:15px;border:2px solid var(--line,#17181c);border-radius:10px;background:var(--panel,#fff);color:var(--ink,#17181c)}" +
+      "#billWrap .binput[readonly]{font-size:13.5px;color:var(--muted,#5b6472)}" +
+      "#billWrap .brow{display:flex;gap:8px;margin:8px 0;flex-wrap:wrap}" +
+      "#billWrap .bbtn{min-height:44px;padding:11px 12px;border:2px solid var(--line,#17181c);border-radius:10px;background:var(--panel,#fff);color:var(--ink,#17181c);font-size:15px;font-weight:700;cursor:pointer;box-shadow:0 2px 0 var(--line,#17181c);text-align:center;text-decoration:none;display:inline-flex;align-items:center;justify-content:center}" +
+      "#billWrap .bbtn:active{transform:translateY(1px);box-shadow:0 1px 0 var(--line,#17181c)}" +
+      "#billWrap .bbtn.bopen{flex:2;min-width:150px;background:#ff0033;border-color:#ff0033;color:#fff}" +
+      "#billWrap .bbtn.bcopy{flex:1;min-width:110px}" +
+      "#billWrap .bbtn.bgo{width:100%;margin-top:12px;background:var(--accent,#ffc42e);border-color:var(--line,#17181c);color:#17181c;font-weight:800}" +
+      "#billWrap .bbtn.bretry{width:100%;margin-top:8px}" +
+      "#billWrap .bsub{font-size:12.5px;color:var(--muted,#5b6472);margin:6px 0 0;line-height:1.6}" +
+      "#billWrap .berr{margin:8px 0 0;padding:10px 12px;border:2px solid var(--bad,#d93636);border-radius:10px;font-size:13.5px;line-height:1.5;color:var(--ink,#17181c)}" +
+      "#billWrap .berr b{display:block;color:var(--bad,#d93636)}" +
+      "#billWrap .bloading{font-size:13px;color:var(--muted,#5b6472);padding:6px 0}";
+    var st = document.createElement("style");
+    st.id = "billStyle";
+    st.textContent = css;
+    document.head.appendChild(st);
+  }
+
   function build() {
     var panel = byId("payPanel");
     if (!panel) return null;
+    injectStyle();
     var anchor = byId("payLinkField");
     var host = (anchor && anchor.parentNode) || panel.querySelector(".inner") || panel;
     var wrap = document.createElement("div");
     wrap.id = "billWrap";
     wrap.hidden = true;
-    wrap.style.cssText = "margin-top:6px";
     wrap.innerHTML =
-      '<p style="font-size:14px;font-weight:800;margin:0 0 6px">PayPayの請求リンクで支払い</p>' +
-      '<div id="billLoading" style="font-size:13px;color:#666">請求リンクを準備しています…</div>' +
+      '<div class="bnote"><span class="bhead">💳 お支払い方法が新しくなりました</span>' +
+        'PayPayの<b>請求リンク</b>でお支払いください。お店が発行するリンクに <b class="byen">0円</b> を払って、' +
+        '最後に<b>「取引番号」</b>を入れると、<b>自動で入金を確認</b>して処理を始めます。</div>' +
+      '<div class="bloading" id="billLoading">請求リンクを準備しています…</div>' +
       '<div id="billArea" hidden>' +
-        '<p style="font-size:13px;margin:0 0 6px">下のリンクをPayPayで開いて<b id="billYen">0円</b>を支払い、PayPayの取引詳細に出る「取引番号（注文ID）」を下に入れて確認してください。</p>' +
-        '<input id="billLink" readonly style="width:100%;box-sizing:border-box;padding:10px;font-size:14px;border:2px solid rgba(128,128,128,.4);border-radius:10px;background:#fff;color:#111">' +
-        '<div style="display:flex;gap:8px;margin:8px 0;flex-wrap:wrap">' +
-          '<a id="billOpen" target="_blank" rel="noopener" style="flex:2;min-width:140px;box-sizing:border-box;padding:12px;border-radius:10px;border:2px solid #ff0033;background:#ff0033;color:#fff;text-align:center;text-decoration:none;font-weight:800">PayPayで開いて払う</a>' +
-          '<button type="button" id="billCopy" style="flex:1;min-width:110px;padding:12px;border-radius:10px;border:2px solid #0a84ff;background:#fff;color:#0a84ff;font-weight:700">リンクをコピー</button>' +
+        '<ol class="bsteps">' +
+          '<li>下の<b>「PayPayで開いて払う」</b>を押す（またはリンクをコピーしてPayPayで開く）</li>' +
+          '<li><b class="byen">0円</b>を支払う（金額はそのままでOK）</li>' +
+          '<li>支払い後、PayPayの<b>取引詳細</b>に出る<b>「取引番号」</b>をコピー</li>' +
+          '<li>その番号を下に貼り付けて<b>「払いました」</b>を押す</li>' +
+        '</ol>' +
+        '<span class="blabel">請求リンク</span>' +
+        '<input id="billLink" class="binput" readonly>' +
+        '<div class="brow">' +
+          '<a id="billOpen" class="bbtn bopen" target="_blank" rel="noopener">PayPayで開いて払う</a>' +
+          '<button type="button" id="billCopy" class="bbtn bcopy">リンクをコピー</button>' +
         '</div>' +
-        '<label for="billNo" style="display:block;font-size:13px;font-weight:700;margin-top:6px">払ったあとの取引番号（注文ID）</label>' +
-        '<input id="billNo" autocomplete="off" spellcheck="false" placeholder="PayPayの取引詳細に出る番号" style="width:100%;box-sizing:border-box;padding:10px;font-size:15px;border:2px solid rgba(128,128,128,.4);border-radius:10px">' +
-        '<p id="billErr" style="color:#d00;font-size:13px;min-height:1.2em;margin:6px 0"></p>' +
-        '<button type="button" id="billGo" style="width:100%;box-sizing:border-box;padding:12px;border-radius:10px;border:2px solid #16a34a;background:#16a34a;color:#fff;font-weight:800;font-size:15px">払いました（確認する）</button>' +
+        '<span class="blabel">払ったあとの取引番号</span>' +
+        '<input id="billNo" class="binput" autocomplete="off" spellcheck="false" inputmode="latin" placeholder="PayPayの取引詳細に出る番号">' +
+        '<p class="bsub">取引番号の見つけ方：PayPayアプリ →「残高」または「取引履歴」→ この支払いをタップ → 画面に出る<b>取引番号（英数字）</b>。</p>' +
+        '<div id="billErr" class="berr" role="alert" hidden><b>確認できませんでした</b><span id="billErrMsg"></span></div>' +
+        '<button type="button" id="billGo" class="bbtn bgo">払いました（確認する）</button>' +
       '</div>' +
-      '<div id="billFail" hidden style="margin-top:6px"><p id="billFailMsg" style="color:#d00;font-size:13px;margin:0 0 6px"></p>' +
-        '<button type="button" id="billRetry" style="width:100%;box-sizing:border-box;padding:10px;border-radius:10px;border:2px solid #0a84ff;background:#fff;color:#0a84ff;font-weight:700">もう一度、請求リンクを作る</button></div>';
+      '<div id="billFail" hidden>' +
+        '<div class="berr"><b>請求リンクを作れませんでした</b><span id="billFailMsg"></span></div>' +
+        '<button type="button" id="billRetry" class="bbtn bretry">もう一度、請求リンクを作る</button>' +
+      '</div>';
     host.appendChild(wrap);
     return {
       wrap: wrap, loading: wrap.querySelector("#billLoading"), area: wrap.querySelector("#billArea"),
       link: wrap.querySelector("#billLink"), copy: wrap.querySelector("#billCopy"), open: wrap.querySelector("#billOpen"),
-      no: wrap.querySelector("#billNo"), err: wrap.querySelector("#billErr"), go: wrap.querySelector("#billGo"),
-      yen: wrap.querySelector("#billYen"), fail: wrap.querySelector("#billFail"), failMsg: wrap.querySelector("#billFailMsg"),
-      retry: wrap.querySelector("#billRetry")
+      no: wrap.querySelector("#billNo"), err: wrap.querySelector("#billErr"), errMsg: wrap.querySelector("#billErrMsg"),
+      go: wrap.querySelector("#billGo"), yens: wrap.querySelectorAll(".byen"),
+      fail: wrap.querySelector("#billFail"), failMsg: wrap.querySelector("#billFailMsg"), retry: wrap.querySelector("#billRetry")
     };
   }
 
@@ -63,15 +105,20 @@
     return fetch(url, { method: "POST", cache: "no-store", headers: { "Content-Type": "application/json" }, body: "{}" });
   }
 
+  function setYen() {
+    var t = yen(ctx.amount);
+    for (var i = 0; i < els.yens.length; i++) els.yens[i].textContent = t;
+  }
+
   function showLink(link) {
     ctx.link = link; ctx.linkOrder = ctx.order;
-    els.link.value = link; els.open.href = link; els.yen.textContent = yen(ctx.amount);
+    els.link.value = link; els.open.href = link; setYen();
     els.loading.hidden = true; els.fail.hidden = true; els.area.hidden = false;
   }
 
   async function fetchLink() {
     if (ctx.link && ctx.linkOrder === ctx.order) { showLink(ctx.link); return; }   /* 同じ注文は作り直さない */
-    els.area.hidden = true; els.fail.hidden = true; els.loading.hidden = false; els.err.textContent = "";
+    els.area.hidden = true; els.fail.hidden = true; els.loading.hidden = false; els.err.hidden = true;
     try {
       var r = await post("/api/orders/" + ctx.order + "/billing");
       var j = await r.json();
@@ -98,8 +145,11 @@
     });
     els.go.addEventListener("click", function () {
       var no = els.no.value.trim();
-      if (no.length < 6) { els.err.textContent = "PayPayの取引番号（注文ID）を入れてください。"; return; }
-      els.err.textContent = "";
+      if (no.length < 6) {
+        els.errMsg.textContent = "PayPayの取引番号を入れてください（取引詳細に出る英数字の番号です）。";
+        els.err.hidden = false; els.no.focus(); return;
+      }
+      els.err.hidden = true;
       if (ctx.onConfirm) ctx.onConfirm(no);
     });
   }
@@ -110,7 +160,7 @@
       if (!ON || !els) return;
       ctx.order = order; ctx.amount = amount; ctx.onConfirm = onConfirm;
       els.copy.textContent = "リンクをコピー";
-      els.no.value = ""; els.err.textContent = "";
+      els.no.value = ""; els.err.hidden = true;
       if (fresh) {
         hideOriginal();              /* 新規の支払いでは、元の送金リンク貼り付けを消して請求式だけにする */
         els.wrap.hidden = false;
