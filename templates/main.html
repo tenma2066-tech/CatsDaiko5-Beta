@@ -771,7 +771,7 @@ details.more > summary small{font-size:12.5px;color:var(--muted)}
     <details><summary>BANされませんか？</summary><p>アイテムの多くは問題が起きにくいものですが、絶対ではありません。猫缶・レアチケなどは特に注意が必要な項目なので、気になる方は選ばないでください。心配な場合は、検査と修復を行う「バン保証」もご利用ください。</p></details>
     <details><summary>失敗したらどうなりますか？</summary><p>お支払いはそのまま有効です。再送金なしで、もう一度実行できます。それでも解決しないときは、注文番号を添えて {% if shop_x %}<a href="{{ contact_url }}" target="_blank" rel="noopener">X（@{{ shop_x }}）</a>{% else %}お店{% endif %} にご連絡ください。</p></details>
     <details><summary>リンクがエラーになる</summary><p>金額が違う・パスコード付き・期限切れ・受け取り済みのリンクは使えません。金額を確認して、新しいリンクを作り直してください。</p></details>
-    <details><summary>「保留」になった</summary><p>PayPay側の安全確認です。送金した方のPayPayアプリに届く確認（承認）の通知、または取引履歴のその送金から、保留を解除してください。解除されると、サーバーが自動で確認して実行します（画面を閉じていても大丈夫です）。あとで同じブラウザで開くと、結果の引継ぎコードが表示されます。同じリンクを送り直したり、再送金したりしないでください。</p></details>
+    <details><summary>「保留」になった</summary><p>PayPay側の安全確認です（お金はまだお店に届いていません）。解除のしかた：①送金リンクを作った方のスマホで PayPay アプリを開く ②PayPay から届いた通知（お知らせ）か「取引履歴」から、その送金を開く ③画面の案内に沿って送金を確認（承認）し、保留を解除する。解除されると、サーバーが自動で確認して実行します（画面を閉じていても大丈夫です）。あとで同じブラウザで開くと、結果の引継ぎコードが表示されます。同じリンクを送り直したり、再送金したりしないでください。</p></details>
     <details><summary>支払ったあとに「待機枠がいっぱい」と出た</summary><p>支払いは完了しています。もう一度ボタンを押せば、再送金なしで開始できます（支払い済みの注文は7日間残ります）。</p></details>
     <details><summary>支払い画面を閉じてしまった・別の端末で続けたい</summary><p>同じブラウザなら、「① メニュー」画面の上に「未完了の注文」が出るので「支払い画面を開く」を押してください。別の端末やブラウザでは、下の欄に注文番号を入れて再開できます。</p>
       <div class="tools"><input type="text" id="claimNo" placeholder="注文番号" autocomplete="off" autocapitalize="off" spellcheck="false"><button type="button" class="btn" id="claimGo">再開</button></div></details>
@@ -818,6 +818,7 @@ details.more > summary small{font-size:12.5px;color:var(--muted)}
 <div class="toast" id="toast" hidden></div>
 
 <script src="/static/paymethods.js?v=1" data-methods="{{ pay_methods() }}"></script>
+<script src="/static/holdguide.js?v=1"></script>
 <script src="/static/review.js?v=4"></script>
 <script>
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
@@ -1820,7 +1821,7 @@ const PAY_MSG={
   link_not_found:['リンクが見つかりません','リンクが間違っているか、取り消されています。新しく作り直してください。'],
   amount_mismatch:['金額が違います','表示の金額ちょうどで、新しい送金リンクを作ってください（古いリンクは使えません）。'],
   link_restricted:['パスコード付きのリンクは使えません','パスコードなしで送金リンクを作り直してください。'],
-  link_blocked:['PayPay側で保留中のリンクです','PayPayアプリで保留を解除してから、もう一度ボタンを押してください（再送金は不要です）。'],
+  link_blocked:['PayPay側で保留中のリンクです','送金した方のPayPayアプリで保留を解除してください。解除されると自動で確認して実行します（もう一度押したり、再送金したりする必要はありません）。下の「保留の解除のしかた」を見てください。'],
   updating:['アップデート中です','自動で続きます。このままお待ちください。'],
   maintenance:['メンテナンス中です','新規のご注文は、作業が終わるまでお待ちください。'],
   expired:['リンクの期限切れ','新しい送金リンクを作り直してください。'],
@@ -1879,6 +1880,7 @@ function openPay(id,amount,breakdown,skipped,state){
 }
 let holdTimer=null, holdTries=0;
 function setHold(on){
+  if(window.HoldGuide){ if(on) HoldGuide.show($('#payInfo')); else HoldGuide.hide(); }   /* 保留の解除のしかた */
   $('#payLinkField').hidden=on; $('#payGo').textContent=on?'今すぐ確認する':'支払って実行する'; $('#paySteps').hidden=on;
   if(on) $('#payInfo').textContent='保留中です。送金した方がアプリで保留を解除（承認）する（Kyashは明細に反映される）と、自動で確認して実行します。同じリンクを送り直したり、再送金したりしないでください。この画面を閉じても、サーバーが確認を続けます。あとで同じブラウザで開けば、結果（引継ぎコード）を見られます。';
   $('#payCancel').textContent=on?'閉じる（確認は続きます）':'やめる';
@@ -1886,7 +1888,7 @@ function setHold(on){
   if(holdTimer) return; /* すでに自動確認中（回数は引き継ぐ） */
   holdTimer=setInterval(()=>{ if(!payOrder||payDead||$('#payPanel').hidden||++holdTries>20){ clearInterval(holdTimer); holdTimer=null; if(holdTries>20) $('#payInfo').textContent='保留の解除を待っています。サーバーが引き続き自動で確認します（この画面は閉じても大丈夫です）。解除したあとすぐ進めたいときは「今すぐ確認する」を押してください。'; return; } if(!$('#payGo').disabled) $('#payGo').click(); },45000);
 }
-function closePay(){ setTimeout(loadResume,300); clearInterval(holdTimer); holdTimer=null; payOrder=null; $('#payPanel').hidden=true; document.body.style.overflow=''; }
+function closePay(){ if(window.HoldGuide) HoldGuide.hide(); setTimeout(loadResume,300); clearInterval(holdTimer); holdTimer=null; payOrder=null; $('#payPanel').hidden=true; document.body.style.overflow=''; }
 $('#payCancel').addEventListener('click',()=>{ closePay(); show('confirm'); });
 $('#payLink').addEventListener('keydown',e=>{ if(e.key==='Enter'){ e.preventDefault(); $('#payGo').click(); } });
 $('#payGo').addEventListener('click',async()=>{
@@ -2040,7 +2042,7 @@ async function loadResume(quiet){
       show('status'); openDone({result:saved.result,clone:saved.clone,coupon:saved.coupon_issued}); keepResult('o:'+saved.order,{result:saved.result,clone:saved.clone});
     }
     // 支払い画面を開いている注文が「支払い済み」になった → その場で開始ボタンに切り替える
-    if(payOrder){ const me=list.find(o=>o.order===payOrder); if(me&&me.state==='paid'&&!$('#payPanel').hidden&&$('#payGo').textContent!=='支払い済み・実行を開始'){ payDead=false; clearInterval(holdTimer); holdTimer=null; $('#payLinkField').hidden=true; $('#paySteps').hidden=true; $('#payGo').disabled=false; $('#payGo').textContent='支払い済み・実行を開始'; $('#payErr').hidden=true; $('#payInfo').textContent='お支払いが確認できました。ボタンを押すと実行を開始します（再送金は不要です）。'; } }
+    if(payOrder){ const me=list.find(o=>o.order===payOrder); if(me&&me.state==='paid'&&!$('#payPanel').hidden&&$('#payGo').textContent!=='支払い済み・実行を開始'){ payDead=false; clearInterval(holdTimer); holdTimer=null; if(window.HoldGuide) HoldGuide.hide(); $('#payLinkField').hidden=true; $('#paySteps').hidden=true; $('#payGo').disabled=false; $('#payGo').textContent='支払い済み・実行を開始'; $('#payErr').hidden=true; $('#payInfo').textContent='お支払いが確認できました。ボタンを押すと実行を開始します（再送金は不要です）。'; } }
     watchOrders(list.some(o=>['unpaid','hold','paid','dead','starting','paying'].includes(o.state)||(o.state==='started'&&o.job)));
     applyMaint(j.maint,list.some(o=>o.state!=='unpaid'));
     const box=$('#resumeList'); box.textContent='';

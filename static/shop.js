@@ -94,6 +94,7 @@
       $("#payGo").textContent = fresh ? "支払って実行する" : state === "paid" ? "実行を開始する（再送金なし）" : "今すぐ確認する";
       $("#payCancel").textContent = state === "hold" ? "閉じる（確認は続きます）" : fresh ? "やめる" : "閉じる";
       $("#payErr").textContent = state === "hold" ? HOLD_MSG : state === "paid" ? "お支払いは確認済みです。ボタンを押すと実行を開始します。" : "";
+      if (window.HoldGuide) { if (state === "hold") HoldGuide.show($("#payErr")); else HoldGuide.hide(); }   /* 保留の解除のしかた */
       var c = $("#payCoupon");
       if (c) { c.hidden = !(coupons && coupons.length); c.textContent = (coupons || []).map(function (b) { return "🎟 " + b.label + "：" + yen(b.unit); }).join("\n"); }
       $("#payPanel").hidden = false; document.body.style.overflow = "hidden";
@@ -200,6 +201,7 @@
       if (mine && mine.state === "paid" && !$("#payPanel").hidden && !$("#payGo").disabled && $("#payGo").textContent === "今すぐ確認する") openPay(mine.order, mine.amount, "paid");
       /* 開いたままの支払いパネルの注文が、もう先へ進んでいる（別のタブ・管理者の操作）→ 古い画面を残さない */
       if (mine && !$("#payPanel").hidden) {
+        if (mine.state !== "hold" && window.HoldGuide) HoldGuide.hide();
         if (mine.state === "done" || mine.state === "started") { $("#payPanel").hidden = true; document.body.style.overflow = ""; payOrder = null; }
         else if (mine.state === "dead" && !$("#payGo").disabled) {
           $("#payErr").textContent = "自動では確認できませんでした。お支払い済みの場合は、注文番号を管理者に伝えてください（再送金は不要です）。";

@@ -345,21 +345,40 @@ class HoldWatcher(Base):
         now = time.time()
         for i in range(8):
             A._orders[f"H{i}"] = {"owner": "o", "state": "hold", "link_code": f"code{i}", "created": now - 1000 + i, "amount": 100}
+        first = A._hold_due(now)
+        self.assertEqual(len(first), A.HOLD_PER_TICK)
+        self.assertEqual(first, ["H0", "H1", "H2", "H3", "H4", "H5"])           # 1回目は古い順
+        second = A._hold_due(now + 1)
+        self.assertEqual(set(second), {"H6", "H7"})                             # 2回目は、まだ見ていないものから
+        self.assertEqual(A._hold_due(now + 2), [])                              # 確認したばかりのものは、間隔があくまで見ない
+        self.assertEqual(len(A._hold_due(now + 31)), 6)                         # 保留直後は30秒ごと
+
+    def test_interval_grows_and_stops_after_7_days(self):
+        self.assertEqual([A._hold_interval(a) for a in (60, 3600, 86400, 4 * 86400)], [30, 90, 300, 1800])
+        now = time.time()
+        A._orders["OLD"] = {"owner": "o", "state": "hold", "link_code": "c", "created": now - 5 * 86400, "amount": 100}
+        A._orders["GONE"] = {"owner": "o", "state": "hold", "link_code": "c2", "created": now - 8 * 86400, "amount": 100}
+        self.assertEqual(A._hold_due(now), ["OLD"])                             # 4〜7日目も確認する（以前は3日で止まっていた）
+        self.assertEqual(A._hold_due(now + 600), [])                            # 3日を過ぎたら30分ごと
+        self.assertEqual(A._hold_due(now + 1801), ["OLD"])
+
+    def test_watcher_loop_calls_recheck(self):
+        now = time.time()
+        A._orders["H"] = {"owner": "o", "state": "hold", "link_code": "c", "created": now, "amount": 100}
         seen = []
 
         class Stop(BaseException):
             pass
-        ticks = iter([None, None, Stop()])
+        ticks = iter([None, Stop()])
 
         def sleep(_):
             step = next(ticks)
             if step:
                 raise step
-        with patch.object(A.time, "sleep", side_effect=sleep), patch.object(A, "_recheck_and_start", side_effect=lambda k, who: seen.append(k)), \
+        with patch.object(A.time, "sleep", side_effect=sleep), patch.object(A, "_recheck_and_start", side_effect=lambda k, who: seen.append((k, who))), \
              patch.object(A, "_draining", return_value=False), self.assertRaises(Stop):
             A._hold_watcher()
-        self.assertEqual(seen[:5], ["H0", "H1", "H2", "H3", "H4"])
-        self.assertEqual(set(seen[5:8]), {"H5", "H6", "H7"})                        # 2回目は、まだ見ていないものから（古い5件だけを見続けない）
+        self.assertEqual(seen, [("H", "auto")])
 
 
 class Cats(Base):

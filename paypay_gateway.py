@@ -273,6 +273,10 @@ def _parse_time(value):
         return dt if dt.tzinfo else None
     except ValueError: return None
 
+LINK_BLOCKED_MSG = ("このリンクはPayPay側で保留中です。送金した方のPayPayアプリで保留を解除してください。"
+                    "解除されると自動で確認して実行します（もう一度押したり、再送金したりする必要はありません）。")
+
+
 def _verify_link(body, amount):
     header = body.get("header") if isinstance(body, dict) else None
     if not isinstance(header, dict) or header.get("resultCode") != "S0000":
@@ -294,9 +298,9 @@ def _verify_link(body, amount):
         raise PayPayError("amount_mismatch", f"金額が違います（リンク {info['amount']:,}円／必要 {amount:,}円）。{amount:,}円ちょうどの新しいリンクを作ってください。")
     if info.get("isSetPasscode") is not False:
         raise PayPayError("link_restricted", "パスコード付きのリンクは使えません。パスコードなしで作り直してください。")
-    if info.get("isLinkBlocked") is not False:
-        # PayPay側の保留中は、未受取のまま「ブロック中」になる。送金者がアプリで解除すると受け取れる。
-        raise PayPayError("link_blocked", "このリンクはPayPay側で保留中です。PayPayアプリで保留を解除してから、もう一度お試しください（再送金は不要です）。")
+    # PayPay側の保留中は、未受取のまま「ブロック中」になる。送金者がアプリで解除すると受け取れる。
+    # ここでは断らずに印だけ付け、ほかの確認（期限・送金者など）を最後まで行う。呼び出し側が、台帳に記録してから「保留」にする
+    blocked = info.get("isLinkBlocked") is not False
     expiry = _parse_time(info.get("expiredAt"))
     if not expiry or expiry <= datetime.now(timezone.utc):
         raise PayPayError("expired", "リンクの有効期限が切れているか、確認できません。新しいリンクを作ってください。")
@@ -317,7 +321,7 @@ def _verify_link(body, amount):
         raise PayPayError("link_incomplete", "送金リンクの取引情報（requestId）が不足しています。管理者に連絡してください（再送金はしないでください）。")
     return {"order_id":info["orderId"],"message_id":msg["messageId"],"chat_id":msg["chatRoomId"],"request_id":request_id,
             "request_at":data["transactionAt"],"receiver":str(receiver["externalId"]),
-            "sender_id":str(sender["externalId"])[:80],
+            "sender_id":str(sender["externalId"])[:80],"blocked":blocked,
             "sender_name":(sender.get("displayName") if isinstance(sender.get("displayName"), str) else "")[:40]}
 
 def _provider_hold_code(body):
@@ -489,6 +493,11 @@ async def _receive_once(code: str, amount: int, purchase_id: str, force_login: b
                 try: db.execute("INSERT INTO links(digest,order_id,state,created,receiver,amount,sender_id,sender_name) VALUES(?,?,?,?,?,?,?,?)",(digest,purchase_id,"attempted",time.time(),verified["receiver"],amount,verified["sender_id"],verified["sender_name"]))
                 except sqlite3.IntegrityError:
                     raise PayPayError("duplicate","このリンクまたは注文はすでに使用済みです。新しい送金リンクを作ってください。") from None
+            if verified["blocked"]:
+                # 貼った時点ですでに保留中：この注文のリンクとして記録し（受け取りはまだしない）、保留として見張る。
+                # 解除されると、再確認（confirm_received）が受け取りまで進める
+                with _ledger() as db: db.execute("UPDATE links SET state='pending', last_status='blocked_at_paste' WHERE digest=?",(digest,))
+                raise PayPayError("link_blocked", LINK_BLOCKED_MSG)
             return await _accept(session, account, code, verified, digest)
 
 
@@ -583,6 +592,8 @@ async def _confirm_once(code: str, purchase_id: str, amount: int | None, force_l
                     raise PayPayError("temporary_hold", "PayPay側でまだ保留中です。PayPayアプリで保留を解除すると、自動で確認して実行します。")
             if status == "PENDING" and amount is not None:
                 verified = _verify_link(body, amount)  # 金額・期限・送金者などを最初と同じ基準で再確認
+                if verified["blocked"]:   # ブロックの印が「解除済み（False）」と確かめられないうちは受け取らない
+                    raise PayPayError("temporary_hold", "PayPay側でまだ保留中です。PayPayアプリで保留を解除すると、自動で確認して実行します。")
                 return await _accept(session, account, code, verified, digest)
             if status in CANCELLED_STATUSES or status == "EXPIRED":
                 raise PayPayError("hold_failed", "このリンクは受け取れない状態になっています（取り消し・期限切れなど）。管理者に連絡してください。")

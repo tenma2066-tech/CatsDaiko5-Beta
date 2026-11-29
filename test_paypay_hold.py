@@ -241,9 +241,27 @@ class HoldReleaseTests(unittest.TestCase):
         self.assertEqual(len(fake.gets), 1)  # PayPayに問い合わせる前に判定
 
     def test_blocked_link_first_time_gives_clear_message(self):
+        fake = FakePayPay(gets=[self.blocked_body()], posts=[])
         with self.assertRaises(G.PayPayError) as e:
-            self.run_with(FakePayPay(gets=[self.blocked_body()], posts=[]), G.receive_payment("abcDEF123456", AMOUNT, "order-f"))
-        self.assertEqual(e.exception.code, "link_blocked")
+            self.run_with(fake, G.receive_payment("abcDEF123456", AMOUNT, "order-f"))
+        self.assertEqual((e.exception.code, fake.post_calls), ("link_blocked", 0))   # 受け取りはまだしない
+        # 台帳には「この注文のリンク・保留中」として残す → 解除後に再確認で受け取れる
+        with self.assertRaises(G.PayPayError) as e2:
+            self.run_with(FakePayPay(gets=[self.blocked_body()], posts=[]), G.confirm_received("abcDEF123456", "order-f", AMOUNT))
+        self.assertEqual(e2.exception.code, "temporary_hold")
+        fake2 = FakePayPay(gets=[link_body("PENDING")], posts=[OK_REPLY])
+        self.assertTrue(self.run_with(fake2, G.confirm_received("abcDEF123456", "order-f", AMOUNT)))
+        self.assertEqual(fake2.post_calls, 1)
+
+    def test_blocked_flag_missing_is_not_accepted_on_recheck(self):
+        with self.assertRaises(G.PayPayError):
+            self.run_with(FakePayPay(gets=[self.blocked_body()], posts=[]), G.receive_payment("abcDEF123456", AMOUNT, "order-g"))
+        body = link_body("PENDING")
+        del body["payload"]["pendingP2PInfo"]["isLinkBlocked"]          # 解除済みと確かめられない
+        fake = FakePayPay(gets=[body], posts=[OK_REPLY])
+        with self.assertRaises(G.PayPayError) as e:
+            self.run_with(fake, G.confirm_received("abcDEF123456", "order-g", AMOUNT))
+        self.assertEqual((e.exception.code, fake.post_calls), ("temporary_hold", 0))
 
     def test_amount_changed_is_rejected_on_recheck(self):
         fake = FakePayPay(gets=[link_body()], posts=[HOLD_REPLY])

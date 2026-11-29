@@ -104,6 +104,38 @@ class HoldEndToEnd(unittest.TestCase):
         self.assertEqual((code, j["hold"], self.state()), (402, True, "hold"), j)
         self.assertEqual(self.pp.posts, 1)
 
+    # ---- 0) 貼った時点ですでに保留中のリンク → 「保留」として見張る（支払い待ちに戻して30分で消さない）
+    def test_blocked_at_paste_is_watched_and_continues_after_release(self):
+        self.pp.phase = "blocked"
+        code, j = self.pay()
+        self.assertEqual((code, j["code"], j["hold"], self.state()), (402, "link_blocked", True, "hold"), j)
+        self.assertEqual(A._orders[self.oid]["link_code"], CODE)            # リンクを注文に残す
+        self.assertEqual(self.pp.posts, 0)                                   # まだ受け取らない
+        self.assertEqual(A._recheck_and_start(self.oid, "auto"), "wait:temporary_hold")   # まだ保留
+        self.assertEqual((self.state(), self.pp.posts), ("hold", 0))
+        self.pp.phase = "released_pending"                                   # 送金者が解除 → 受け取れる
+        self.assertEqual(A._recheck_and_start(self.oid, "auto"), "started")
+        self.assertEqual((self.state(), self.pp.posts, len(self.started)), ("started", 1, 1))
+
+    def test_blocked_at_paste_then_auto_success(self):
+        self.pp.phase = "blocked"
+        self.pay()
+        self.pp.phase = "success"                                            # 解除 → PayPay が自動で入金
+        self.assertEqual(A._recheck_and_start(self.oid, "auto"), "started")
+        self.assertEqual((self.state(), self.pp.posts), ("started", 0))
+
+    def test_blocked_link_pasted_into_new_order_moves_there_once(self):
+        self.pp.phase = "blocked"
+        self.pay()
+        other = self.c.post("/run", json={"items": ["XP"], "subs": ["全キャラレベルMAX"]}).get_json()["order"]
+        code, j = self.pay(oid=other)
+        # 同じリンクを新しい注文に貼り直した → 新しい注文へ付け替え、古い方は止める（同じ支払いで2回実行しない）
+        self.assertEqual((self.state(), self.state(other)), ("dead", "hold"), j)
+        self.pp.phase = "success"
+        A._recheck_and_start(self.oid, "auto")                               # 止めた古い注文は進まない
+        self.assertEqual(A._recheck_and_start(other, "auto"), "started")
+        self.assertEqual(len(self.started), 1)
+
     # ---- 1) 保留になる・保留中は何度確認しても止まらない・再送金(POST)もしない
     def test_hold_then_waiting_never_kills_or_reposts(self):
         self.go_on_hold()

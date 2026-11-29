@@ -2262,7 +2262,7 @@ def _admin_post(token):
                "skip": "この注文は再確認できません（送金リンクがない、または開始済み）。"}.get(r)
         if not msg:
             kind, _, code = r.partition(":")
-            msg = (f"まだ入金を確認できません（{code}）。保留中のままです。90秒ごとに自動で確認します。" if kind == "wait"
+            msg = (f"まだ入金を確認できません（{code}）。保留中のままです。自動で確認を続けます（はじめは30秒ごと・7日間）。" if kind == "wait"
                    else f"受け取り不可の状態でした（{code}）。PayPay・Kyashのアプリで着金を確認できた場合だけ「支払い済みにする」を押してください。")
     elif action == "order_start":
         oid = request.form.get("order", "")
@@ -4854,12 +4854,12 @@ def _adopt_existing_link(order_id: str, order: dict) -> None:
             o["link_code"] = None
 
 
-RECHECK_WAIT = ("temporary_hold", "accept_uncertain", "accept_unconfirmed", "still_pending", "link_network", "link_check",
+RECHECK_WAIT = ("temporary_hold", "link_blocked", "accept_uncertain", "accept_unconfirmed", "still_pending", "link_network", "link_check",
                 "rate_limited", "paypay_unavailable", "session_rejected", "login_required", "otp_required", "cookie_missing",
                 "oauth_rejected", "oauth_network", "oauth_response", "runtime_store", "account_unreadable", "missing_key", "invalid_key",
                 "ky_network", "ky_unavailable", "ky_rate_limited", "ky_busy", "ky_login_required", "ky_verify_required", "ky_unconfirmed")
 # Kyash: 受け取りの結果を明細で確かめられていない（自動で確認を続ける）
-HOLDISH = ("temporary_hold", "accept_uncertain", "accept_unconfirmed", "ky_unconfirmed")
+HOLDISH = ("temporary_hold", "accept_uncertain", "accept_unconfirmed", "ky_unconfirmed", "link_blocked")
 
 
 def _release_unused_coupon(order_id: str, order: dict) -> None:
@@ -4911,21 +4911,46 @@ def _recheck_and_start(order_id: str, who: str) -> str:
     return "started" if rc == 200 else "paid"
 
 
+HOLD_WATCH_DAYS = 7        # 保留の注文を自動で確認する期間（注文が残る期間と同じ）
+HOLD_TICK = 15             # 見張りが起きる間隔（秒）
+HOLD_PER_TICK = 6          # 1回に確認する件数の上限（PayPayへの問い合わせを詰めすぎない）
+
+
+def _hold_interval(age: float) -> int:
+    """保留になってからの時間 → 次に確認するまでの間隔（秒）。解除は直後に多いので、はじめは短く・だんだん長く。"""
+    if age < 30 * 60:
+        return 30
+    if age < 6 * 3600:
+        return 90
+    if age < 3 * 86400:
+        return 300
+    return 1800
+
+
+def _hold_due(now: float) -> list:
+    """いま確認する保留の注文（期限を過ぎた分が大きい順・同じなら古い順）。確認した時刻もここで付ける。"""
+    with _orders_lock:
+        due = []
+        for k, o in _orders.items():
+            if o["state"] != "hold" or not o.get("link_code") or now - o["created"] >= HOLD_WATCH_DAYS * 86400:
+                continue
+            late = now - (o.get("hold_checked") or 0) - _hold_interval(now - o["created"])
+            if late >= 0:
+                due.append((-late, o["created"], k))
+        targets = [k for _, _, k in sorted(due)[:HOLD_PER_TICK]]
+        for k in targets:
+            _orders[k]["hold_checked"] = now
+    return targets
+
+
 def _hold_watcher() -> None:
-    """保留中の注文を90秒ごとにサーバー側で確認する（1回に最大5件・3日以内の注文）。"""
+    """保留中の注文をサーバー側で確認し続ける（7日間。はじめは30秒ごと → 90秒 → 5分 → 30分）。"""
     while True:
-        time.sleep(90)
+        time.sleep(HOLD_TICK)
         if not PAYMENTS_ENABLED or _draining():
             continue
         try:
-            now = time.time()
-            with _orders_lock:
-                # 最後に確かめてから時間がたったものを先に（古い5件だけを毎回見て、新しい保留を見ないままにしない）
-                targets = [k for k, o in sorted(_orders.items(), key=lambda kv: (kv[1].get("hold_checked") or 0, kv[1]["created"]))
-                           if o["state"] == "hold" and o.get("link_code") and now - o["created"] < 3 * 86400][:5]
-                for k in targets:
-                    _orders[k]["hold_checked"] = now
-            for k in targets:
+            for k in _hold_due(time.time()):
                 _recheck_and_start(k, "auto")
         except Exception:
             _log_orders.exception("hold watcher failed")
