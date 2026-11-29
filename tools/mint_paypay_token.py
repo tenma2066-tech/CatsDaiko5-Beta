@@ -38,10 +38,11 @@ CLIENT_ID = "pay2-mobile-app-client"
 HTTP_TIMEOUT = 30
 WAF_TIMEOUT_MS = 45000
 
-# 値は実績のある pypaypay（app4 に対して 2026-07 検証済み）に合わせる。
-# OSバージョンは Android の「公開版」（13 など）。API レベル（36）ではない。ここを 36.0.0 にすると
-# サーバーが不正な端末とみなして S1000「Need setting App Store Url」を返す。
-APP_VERSION = "5.49.0"
+# アプリのバージョンは「現行の最低版」にする。PayPay は 2026-11-11 から Android 版 5.72.2 未満を
+# 使用禁止にした。これより古い版（5.49.0 や 5.55.0 など）で par を叩くと、サーバーが
+# 「ストアで更新しろ」= S1000「Need setting App Store Url」を返す。だから最低版以上にする。
+# OSバージョンは Android の「公開版」（13 など。最低は Android 9）。API レベル（36 など）ではない。
+APP_VERSION = "5.72.2"
 OS_RELEASE = "13"
 HEADERS = {
     "Accept": "application/json, text/plain, */*",

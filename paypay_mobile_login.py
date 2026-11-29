@@ -203,10 +203,10 @@ def _do_par(session, cookies, headers):
     cc = _b64url(hashlib.sha256(cv.encode()).digest())
     state = _b64url(secrets.token_bytes(32))
     r = session.post(f"{BASE_APP4}/bff/v2/oauth2/par", params={"payPayLang": "ja"},
-                     data={"clientId": CLIENT_ID, "clientAppVersion": "5.55.0", "clientOsVersion": "36.0.0",
+                     data={"clientId": CLIENT_ID, "clientAppVersion": G.MOBILE_APP_VERSION, "clientOsVersion": "13",
                            "clientOsType": "ANDROID", "redirectUri": "paypay://oauth2/callback", "responseType": "code",
                            "state": state, "codeChallenge": cc, "codeChallengeMethod": "S256", "scope": "REGULAR",
-                           "tokenVersion": "v2", "prompt": "", "uiLocales": "ja"},
+                           "tokenVersion": "v2", "prompt": "login", "uiLocales": "ja"},
                      headers=headers, timeout=HTTP_TIMEOUT)
     _update_cookies(cookies, r)
     data = _json(r)

@@ -44,15 +44,19 @@ MOBILE_HISTORY = MOBILE_BASE + "/bff/v3/getPaymentHistory"
 HISTORY_RECEIVED = {"COMPLETED", "SUCCESS", "RECEIVED"}
 MOBILE_CLIENT_ID = "pay2-mobile-app-client"
 # アプリが送っているヘッダ一式（取り込んだトークンと同じ端末として見せる）。Device-UUID は取り込みごとに差し替える。
+# PayPay は 2026-11-11 から Android 版 5.72.2 未満を使用禁止にした。これより古い版を名乗ると
+# サーバーが「ストアで更新しろ」= S1000 を返す。アプリ版は最低版以上にし、OS は妥当な公開版（13）にする。
+# 端末名は tools/mint_paypay_token.py（トークンを作る側）と揃える。
+MOBILE_APP_VERSION = "5.72.2"
 MOBILE_HEADERS = {
     "Accept": "application/json, text/plain, */*", "Accept-Language": "ja-JP,ja;q=0.9",
-    "Client-Id": MOBILE_CLIENT_ID, "Client-OS-Type": "ANDROID", "Client-OS-Version": "36.0.0",
-    "Client-OS-Release-Version": "16", "Client-Type": "PAYPAYAPP", "Client-Version": "5.55.0",
+    "Client-Id": MOBILE_CLIENT_ID, "Client-OS-Type": "ANDROID", "Client-OS-Version": "13.0.0",
+    "Client-OS-Release-Version": "13", "Client-Type": "PAYPAYAPP", "Client-Version": MOBILE_APP_VERSION,
     "Client-Mode": "NORMAL", "Client-UUID": "15b77638-e9e9-4354-b43e-1c40fcf3bef0",
-    "Device-Name": "Pixel 6a", "Device-Hardware-Name": "bluejay", "Device-Manufacturer-Name": "Google",
+    "Device-Name": "Pixel 7", "Device-Hardware-Name": "panther", "Device-Manufacturer-Name": "Google",
     "Device-Brand-Name": "google", "Is-Emulator": "false", "Network-Status": "WIFI",
-    "System-Locale": "ja", "Timezone": "Asia/Tokyo", "User-Agent": "PaypayApp/5.55.0 Android16",
-    "App-Mode": "domestic_automatic", "Accept-Charset": "UTF-8", "Accept-Encoding": "gzip",
+    "System-Locale": "ja", "Timezone": "Asia/Tokyo", "User-Agent": f"PaypayApp/{MOBILE_APP_VERSION} Android13",
+    "Accept-Charset": "UTF-8", "Accept-Encoding": "gzip",
 }
 MOBILE_REFRESH_AFTER = 2400   # アクセストークンをこの秒数より前に取り直したときは、使う前に更新する（モバイルは短命）
 USER_AGENT = ("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) "
