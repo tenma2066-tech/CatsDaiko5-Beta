@@ -38,27 +38,30 @@ CLIENT_ID = "pay2-mobile-app-client"
 HTTP_TIMEOUT = 30
 WAF_TIMEOUT_MS = 45000
 
+# 値は実績のある pypaypay（app4 に対して 2026-07 検証済み）に合わせる。
+# OSバージョンは Android の「公開版」（13 など）。API レベル（36）ではない。ここを 36.0.0 にすると
+# サーバーが不正な端末とみなして S1000「Need setting App Store Url」を返す。
+APP_VERSION = "5.49.0"
+OS_RELEASE = "13"
 HEADERS = {
     "Accept": "application/json, text/plain, */*",
     "Accept-Language": "ja-JP,ja;q=0.9",
-    "Client-Id": "pay2-mobile-app-client",
     "Client-OS-Type": "ANDROID",
-    "Client-OS-Version": "36.0.0",
-    "Client-OS-Release-Version": "16",
+    "Client-OS-Version": f"{OS_RELEASE}.0.0",
+    "Client-OS-Release-Version": OS_RELEASE,
     "Client-Type": "PAYPAYAPP",
-    "Client-Version": "5.55.0",
+    "Client-Version": APP_VERSION,
     "Client-Mode": "NORMAL",
     "Client-UUID": "15b77638-e9e9-4354-b43e-1c40fcf3bef0",
-    "Device-Name": "Pixel 6a",
-    "Device-Hardware-Name": "bluejay",
+    "Device-Name": "Pixel 7",
+    "Device-Hardware-Name": "panther",
     "Device-Manufacturer-Name": "Google",
     "Device-Brand-Name": "google",
     "Is-Emulator": "false",
     "Network-Status": "WIFI",
     "System-Locale": "ja",
     "Timezone": "Asia/Tokyo",
-    "User-Agent": "PaypayApp/5.55.0 Android16",
-    "App-Mode": "domestic_automatic",
+    "User-Agent": f"PaypayApp/{APP_VERSION} Android{OS_RELEASE}",
     "Accept-Charset": "UTF-8",
     "Accept-Encoding": "gzip",
 }
@@ -210,10 +213,10 @@ def _do_par(session, cookies, headers):
     state = _b64url(secrets.token_bytes(32))
     # aws-waf-token は .paypay.ne.jp 全体の Cookie。app4 側の呼び出しにも付ける（本物のアプリは自動で送っている）。
     r = session.post(f"{BASE_APP4}/bff/v2/oauth2/par", params={"payPayLang": "ja"},
-                     data={"clientId": CLIENT_ID, "clientAppVersion": "5.55.0", "clientOsVersion": "36.0.0",
+                     data={"clientId": CLIENT_ID, "clientAppVersion": APP_VERSION, "clientOsVersion": OS_RELEASE,
                            "clientOsType": "ANDROID", "redirectUri": "paypay://oauth2/callback", "responseType": "code",
                            "state": state, "codeChallenge": cc, "codeChallengeMethod": "S256", "scope": "REGULAR",
-                           "tokenVersion": "v2", "prompt": "", "uiLocales": "ja"},
+                           "tokenVersion": "v2", "prompt": "login", "uiLocales": "ja"},
                      headers={**headers, "Cookie": _cookie_str(cookies)}, timeout=HTTP_TIMEOUT)
     _update_cookies(cookies, r)
     _dbg("par", r)
