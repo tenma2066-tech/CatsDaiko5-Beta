@@ -152,15 +152,19 @@ def _shop_context() -> dict:
 
 
 def _pay_notice():
-    """「Kyashの決済に移行しました」のお知らせを出すか（管理者以外・Kyash を受け付けているときだけ）。
-    出すなら {"paypay": PayPay もまだ使えるか}、出さないなら None。"""
+    """支払い方法のお知らせを出すか（管理者以外）。
+    PayPay が使えるとき … 「PayPay払いが復活しました」（お客さんが一度 OK を押すまで）。
+    PayPay が使えず Kyash が使えるとき … 「Kyashの決済に移行しました」（画面を開くたびに）。
+    出すなら {"paypay", "kyash", "off"}、どちらも使えないときは None。"""
     if not PAYMENTS_ENABLED or _is_admin():
         return None
     try:
         av = payments.available()
     except Exception:  # noqa: BLE001  お知らせのために画面を落とさない
         return None
-    return {"paypay": av["paypay"], "off": payments.paypay_off_pct()} if av["kyash"] else None
+    if not (av["kyash"] or av["paypay"]):
+        return None
+    return {"paypay": av["paypay"], "kyash": av["kyash"], "off": payments.paypay_off_pct()}
 
 
 def _csp_nonce() -> str:

@@ -404,12 +404,16 @@ class PayNoticeTests(unittest.TestCase):
 
     def test_shown_to_customers_on_every_shop_page(self):
         for u, html in self.pages(self.A.app.test_client(), {"paypay": True, "kyash": True}).items():
-            self.assertIn('/static/paynotice.js?v=3" data-paypay="1"', html, u)
+            self.assertIn('/static/paynotice.js?v=4" data-paypay="1" data-kyash="1"', html, u)   # PayPay 復活のお知らせ
         for u, html in self.pages(self.A.app.test_client(), {"paypay": False, "kyash": True}).items():
-            self.assertIn('/static/paynotice.js?v=3" data-paypay="0"', html, u)
+            self.assertIn('/static/paynotice.js?v=4" data-paypay="0" data-kyash="1"', html, u)   # Kyash へ移行のお知らせ
 
-    def test_hidden_when_kyash_is_off(self):
+    def test_paypay_back_notice_even_without_kyash(self):
         for u, html in self.pages(self.A.app.test_client(), {"paypay": True, "kyash": False}).items():
+            self.assertIn('/static/paynotice.js?v=4" data-paypay="1" data-kyash="0"', html, u)
+
+    def test_hidden_when_no_payment_method(self):
+        for u, html in self.pages(self.A.app.test_client(), {"paypay": False, "kyash": False}).items():
             self.assertNotIn("paynotice.js", html, u)
 
     def test_hidden_for_admin(self):
