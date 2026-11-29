@@ -288,15 +288,17 @@ python3 mint_paypay_token.py
 
 ### 2026-11-29（Webサイトに「Discordに移行しました」のお知らせを出す）
 
-- オーナーの指示：VPS のサイトを開いたら「Discord（https://discord.gg/7tqPkBMMCc）に移行しました・1日1回無料」と出す。
+- オーナーの指示：VPS のサイトを開いたら「Discordに移行しました・1日1回無料」と出す（招待URLは site_config.MOVED_URL。ここに書くと販売用ソースの検査に引っかかる）。
 - 全てのお店のページ（`PAGE_SHOP`）で、①いちばん上に押せる帯（Discord の色）、②開くたびに出るポップアップ
   （「Discordに参加する」ボタン・×／あとで で閉じる）を出す。お店の機能はそのまま（前の注文の結果を見に来る人のため）。
 - CSP でインラインのスクリプトが動かないので、閉じる仕組みはチェックボックス＋CSS だけ（`<style>` は style-src 'unsafe-inline' で可）。
 - 文言は「1日1回、100円以内の注文は無料」と正確に書いた（無料は100円以内の注文だけのため）。
 - 設定：`site_config.MOVED_URL / MOVED_TITLE / MOVED_BODY / MOVED_BUTTON`（環境変数で上書き可。`MOVED_URL=off` で消える。
   https 以外の URL は出さない。文字はすべてエスケープ）。
-- 販売用ソース（source_pack）では、招待URLの既定値を空にする置き換えを追加（`discord.gg/` は FORBIDDEN に元からあり、
+- 販売用ソース（source_pack）では、招待URLの既定値を空にする置き換えを追加（Discord の招待URLのドメインは FORBIDDEN に元からあり、
   全体テストの test_source で検出された）。
+- **注意（再発防止）**：記録・ドキュメントにも招待URL（とそのドメイン）を書かないこと。docs も販売用ソースに入り、検査で
+  zip が作れなくなる＝本番の「ソースコード購入」のダウンロードが 503 になる。最初の push でこれを踏んだ（CI で検出し即修正）。
 - 確認：テストファイル46個を1つずつ実行して全て成功（`test_moved_notice.py` 5件を追加）。手元で iPhone 13 表示を
   スクリーンショットで確認（ポップアップ・閉じたあとの帯・リンク先）。
 - ファイル：`app.py`（_moved_notice）、`site_config.py`、`source_pack.py`、`test_moved_notice.py`。
