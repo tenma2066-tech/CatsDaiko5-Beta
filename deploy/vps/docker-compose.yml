@@ -32,6 +32,9 @@ services:
       SHOP_X_ID: ${SHOP_X_ID:-}
       REVIEW_POST_ID: ${REVIEW_POST_ID:-}
       REVIEWS_ENABLED: ${REVIEWS_ENABLED:-}
+      # お店を閉じる（Discord に移転済み）。新しい注文・支払いを止め、お店のページは移転のお知らせだけ。
+      # 支払い済みの注文の処理・管理画面・ミニゲームは動く。再開するときは "0"。
+      SHOP_CLOSED: "1"
       # ぷにぷにの長時間周回（回し放題・50周以上）専用の実行枠の数。既定 3。0 で、ふつうの枠を使う。
       LONG_JOB_SLOTS: ${LONG_JOB_SLOTS:-3}
       # ツムツムの「プレミアムBOX+」（メダルで引く）の支払い方法の番号。空なら 1（実機で確認済み）。

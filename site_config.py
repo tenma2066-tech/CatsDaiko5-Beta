@@ -32,6 +32,9 @@ MOVED_URL = "" if _env("MOVED_URL", "") == "off" else _env("MOVED_URL", "https:/
 MOVED_TITLE = _env("MOVED_TITLE", "Discordに移行しました！！")
 MOVED_BODY = _env("MOVED_BODY", "これからは Discord でご注文を受け付けます。\n1日1回、100円以内の注文は無料です！")
 MOVED_BUTTON = _env("MOVED_BUTTON", "Discordに参加する")
+# お店を閉じる（1）。新しい注文・支払いを受けず、お店のページは移転のお知らせだけになる。
+# 支払い済みの注文の処理・管理画面・ミニゲームは動いたまま。既定は 0（営業）。VPS は docker-compose で 1 にしている。
+SHOP_CLOSED = _env("SHOP_CLOSED", "0") == "1"
 
 # 実績（完了後に星と感想を書いてもらう）を使うか。0 にすると、入力のお願いも /reviews も出さない。
 REVIEWS_ENABLED = _env("REVIEWS_ENABLED", "1") != "0"

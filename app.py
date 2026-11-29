@@ -749,6 +749,66 @@ def _moved_notice() -> str:
     )
 
 
+# ---- お店を閉じる（SHOP_CLOSED=1）：新しい注文・支払いを止め、お店のページは移転のお知らせだけにする
+_CLOSED_POSTS = ("/run", "/api/ticket/order", "/api/source/order", "/api/support/order", "/api/box", "/api/qa", "/api/warmup")
+_CLOSED_MSG = "このサイトでのご注文の受け付けは終了しました。これからは Discord でご注文ください。"
+
+
+def _moved_page():
+    """閉店中のお店のページ（全部これになる）。スクリプトは使わない。"""
+    from markupsafe import escape
+    url = site_config.MOVED_URL
+    ok = bool(url and re.fullmatch(r"https://[A-Za-z0-9.\-]{1,100}(/[A-Za-z0-9._~\-/]{0,200})?", url))
+    title, button = escape(site_config.MOVED_TITLE), escape(site_config.MOVED_BUTTON)
+    body = "<br>".join(str(escape(line)) for line in site_config.MOVED_BODY.split("\n"))
+    shop = escape(site_config.SHOP_NAME)
+    link = (f'<a href="{escape(url)}" rel="noopener" style="display:inline-block;margin-top:18px;padding:14px 26px;'
+            'border-radius:999px;background:#5865F2;color:#fff;font-weight:800;font-size:17px;text-decoration:none">'
+            f'{button}</a>') if ok else ""
+    html = (
+        '<!doctype html><html lang="ja"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">'
+        f'<title>{shop}｜{title}</title></head>'
+        '<body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:16px;'
+        "box-sizing:border-box;background:#eef1f8;color:#17181c;font-family:system-ui,-apple-system,'Hiragino Sans',sans-serif\">"
+        '<main style="max-width:440px;width:100%;box-sizing:border-box;padding:32px 22px;background:#fff;border-radius:20px;'
+        'text-align:center;box-shadow:0 10px 30px rgba(0,0,0,.12)">'
+        f'<div style="font-size:15px;font-weight:800;color:#666">{shop}</div>'
+        '<div style="margin-top:10px;font-size:48px;line-height:1">🎉</div>'
+        f'<h1 style="margin:10px 0 0;font-size:24px;font-weight:900">{title}</h1>'
+        f'<p style="margin:12px 0 0;font-size:16px;line-height:1.7;font-weight:700">{body}</p>'
+        f'{link}'
+        f'<p style="margin:22px 0 0;font-size:13px;line-height:1.7;color:#555">{escape(_CLOSED_MSG)}<br>'
+        'お支払い済みで、まだ結果を受け取っていない方は、Discord の「🎫 お問い合わせ」からご連絡ください。</p>'
+        '</main></body></html>')
+    return Response(html, 200, mimetype="text/html")
+
+
+@app.before_request
+def _shop_closed():
+    """お店を閉じているとき（VPS）は、新しい注文・新しい支払いを受けない。お店のページは移転のお知らせにする。
+    ※ _ensure_cleanup（支払い済み注文の自動確認などを起動する）より後に登録すること。先に応答を返すと起動されない。
+    止めないもの：支払い済み・保留の注文の処理と確認、実行中の状況・画像認証・中止、ソース購入者のダウンロード、
+    実績（感想。結果の受け渡しに使う）、管理画面、ミニゲーム。"""
+    if not site_config.SHOP_CLOSED:
+        return None
+    path = request.path
+    if request.method == "GET" and path in PAGE_SHOP:
+        g.moved_page = True
+        return _moved_page()
+    if request.method == "POST":
+        if path in _CLOSED_POSTS:
+            return jsonify(error=_CLOSED_MSG, code="moved", url=site_config.MOVED_URL), 410
+        m = re.fullmatch(r"/api/orders/([^/]+)/(?:pay|billing)", path)
+        if m:
+            with _orders_lock:
+                o = _orders.get(m.group(1))
+                unpaid = bool(o and o.get("state") == "unpaid")
+            if unpaid:   # まだ払っていない注文の新しい支払いだけ止める（保留の確認・支払い済みの再開は通す）
+                return jsonify(error=_CLOSED_MSG, code="moved", url=site_config.MOVED_URL), 410
+    return None
+
+
 def _page_banners(path: str) -> str:
     """お店の画面の上に出す帯：お知らせ・セール・一時停止中のもの（管理画面で決める）。文字はすべてエスケープする。"""
     from markupsafe import escape
@@ -819,6 +879,7 @@ def _private_response(response):
             "object-src 'none'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'")))
         response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
     if (html and request.method == "GET" and response.status_code == 200 and request.path in PAGE_SHOP
+            and not getattr(g, "moved_page", False)   # 閉店ページには帯・ポップアップを重ねない
             and not response.direct_passthrough and not response.is_streamed):
         bars = _moved_notice() + _page_banners(request.path)
         if bars:
