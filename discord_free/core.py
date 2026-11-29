@@ -200,6 +200,28 @@ class Free:
         s, d, _ = self.shop._call(user_id, "get", f"/status/{job_id}")
         return d if s == 200 else None
 
+    # ---- Kyash 支払い（100円超・2回目以降）
+    def kyash_ready(self) -> bool:
+        try:
+            return bool(self.A.payments.available().get("kyash"))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def pay(self, user_id: int, order: str, link: str) -> tuple[str, str, str]:
+        """Kyash の送金リンクで支払う。戻り値 (kind, job, message)。kind: done/waiting/error。"""
+        r = self.shop.submit_link(user_id, order, link)
+        if r.kind == "done":
+            return "done", str((r.data or {}).get("job") or ""), ""
+        if r.kind == "waiting":
+            return "waiting", "", r.message or "入金を確認しています。"
+        return "error", "", r.message or "お支払いを確認できませんでした。"
+
+    def my_order(self, user_id: int, order_id: str) -> dict | None:
+        s, d, _ = self.shop._call(user_id, "get", "/api/orders/mine")
+        if s != 200:
+            return None
+        return next((o for o in d.get("orders", []) if o.get("order") == order_id), None)
+
     def send_captcha(self, user_id: int, job_id: str, captcha_id: str, text: str) -> str:
         s, d, _ = self.shop._call(user_id, "post", f"/api/jobs/{job_id}/captcha", {"id": captcha_id, "text": text})
         return "" if s == 200 else str(d.get("error") or "送れませんでした。")

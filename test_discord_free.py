@@ -146,6 +146,31 @@ class ThroughApp(unittest.TestCase):
         self.assertIsNone(job)
         self.assertFalse(self.free.store.used_today(U1))                  # 数えていない
 
+    def test_kyash_pay_wraps_submit_link(self):
+        from unittest.mock import MagicMock
+
+        from discord_shop.shop import PayResult
+        self.free.shop.submit_link = MagicMock(return_value=PayResult("done", data={"job": "J1"}))
+        self.assertEqual(self.free.pay(U1, "o1", "https://kyash.me/payments/x"), ("done", "J1", ""))
+        self.free.shop.submit_link = MagicMock(return_value=PayResult("waiting", "入金確認中", "hold"))
+        self.assertEqual(self.free.pay(U1, "o1", "x")[0], "waiting")
+        self.free.shop.submit_link = MagicMock(return_value=PayResult("error", "リンクが違います"))
+        self.assertEqual(self.free.pay(U1, "o1", "x"), ("error", "", "リンクが違います"))
+
+    def test_over_100_makes_unpaid_order_visible(self):
+        q = self.free.quote(U1, core.tsum_body("line", ["tsum_all_lv"], "a@example.com", "pw"))   # 300円
+        self.assertTrue(q.ok and q.amount == 300 and q.order, q)
+        self.assertFalse(self.free.free_eligible(U1, q.amount))
+        o = self.free.my_order(U1, q.order)
+        self.assertEqual((o["state"], o["amount"]), ("unpaid", 300))
+        self.assertIsNone(self.free.my_order(U2, q.order))             # 別の人からは見えない
+
+    def test_kyash_ready_reads_available(self):
+        with patch.object(A.payments, "available", return_value={"kyash": True, "paypay": False}):
+            self.assertTrue(self.free.kyash_ready())
+        with patch.object(A.payments, "available", return_value={"kyash": False, "paypay": False}):
+            self.assertFalse(self.free.kyash_ready())
+
     def test_every_offered_menu_prices_and_validates(self):
         for m in core.TSUM_MENUS:
             _menus, _q, err = tsum_service.validate_order([m], {})

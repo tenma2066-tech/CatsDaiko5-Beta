@@ -215,24 +215,64 @@ class ConfirmView(discord.ui.View):
         job_id, err = await asyncio.to_thread(self.bot.free.run_free, interaction.user.id, self.body)
         if not job_id:
             return await interaction.edit_original_response(content=f"⚠️ {err}\nメニューや入力を直して、もう一度お試しください。")
-        self.bot.active[interaction.user.id] = job_id
+        self.bot.active[interaction.user.id] = ("job", job_id)
         await interaction.edit_original_response(content="✅ 受け付けました。下の「🔄 状況を見る」で進み具合を確認できます。",
-                                                 view=StatusView(self.bot, job_id))
+                                                 view=StatusView(self.bot))
 
     @discord.ui.button(label="やめる", style=discord.ButtonStyle.secondary)
     async def cancel(self, interaction: discord.Interaction, _b):
         await interaction.response.edit_message(content="注文をやめました。", view=None)
 
 
-# ---- 状況（押して引き出す）
+# ---- Kyash 支払い（100円超・2回目以降）
+class PayView(discord.ui.View):
+    def __init__(self, bot: "FreeBot", order: str, amount: int):
+        super().__init__(timeout=VIEW_TIMEOUT)
+        self.bot, self.order, self.amount = bot, order, amount
+
+    @discord.ui.button(label="💳 Kyashで支払う", style=discord.ButtonStyle.success)
+    async def pay(self, interaction: discord.Interaction, _b):
+        await interaction.response.send_modal(KyashLinkModal(self.bot, self.order, self.amount))
+
+    @discord.ui.button(label="やめる", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction: discord.Interaction, _b):
+        await asyncio.to_thread(self.bot.free.forget, interaction.user.id, self.order)
+        await interaction.response.edit_message(content="注文をやめました。", view=None)
+
+
+class KyashLinkModal(discord.ui.Modal, title="Kyash の送金リンク"):
+    link = discord.ui.TextInput(label="送金リンク（https://kyash.me/payments/…）", max_length=300)
+
+    def __init__(self, bot: "FreeBot", order: str, amount: int):
+        super().__init__()
+        self.bot, self.order, self.amount = bot, order, amount
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        kind, job, msg = await asyncio.to_thread(self.bot.free.pay, interaction.user.id, self.order, str(self.link.value))
+        uid = interaction.user.id
+        if kind == "done":
+            self.bot.active[uid] = ("job", job) if job else ("order", self.order)
+            await interaction.followup.send("✅ お支払いを確認しました。実行を始めます。「🔄 状況を見る」で確認してください。",
+                                            ephemeral=True, view=StatusView(self.bot))
+        elif kind == "waiting":
+            self.bot.active[uid] = ("order", self.order)
+            await interaction.followup.send(f"⏳ 入金を確認しています（{msg}）。自動でも確認します。少し待って「🔄 状況を見る」を押してください。",
+                                            ephemeral=True, view=StatusView(self.bot))
+        else:
+            await interaction.followup.send(f"⚠️ {msg}\n金額ちょうど（{self.amount:,}円）の送金リンクか確認して、もう一度どうぞ。",
+                                            ephemeral=True, view=PayView(self.bot, self.order, self.amount))
+
+
+# ---- 状況（押して引き出す。job でも order でも見られる）
 class StatusView(discord.ui.View):
-    def __init__(self, bot: "FreeBot", job_id: str):
+    def __init__(self, bot: "FreeBot"):
         super().__init__(timeout=3600)
-        self.bot, self.job_id = bot, job_id
+        self.bot = bot
 
     @discord.ui.button(label="🔄 状況を見る", style=discord.ButtonStyle.primary)
     async def refresh(self, interaction: discord.Interaction, _b):
-        await self.bot.render_status(interaction, self.job_id)
+        await self.bot.show_my_status(interaction)
 
 
 # ================================================================ ボット本体
@@ -296,14 +336,69 @@ class FreeBot(discord.Client):
         if amount is None:
             return await interaction.followup.send("⚠️ 金額を計算できませんでした。選び直してお試しください。", ephemeral=True)
         if self.free.free_eligible(interaction.user.id, amount):
-            await interaction.followup.send(
+            return await interaction.followup.send(
                 f"内容を確認してください。\n金額：**{amount:,}円** → 🎁 **今日の1回分で無料**になります。\n"
                 "よければ下のボタンを押してください。", ephemeral=True, view=ConfirmView(self, body))
-        else:
-            await interaction.followup.send(PAID_SOON.format(amount=amount), ephemeral=True)
+        # 100円超・2回目以降 → Kyash で支払う
+        if not self.free.kyash_ready():
+            return await interaction.followup.send(PAID_SOON.format(amount=amount), ephemeral=True)
+        q = await asyncio.to_thread(self.free.quote, interaction.user.id, body)
+        if not q.ok:
+            return await interaction.followup.send(f"⚠️ {q.error}\n選び直してお試しください。", ephemeral=True)
+        await interaction.followup.send(
+            f"💳 この注文は **{q.amount:,}円** です（今日の無料は対象外）。\n"
+            f"**お支払いの手順**\n"
+            f"1. Kyash で **{q.amount:,}円ちょうど** の送金リンクを作ります。\n"
+            f"2. 下の「💳 Kyashで支払う」を押して、リンク（https://kyash.me/payments/…）を貼ってください。\n"
+            f"3. 入金を確認でき次第、自動で実行します。\n"
+            f"⚠️ 送り直し・作り直しはしないでください（二重払いになります）。30分以内にお願いします。",
+            ephemeral=True, view=PayView(self, q.order, q.amount))
 
     # ---- 状況の表示（本人だけ・押して引き出す）
-    async def render_status(self, interaction: discord.Interaction, job_id: str):
+    async def show_my_status(self, interaction: discord.Interaction):
+        active = self.active.get(interaction.user.id)
+        if not active:
+            return await interaction.response.send_message("いま進行中の注文はありません。", ephemeral=True)
+        kind, ident = active
+        if kind == "order":
+            return await self.render_order(interaction, ident)
+        await self.render_job(interaction, ident)
+
+    async def render_order(self, interaction: discord.Interaction, order_id: str):
+        o = await asyncio.to_thread(self.free.my_order, interaction.user.id, order_id)
+        if o is None:
+            self.active.pop(interaction.user.id, None)
+            return await interaction.response.send_message("注文が見つかりません（期限切れの可能性）。パネルからやり直してください。", ephemeral=True)
+        state = o.get("state")
+        if o.get("job") and state == "started":           # 実行に入った → ジョブの状況へ
+            self.active[interaction.user.id] = ("job", o["job"])
+            return await self.render_job(interaction, o["job"])
+        if state == "done":
+            self.active.pop(interaction.user.id, None)
+            res = o.get("result") or {}
+            secret = core.result_text({"result": res}) if res else "完了しました。"
+
+            async def show(ia):
+                await ia.response.send_message(secret[:1900], ephemeral=True)
+            v = discord.ui.View(timeout=3600)
+            b = discord.ui.Button(label="🔑 結果を見る", style=discord.ButtonStyle.success)
+            b.callback = show
+            v.add_item(b)
+            return await interaction.response.send_message("✅ 完了しました！", ephemeral=True, view=v)
+        if state == "unpaid":
+            amount = int(o.get("amount") or 0)
+            return await interaction.response.send_message(
+                f"まだお支払いが確認できていません（{amount:,}円）。Kyashのリンクを貼ってください。",
+                ephemeral=True, view=PayView(self, order_id, amount))
+        if state == "dead":
+            self.active.pop(interaction.user.id, None)
+            return await interaction.response.send_message(
+                "自動では入金を確認できませんでした。お支払い済みなら、注文番号を管理者にお伝えください。", ephemeral=True)
+        return await interaction.response.send_message(
+            "⏳ 入金を確認中です（自動で確認します）。少し待って、もう一度「🔄 状況を見る」を押してください。",
+            ephemeral=True, view=StatusView(self))
+
+    async def render_job(self, interaction: discord.Interaction, job_id: str):
         st = await asyncio.to_thread(self.free.status, interaction.user.id, job_id)
         if st is None:
             self.active.pop(interaction.user.id, None)
@@ -344,13 +439,7 @@ class FreeBot(discord.Client):
         pos = st.get("queue_position")
         head = f"⏳ 順番待ち（{pos}番目）" if status == "queued" and pos else f"⚙️ 実行中 {bar} {step}/{total}"
         body = "\n".join(f"> {x[:150]}" for x in logs)
-        await interaction.response.send_message(f"{head}\n{body}\nもう一度「🔄 状況を見る」で更新できます。", ephemeral=True, view=StatusView(self, job_id))
-
-    async def show_my_status(self, interaction: discord.Interaction):
-        job_id = self.active.get(interaction.user.id)
-        if not job_id:
-            return await interaction.response.send_message("いま進行中の注文はありません。", ephemeral=True)
-        await self.render_status(interaction, job_id)
+        await interaction.response.send_message(f"{head}\n{body}\nもう一度「🔄 状況を見る」で更新できます。", ephemeral=True, view=StatusView(self))
 
 
 # ================================================================ 管理者パネル
