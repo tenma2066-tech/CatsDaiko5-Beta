@@ -117,9 +117,19 @@ class TokenLife(Base):
         self.assertTrue(life["expiring"])
         self.assertTrue(life["expired"])
 
-    def test_life_falls_back_to_refreshed_when_no_imported(self):
+    def test_life_uses_refresh_over_import(self):
+        # 取り込みは古くても、最近 refresh が通っていれば寿命は延びる（警告しない）
         now = 1_000_000.0
-        life = G.mobile_token_life(0, now - 86400, now=now)   # 取得時刻が無い古い口座
+        imported = now - 200 * 86400          # 200日前に取り込み
+        refreshed = now - 2 * 86400           # 2日前に更新成功
+        life = G.mobile_token_life(imported, refreshed, now=now)
+        self.assertEqual(life["days_left"], G.MOBILE_TOKEN_LIFE_DAYS - 2)
+        self.assertFalse(life["expiring"])
+        self.assertFalse(life["expired"])
+
+    def test_life_falls_back_to_import_when_no_refresh(self):
+        now = 1_000_000.0
+        life = G.mobile_token_life(now - 86400, 0, now=now)   # 更新時刻が無いときは取り込みを使う
         self.assertEqual(life["days_left"], G.MOBILE_TOKEN_LIFE_DAYS - 1)
 
     def test_life_empty_when_no_anchor(self):
@@ -131,10 +141,21 @@ class TokenLife(Base):
         self.assertEqual(st["days_left"], G.MOBILE_TOKEN_LIFE_DAYS)   # 取り込んだ直後
         self.assertFalse(st["expiring"])
         acc = G.mobile_account()
-        G._write_mobile(dict(acc, imported_at=time.time() - (G.MOBILE_TOKEN_LIFE_DAYS - 3) * 86400))
+        old = time.time() - (G.MOBILE_TOKEN_LIFE_DAYS - 3) * 86400     # 取り込みも更新も古い＝本当に危ない
+        G._write_mobile(dict(acc, imported_at=old, refreshed_at=old))
         st = G.mobile_status()
         self.assertTrue(st["expiring"])
         self.assertLessEqual(st["days_left"], 3)
+
+    def test_status_not_expiring_when_recently_refreshed(self):
+        # ユーザー報告のケース：取り込みは90日以上前でも、更新が最近なら警告しない
+        G.set_mobile_account(AT, RT, DU)
+        acc = G.mobile_account()
+        G._write_mobile(dict(acc, imported_at=time.time() - 150 * 86400, refreshed_at=time.time() - 3600))
+        st = G.mobile_status()
+        self.assertFalse(st["expiring"])
+        self.assertFalse(st["expired"])
+        self.assertGreater(st["days_left"], G.MOBILE_TOKEN_LIFE_DAYS - 2)
 
 
 class RefreshVerify(Base):

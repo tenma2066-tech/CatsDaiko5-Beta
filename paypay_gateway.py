@@ -843,10 +843,11 @@ async def verify_by_history(order_no: str, amount: int, pages: int = 5) -> dict:
 
 
 def mobile_token_life(imported_at: float, refreshed_at: float = 0.0, now: float | None = None) -> dict:
-    """リフレッシュトークンの残り寿命を見積もる。発行（＝Mac での発行・取り込み）から約90日で切れ、
-    切れると受け取りが全部止まるので、起点（取り込み時刻。無ければ最終更新）から残り日数を出して、
-    近づいたら警告する。戻り値は {expires_at, days_left, expiring, expired}（起点不明なら空）。"""
-    anchor = int(imported_at or 0) or int(refreshed_at or 0)
+    """リフレッシュトークンの残り寿命を見積もる。リフレッシュトークンは約90日で切れるが、PayPay は
+    更新（refresh）のたびに新しいものに入れ替えるので、更新が通っている間は寿命が延びる。だから起点は
+    最終更新時刻にする（更新が無いときだけ取り込み時刻）。更新が90日近く途絶えたときだけ警告する
+    （取り込みが古くても、動いていれば警告しない）。戻り値 {expires_at, days_left, expiring, expired}。"""
+    anchor = int(refreshed_at or 0) or int(imported_at or 0)
     if not anchor:
         return {}
     now = time.time() if now is None else now
