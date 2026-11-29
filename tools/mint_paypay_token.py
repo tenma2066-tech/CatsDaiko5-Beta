@@ -1,0 +1,397 @@
+#!/usr/bin/env python3
+"""Mac（自宅の回線）で PayPay モバイルのトークンを作り、画面に表示する道具。
+
+VPS の IP は PayPay の保護（WAF）に弾かれやすい。Mac には本物のブラウザと自宅のIPがあるので、
+ここでログインしてトークンだけ作り、TN SHOP の管理画面「決済」タブの『取り込み』に貼る。
+これで VPS 側のブラウザや住宅用プロキシは要らなくなる（受け取りはお店が、取り込んだトークンでやる）。
+
+使い方（Mac のターミナル）:
+    pip3 install requests playwright
+    python3 -m playwright install chromium
+    python3 mint_paypay_token.py
+
+電話番号・パスワード・SMSコードを順に入れると、最後に3つ表示する:
+    Device-UUID / accessToken / refreshToken
+それを管理画面の『取り込み』の3欄に貼って「このトークンを取り込んで接続を確認する」。
+
+このファイルは TN SHOP の paypay_mobile_login.py と同じ手順を1ファイルにまとめたもの。
+トークンは画面に出すだけで、どこにも送らない・保存しない（貼り付けはあなたの手で）。
+PayPay の作りは変わることがあるので、途中で失敗したら最初からやり直す（お金は動かない）。
+"""
+from __future__ import annotations
+
+import base64
+import getpass
+import hashlib
+import os
+import re
+import secrets
+import sys
+import time
+import uuid
+
+import requests
+
+BASE_PORTAL = "https://www.paypay.ne.jp"
+BASE_APP4 = "https://app4.paypay.ne.jp"
+CLIENT_ID = "pay2-mobile-app-client"
+HTTP_TIMEOUT = 30
+WAF_TIMEOUT_MS = 45000
+
+HEADERS = {
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "ja-JP,ja;q=0.9",
+    "Client-Id": "pay2-mobile-app-client",
+    "Client-OS-Type": "ANDROID",
+    "Client-OS-Version": "36.0.0",
+    "Client-OS-Release-Version": "16",
+    "Client-Type": "PAYPAYAPP",
+    "Client-Version": "5.55.0",
+    "Client-Mode": "NORMAL",
+    "Client-UUID": "15b77638-e9e9-4354-b43e-1c40fcf3bef0",
+    "Device-Name": "Pixel 6a",
+    "Device-Hardware-Name": "bluejay",
+    "Device-Manufacturer-Name": "Google",
+    "Device-Brand-Name": "google",
+    "Is-Emulator": "false",
+    "Network-Status": "WIFI",
+    "System-Locale": "ja",
+    "Timezone": "Asia/Tokyo",
+    "User-Agent": "PaypayApp/5.55.0 Android16",
+    "App-Mode": "domestic_automatic",
+    "Accept-Charset": "UTF-8",
+    "Accept-Encoding": "gzip",
+}
+BROWSER_UA = ("Mozilla/5.0 (Linux; Android 16; Pixel 6a Build/CP1A.260305.018; wv) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Version/4.0 Chrome/147.0.7727.138 Mobile Safari/537.36 jp.pay2.app.android/5.50.0")
+
+
+class LoginError(Exception):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def _b64url(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _cookie_str(cookies: dict) -> str:
+    return "; ".join(f"{k}={v}" for k, v in cookies.items() if v)
+
+
+def _update_cookies(cookies: dict, resp) -> None:
+    for name, val in resp.cookies.items():
+        if val:
+            cookies[name] = val
+
+
+def _deep_find(d, *keys):
+    if not isinstance(d, dict):
+        return None
+    for k in keys:
+        if k in d:
+            return d[k]
+    for v in d.values():
+        if isinstance(v, dict):
+            r = _deep_find(v, *keys)
+            if r is not None:
+                return r
+    return None
+
+
+def _code_from_url(url: str):
+    if not url or "code=" not in url:
+        return None
+    return url.split("code=", 1)[1].split("&", 1)[0] or None
+
+
+def _headers(device_uuid: str) -> dict:
+    h = dict(HEADERS)
+    h["Device-UUID"] = device_uuid
+    return h
+
+
+def _pw_proxy(proxy: str | None):
+    if not proxy:
+        return None
+    u = requests.utils.urlparse(proxy)
+    if not u.hostname or not u.port:
+        return None
+    out = {"server": f"{u.scheme or 'http'}://{u.hostname}:{u.port}"}
+    if u.username:
+        out["username"] = u.username
+    if u.password:
+        out["password"] = u.password
+    return out
+
+
+def _waf_cookies(proxy: str | None) -> dict:
+    """自宅のブラウザ（ローカルの Chromium）でサインイン画面を開き、WAF の Cookie を集めて返す。
+    まずブラウザなしで試し（自宅IPなら素で返ることもある）、ダメならブラウザで開く。"""
+    sign_in = f"{BASE_PORTAL}/portal/oauth2/sign-in?client_id={CLIENT_ID}"
+    try:
+        proxies = {"http": proxy, "https": proxy} if proxy else None
+        r = requests.get(sign_in, headers={"User-Agent": BROWSER_UA, "Accept-Language": "ja"},
+                         proxies=proxies, timeout=HTTP_TIMEOUT)
+        cookies = {k: v for k, v in r.cookies.items() if v}
+        if cookies.get("aws-waf-token"):
+            cookies["OA2_last_method"] = "mobile"
+            cookies["Lang"] = "ja"
+            return cookies
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from playwright.sync_api import sync_playwright
+    except Exception:  # noqa: BLE001
+        raise LoginError("no_browser", "Playwright が入っていません。先に次を実行してください:\n"
+                         "    pip3 install playwright\n    python3 -m playwright install chromium") from None
+    pw_proxy = _pw_proxy(proxy)
+    cookies = {}
+    print("ブラウザを開いて PayPay の保護（WAF）を通過しています…（数秒）")
+    try:
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(headless=True, args=["--no-sandbox"])
+            ctx = browser.new_context(user_agent=BROWSER_UA, **({"proxy": pw_proxy} if pw_proxy else {}))
+            page = ctx.new_page()
+            page.goto(sign_in, wait_until="networkidle", timeout=WAF_TIMEOUT_MS)
+            page.wait_for_timeout(3000)
+            for c in ctx.cookies():
+                cookies[c["name"]] = c["value"]
+            browser.close()
+    except LoginError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise LoginError("waf_failed", f"サインイン画面を開けませんでした（{type(exc).__name__}）。"
+                         "ネット接続を確かめて、もう一度お試しください。") from None
+    if not cookies.get("aws-waf-token"):
+        raise LoginError("waf_blocked", "PayPayの保護（WAF）を通過できませんでした。"
+                         "別の回線（自宅Wi-Fiやテザリング）でもう一度お試しください。")
+    cookies["OA2_last_method"] = "mobile"
+    cookies["Lang"] = "ja"
+    return cookies
+
+
+def _json(resp):
+    try:
+        return resp.json()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _result_code(data) -> str:
+    return (data or {}).get("header", {}).get("resultCode", "") if isinstance(data, dict) else ""
+
+
+def _do_par(session, cookies, headers):
+    cv = _b64url(secrets.token_bytes(32))
+    cc = _b64url(hashlib.sha256(cv.encode()).digest())
+    state = _b64url(secrets.token_bytes(32))
+    r = session.post(f"{BASE_APP4}/bff/v2/oauth2/par", params={"payPayLang": "ja"},
+                     data={"clientId": CLIENT_ID, "clientAppVersion": "5.55.0", "clientOsVersion": "36.0.0",
+                           "clientOsType": "ANDROID", "redirectUri": "paypay://oauth2/callback", "responseType": "code",
+                           "state": state, "codeChallenge": cc, "codeChallengeMethod": "S256", "scope": "REGULAR",
+                           "tokenVersion": "v2", "prompt": "", "uiLocales": "ja"},
+                     headers=headers, timeout=HTTP_TIMEOUT)
+    _update_cookies(cookies, r)
+    data = _json(r)
+    request_uri = _deep_find(data, "requestUri") if isinstance(data, dict) else None
+    if not request_uri:
+        raise LoginError("par_failed", "PayPayのログイン開始に失敗しました。少し待ってからお試しください。")
+    return cv, request_uri
+
+
+def _do_authorize(session, cookies, request_uri, headers):
+    r = session.get(f"{BASE_PORTAL}/portal/api/v2/oauth2/authorize",
+                    params={"client_id": CLIENT_ID, "request_uri": request_uri},
+                    headers={**headers, "Cookie": _cookie_str(cookies)}, allow_redirects=False, timeout=HTTP_TIMEOUT)
+    _update_cookies(cookies, r)
+    if r.status_code in (301, 302, 303, 307, 308):
+        loc = r.headers.get("location", "")
+        if loc.startswith("/"):
+            loc = BASE_PORTAL + loc
+        if loc:
+            rp = session.get(loc, headers={**headers, "Cookie": _cookie_str(cookies)}, allow_redirects=False, timeout=HTTP_TIMEOUT)
+            _update_cookies(cookies, rp)
+    rc = session.get(f"{BASE_PORTAL}/portal/api/v2/oauth2/par/check",
+                     headers={**headers, "Cookie": _cookie_str(cookies)}, timeout=HTTP_TIMEOUT)
+    _update_cookies(cookies, rc)
+
+
+def _do_password(session, cookies, phone, password, headers):
+    r = session.post(f"{BASE_PORTAL}/portal/api/v2/oauth2/sign-in/password",
+                     json={"username": phone, "password": password, "signInAttemptCount": 1},
+                     headers={**headers, "Content-Type": "application/json", "Origin": BASE_PORTAL, "Cookie": _cookie_str(cookies),
+                              "Referer": f"{BASE_PORTAL}/portal/oauth2/sign-in-with-password?client_id={CLIENT_ID}&mode=navigation-notitle"},
+                     timeout=HTTP_TIMEOUT)
+    _update_cookies(cookies, r)
+    data = _json(r)
+    if _result_code(data) != "S0000":
+        msg = (data or {}).get("header", {}).get("resultMessage", "") if isinstance(data, dict) else ""
+        raise LoginError("bad_credentials", "電話番号またはパスワードが違います。" + (f"（{msg}）" if msg else ""))
+    payload = data.get("payload") if isinstance(data, dict) else {}
+    redirect_url = (payload.get("redirectUrl") if isinstance(payload, dict) else None) or _deep_find(data, "redirectUrl", "redirect_url")
+    if redirect_url:
+        code = _code_from_url(redirect_url)
+        if code:
+            return {"otp_required": False, "code": code}
+    return {"otp_required": True,
+            "otp_ref": _deep_find(data, "otpReferenceId", "otp_reference_id", "otpId", "referenceId"),
+            "otp_prefix": _deep_find(data, "otpPrefix", "otp_prefix", "prefix")}
+
+
+def _trigger_sms(session, cookies, headers):
+    base = {**headers, "Content-Type": "application/json", "Origin": BASE_PORTAL, "Cookie": _cookie_str(cookies),
+            "Sec-Fetch-Dest": "empty", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Site": "same-origin",
+            "X-Requested-With": "jp.ne.paypay.android.app"}
+
+    def step(referer, body, name):
+        r = session.post(f"{BASE_PORTAL}/portal/api/v2/oauth2/extension/code-grant/update" if "polling" not in name
+                         else f"{BASE_PORTAL}/portal/api/v2/oauth2/extension/code-grant/side-channel/next-action-polling",
+                         json=body, headers={**base, "Referer": referer}, timeout=HTTP_TIMEOUT)
+        _update_cookies(cookies, r)
+        data = _json(r)
+        if _result_code(data) != "S0000":
+            raise LoginError("sms_failed", "SMSの送信に失敗しました。少し待ってからお試しください。")
+        return data
+    step(f"{BASE_PORTAL}/portal/oauth2/sign-in?client_id={CLIENT_ID}&mode=landing", {}, "update")
+    step(f"{BASE_PORTAL}/portal/oauth2/verification-method?client_id={CLIENT_ID}&mode=navigation-2fa",
+         {"params": {"extension_id": "user-main-2fa-v1", "data": {"type": "SELECT_FLOW",
+          "payload": {"flow": "OTL", "sign_in_method": "MOBILE", "base_url": f"{BASE_PORTAL}/portal/oauth2/l"}}}}, "update")
+    step(f"{BASE_PORTAL}/portal/oauth2/otl-request?client_id={CLIENT_ID}&mode=navigation-2fa", {"waitUntil": "PT5S"}, "polling")
+
+
+def _verify_otp_get_code(session, cookies, otp, otp_info, headers):
+    hdrs = {**headers, "Content-Type": "application/json", "Origin": BASE_PORTAL, "Cookie": _cookie_str(cookies),
+            "Referer": f"{BASE_PORTAL}/portal/oauth2/sign-in?client_id={CLIENT_ID}",
+            "Sec-Fetch-Dest": "empty", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Site": "same-origin",
+            "X-Requested-With": "jp.ne.paypay.android.app"}
+    otp_ref = otp_info.get("otp_ref") or ""
+    otp_prefix = str(otp_info.get("otp_prefix") or "")
+    rg = session.get(f"{BASE_PORTAL}/portal/oauth2/l?id={otp}",
+                     headers={**headers, "Cookie": _cookie_str(cookies),
+                              "Referer": f"{BASE_PORTAL}/portal/oauth2/otl-request?client_id={CLIENT_ID}&mode=navigation-2fa"},
+                     allow_redirects=False, timeout=HTTP_TIMEOUT)
+    _update_cookies(cookies, rg)
+    if rg.status_code in (301, 302, 303, 307, 308):
+        loc = rg.headers.get("location", "")
+        if loc.startswith("/"):
+            loc = BASE_PORTAL + loc
+        if loc:
+            _update_cookies(cookies, session.get(loc, headers={**headers, "Cookie": _cookie_str(cookies)}, allow_redirects=False, timeout=HTTP_TIMEOUT))
+    for body in ({"code": otp}, {"otp": otp}, {"code": otp, "otpReferenceId": otp_ref},
+                 {"otp": otp, "otpReferenceId": otp_ref, "otpPrefix": otp_prefix}):
+        r = session.post(f"{BASE_PORTAL}/portal/api/v2/oauth2/extension/sign-in/2fa/otl/verify", json=body, headers=hdrs, timeout=HTTP_TIMEOUT)
+        _update_cookies(cookies, r)
+        if _result_code(_json(r)) == "S0000":
+            break
+    completes = (
+        {"type": "COMPLETE_OTL", "payload": {"code": otp}},
+        {"type": "COMPLETE_OTL", "payload": {"otlId": otp, "code": otp}},
+        {"type": "COMPLETE_OTL", "payload": None},
+        {"type": "COMPLETE_OTL", "payload": {}},
+        {"type": "COMPLETE_OTL", "payload": {"linkId": otp}},
+        {"type": "COMPLETE", "payload": {"code": otp}},
+        {"type": "OTL_COMPLETE", "payload": {"code": otp}},
+    )
+    for data_body in completes:
+        r = session.post(f"{BASE_PORTAL}/portal/api/v2/oauth2/extension/code-grant/update",
+                         json={"params": {"extension_id": "user-main-2fa-v1", "data": data_body}}, headers=hdrs, timeout=HTTP_TIMEOUT)
+        data = _json(r)
+        _update_cookies(cookies, r)
+        payload = data.get("payload") if isinstance(data, dict) else {}
+        code = (payload.get("code") if isinstance(payload, dict) else None) or _deep_find(data, "code")
+        if code:
+            return code
+        redirect = (payload.get("redirect_uri") or payload.get("redirectUri")) if isinstance(payload, dict) else None
+        if redirect and _code_from_url(redirect):
+            return _code_from_url(redirect)
+        if _result_code(data) == "S0000":
+            break
+        time.sleep(0.3)
+    for _ in range(10):
+        r = session.post(f"{BASE_PORTAL}/portal/api/v2/oauth2/extension/code-grant/side-channel/next-action-polling",
+                         json={"waitUntil": "PT5S"}, headers=hdrs, timeout=HTTP_TIMEOUT)
+        data = _json(r)
+        _update_cookies(cookies, r)
+        payload = data.get("payload") if isinstance(data, dict) else {}
+        code = (payload.get("code") if isinstance(payload, dict) else None) or _deep_find(data, "code")
+        if code:
+            return code
+        redirect = (payload.get("redirectUrl") or payload.get("redirect_uri")) if isinstance(payload, dict) else None
+        if redirect and _code_from_url(redirect):
+            return _code_from_url(redirect)
+        time.sleep(1)
+    raise LoginError("otp_failed", "SMSコードの確認に失敗しました。コードを確かめて、最初からやり直してください。")
+
+
+def _exchange_token(session, cv, code, headers):
+    r = session.post(f"{BASE_APP4}/bff/v2/oauth2/token", params={"payPayLang": "ja"},
+                     data={"clientId": CLIENT_ID, "grantType": "authorization_code", "code": code,
+                           "codeVerifier": cv, "redirectUri": "paypay://oauth2/callback"},
+                     headers=headers, timeout=HTTP_TIMEOUT)
+    data = _json(r)
+    payload = data.get("payload") if isinstance(data, dict) else {}
+    at = (payload.get("accessToken") if isinstance(payload, dict) else None) or _deep_find(data, "access_token")
+    rt = (payload.get("refreshToken") if isinstance(payload, dict) else None) or _deep_find(data, "refresh_token")
+    if not at or not rt:
+        raise LoginError("token_failed", "トークンの取得に失敗しました。最初からやり直してください。")
+    return at, rt
+
+
+def mint(phone: str, password: str, ask_otp) -> dict:
+    phone = (phone or "").strip()
+    if not re.fullmatch(r"0[0-9]{9,10}", phone):
+        raise LoginError("bad_phone", "電話番号は 0 から始まる10〜11桁で入れてください。")
+    if not password:
+        raise LoginError("bad_password", "パスワードを入れてください。")
+    proxy = os.environ.get("PAYPAY_PROXY", "").strip() or None   # 任意：自宅IPで弾かれるとき用
+    device_uuid = str(uuid.uuid4())
+    headers = _headers(device_uuid)
+    cookies = _waf_cookies(proxy)
+    session = requests.Session()
+    if proxy:
+        session.proxies.update({"http": proxy, "https": proxy})
+    cv, request_uri = _do_par(session, cookies, headers)
+    _do_authorize(session, cookies, request_uri, headers)
+    res = _do_password(session, cookies, phone, password, headers)
+    if res["otp_required"]:
+        _trigger_sms(session, cookies, headers)
+        otp = ask_otp()
+        if not re.fullmatch(r"[0-9]{4,8}", (otp or "").strip()):
+            raise LoginError("bad_otp", "SMSのコード（数字）を入れてください。")
+        code = _verify_otp_get_code(session, cookies, otp.strip(), {"otp_ref": res.get("otp_ref"), "otp_prefix": res.get("otp_prefix")}, headers)
+    else:
+        code = res["code"]
+    at, rt = _exchange_token(session, cv, code, headers)
+    return {"device_uuid": device_uuid, "access_token": at, "refresh_token": rt}
+
+
+def main() -> int:
+    print("=" * 58)
+    print(" PayPay モバイル トークン発行（この Mac で WAF を通します）")
+    print("=" * 58)
+    try:
+        phone = input("PayPayの電話番号（例 09012345678）: ").strip()
+        password = getpass.getpass("PayPayのパスワード（入力は表示されません）: ")
+        out = mint(phone, password, lambda: input("SMSで届いたコード（数字）: "))
+    except LoginError as exc:
+        print("\n失敗:", exc.message)
+        return 1
+    except KeyboardInterrupt:
+        print("\n中止しました。")
+        return 1
+    print("\n" + "=" * 58)
+    print(" できました。下の3つを管理画面「決済」→『取り込み』に貼ってください。")
+    print("=" * 58)
+    print("Device-UUID    :", out["device_uuid"])
+    print("accessToken    :", out["access_token"])
+    print("refreshToken   :", out["refresh_token"])
+    print("=" * 58)
+    print("※ この3つは秘密です。人に見せない・貼ったらこの画面は閉じてください。")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
