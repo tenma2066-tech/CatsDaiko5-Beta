@@ -687,8 +687,22 @@ PAGE_SHOP = {"/": None, "/nyanko": "nyanko", "/tsum": "tsum", "/puni": "puni", "
              "/source": "source", "/reviews": None, "/box": None}
 _BANNER_STYLE = ("display:block;margin:0;padding:9px 14px;font:700 14px/1.55 system-ui,-apple-system,'Hiragino Sans',sans-serif;"
                  "text-align:center;border-bottom:2px solid #17181c;word-break:break-word;white-space:pre-wrap;")
-_BANNER_COLORS = {"info": "background:#e7f0ff;color:#17181c", "warn": "background:#fff3dc;color:#17181c",
+_BANNER_COLORS = {"duty_on": "background:#16a34a;color:#fff;font-size:20px;padding:14px 16px;letter-spacing:.02em",
+                  "duty_off": "background:#dc2626;color:#fff;font-size:20px;padding:14px 16px;letter-spacing:.02em",
+                  "info": "background:#e7f0ff;color:#17181c", "warn": "background:#fff3dc;color:#17181c",
                   "sale": "background:#ffe3ec;color:#17181c", "pause": "background:#fdebeb;color:#17181c"}
+
+
+def _duty_view() -> dict:
+    """管理画面の「対応中」タブ用。"""
+    try:
+        d = admin_ops.duty()
+    except Exception:  # noqa: BLE001
+        d = None
+    if not d:
+        return {"state": "", "message": "", "since_ja": "", "until_ja": ""}
+    return {"state": "on" if d["on"] else "off", "message": d["message"], "auto_off": d["auto_off"],
+            "since_ja": _jst(d["since"]) if d["since"] else "", "until_ja": _jst(d["until"]) if d["until"] else ""}
 
 
 def _page_banners(path: str) -> str:
@@ -697,6 +711,16 @@ def _page_banners(path: str) -> str:
     try:
         shop = PAGE_SHOP[path]
         bars = []
+        dt = admin_ops.duty()   # 対応できるかどうか（いちばん上に大きく）
+        if dt and dt["on"]:
+            bars.append(("duty_on", "🟢 ただいま対応中です" + ("\n" + dt["message"] if dt["message"] else "")))
+        elif dt:
+            text = "🔴 ただいま対応時間外です"
+            if dt["message"]:
+                text += "\n" + dt["message"]
+            if payments.paypay_manual() and payments.switches()["paypay"]:
+                text += "\nPayPayのお支払いは、対応を再開してから確認して実行します（送金し直さずにお待ちください）"
+            bars.append(("duty_off", text))
         n = admin_ops.notice()
         if n:
             bars.append(("warn" if n["level"] == "warn" else "info", "📢 " + n["text"]))
@@ -2032,17 +2056,17 @@ ADMIN_TAB = {"restart_save": "settings", "restart_official": "settings", "pp_log
              "order_paid": "orders", "order_dead": "orders", "order_hold": "orders"}
 
 
-OPS_ACTIONS = ("order_note", "block_add", "block_remove", "block_order", "notice_save", "sale_save", "pause_save", "slots_save", "min_order_save",
+OPS_ACTIONS = ("order_note", "block_add", "block_remove", "block_order", "duty_set", "notice_save", "sale_save", "pause_save", "slots_save", "min_order_save",
                "faq_add", "faq_delete", "job_stop", "job_cancel", "job_front", "tsum_orphan_issue")
 ORDER_ACTIONS = ("order_note", "block_order")   # 注文の詳細だけから行う操作：終わったら、その詳細を開き直す
 ADMIN_TAB.update({k: "ops" for k in ("block_add", "block_remove", "notice_save", "sale_save", "pause_save", "slots_save", "min_order_save",
                                       "tsum_orphan_issue")},
                  faq_add="box", faq_delete="box", job_stop="home", job_cancel="home", job_front="home", order_note="history",
-                 block_order="history", order_recheck="orders", order_start="orders")
+                 block_order="history", order_recheck="orders", order_start="orders", duty_set="duty")
 AUDIT_LABELS = {"login": "ログイン", "login_step1": "ログイン（1段目）", "login_failed": "ログイン失敗", "logout": "ログアウト",
                 "order_paid": "支払い済みにした", "order_dead": "注文を停止した", "order_hold": "保留に戻した", "order_recheck": "PayPayに再確認",
                 "order_start": "実行を開始", "order_note": "メモ・返金を保存", "block_add": "受付停止を追加", "block_remove": "受付停止を解除",
-                "block_order": "注文のお客さんを受付停止", "notice_save": "お知らせを変更", "sale_save": "セールを変更", "min_order_save": "最低購入額を変更", "pause_save": "一時停止を変更",
+                "block_order": "注文のお客さんを受付停止", "notice_save": "お知らせを変更", "duty_set": "対応状況を変更", "sale_save": "セールを変更", "min_order_save": "最低購入額を変更", "pause_save": "一時停止を変更",
                 "slots_save": "実行枠の数を変更", "tsum_orphan_issue": "ツムツムの引き継ぎを再発行", "faq_add": "Q&Aの回答を追加", "faq_delete": "Q&Aの回答を削除", "job_stop": "実行を止めた",
                 "job_cancel": "順番待ちを取り消した", "job_front": "順番待ちを先頭へ", "price_save": "料金を変更", "maint_save": "メンテナンス表示を変更",
                 "coupon_free_issue": "無料クーポンを発行", "coupon_revoke": "クーポンを取り消し", "review_hide": "実績を非表示", "review_show": "実績を再表示",
@@ -2107,6 +2131,14 @@ def _ops_action(action: str) -> str:
             if ip and f.get("with_ip") == "1":
                 admin_ops.add_block("ip", ip, f.get("days", ""), note)
             return f"USERID {uid}" + (f" と IP {ip}" if ip and f.get("with_ip") == "1" else "") + " からの注文を受け付けないようにしました。"
+        if action == "duty_set":
+            state = {"on": "on", "off": "off", "hide": ""}.get(f.get("state", ""), None)
+            if state is None:
+                return "対応の状態が正しくありません。"
+            admin_ops.set_duty(state, f.get("message", ""), f.get("hours", "") if state == "on" else "")
+            return {"on": "🟢 対応可にしました。お客さんの画面に「ただいま対応中です」と大きく出ます。",
+                    "off": "🔴 対応不可にしました。お客さんの画面に「ただいま対応時間外です」と大きく出ます。",
+                    "": "対応状況の表示を消しました。"}[state]
         if action == "notice_save":
             admin_ops.set_notice(f.get("text", ""), f.get("hours", ""), f.get("level", "info"))
             return "お知らせを出しました。" if f.get("text", "").strip() else "お知らせを消しました。"
@@ -2972,7 +3004,7 @@ def _admin_page(msg):
     tfa = {"on": admin_2fa.enabled(), "waiting": not unlocked and _admin_2fa_waiting(),
            "setup": admin_2fa.pending("admin", site_config.SHOP_NAME) if unlocked and not admin_2fa.enabled() else None}
     return render_template_string(ADMIN_HTML, tfa=tfa, ops=ops, faq_shops=FAQ_SHOPS, coupons=coupons, reviews=reviews, box=box, box_open=sum(1 for b in box if not b["done"]), review_words="\n".join(review_extra_words()), review_stats=_review_stats() if unlocked else None, rp=rp, all_subs=SUBS, rp_text=rp_text, rp_cats=_compress(rp["cats"]) if rp["cats"] else "",
-                                  maint=_maint(), msg=msg, csrf=session["admin_csrf"], unlocked=unlocked, pp=pp, ky=ky, paym=paym, orders=orders, held=held, held_all=held_all,
+                                  maint=_maint(), msg=msg, csrf=session["admin_csrf"], unlocked=unlocked, pp=pp, ky=ky, paym=paym, orders=orders, held=held, held_all=held_all, duty=_duty_view(),
                                   history=history, hist_user=hist_user, dash=dash,
                                   prices=PRICES, price_labels=PRICE_LABELS, payments=PAYMENTS_ENABLED,
                                   coupon_min=COUPON_MIN, coupon_days=COUPON_DAYS)
@@ -3558,6 +3590,7 @@ def api_state():
     return jsonify(
         ok=True,
         version=APP_VERSION,
+        duty=(_duty_view()["state"] or None),   # 対応可（on）・対応不可（off）・表示しない（null）
         game_data_version=_effective_version(),
         pinned_version=GAME_DATA_VERSION,
         learned_version=_learned["version"] if _effective_version() != GAME_DATA_VERSION else None,

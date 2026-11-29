@@ -37,7 +37,9 @@ _DEFAULT = {"notice": {"text": "", "until": 0, "level": "info"},
             "paused": {"shops": [], "menus": [], "message": ""},
             "blocks": [],
             "slots": {"normal": None, "long": None},
-            "min_order": {"nyanko": 0, "tsum": 0, "puni": 0}}
+            "min_order": {"nyanko": 0, "tsum": 0, "puni": 0},
+            # 対応できるかどうか（お客さんの画面の上に大きく出す）。state: "" = 出さない／"on" = 対応可／"off" = 対応不可
+            "duty": {"state": "", "message": "", "since": 0, "until": 0}}
 _cache = {"path": None, "mtime": None, "data": None}
 _lock = threading.Lock()
 
@@ -92,6 +94,33 @@ def _until(hours) -> float:
     if not (raw.isascii() and raw.isdigit()) or not 1 <= int(raw) <= 24 * 90:
         raise ValueError("期間は 1〜2160 時間（90日）で入れてください。空欄なら期限なしです。")
     return time.time() + int(raw) * 3600
+
+
+# ---------------------------------------------------------------- 対応可・対応不可
+def set_duty(state: str, message="", hours="") -> dict:
+    """対応できるかどうかを決める。state は "on"（対応可）・"off"（対応不可）・""（表示しない）。
+    hours は「対応可」を自動で「対応不可」に戻すまでの時間（空欄なら戻さない）。"""
+    if state not in ("on", "off", ""):
+        raise ValueError("対応の状態が正しくありません。")
+    d = settings()
+    d["duty"] = {"state": state, "message": _clean_text(message, 120), "since": time.time(),
+                 "until": _until(hours) if state == "on" else 0}
+    _save(d)
+    return duty() or {}
+
+
+def duty(now: float | None = None) -> dict | None:
+    """いまの対応の状態 {"on": bool, "message", "since", "until", "auto_off"}。表示しない設定なら None。
+    「対応可」の期限が過ぎていたら「対応不可」として返す（auto_off=True）。"""
+    now = time.time() if now is None else now
+    d = settings()["duty"]
+    state = d.get("state") or ""
+    if state not in ("on", "off"):
+        return None
+    until = float(d.get("until") or 0)
+    expired = state == "on" and until and now > until
+    return {"on": state == "on" and not expired, "message": "" if expired else (d.get("message") or ""),
+            "since": until if expired else float(d.get("since") or 0), "until": 0 if expired else until, "auto_off": bool(expired)}
 
 
 # ---------------------------------------------------------------- お知らせ・セール・一時停止

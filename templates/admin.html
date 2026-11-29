@@ -16,6 +16,7 @@ header h1{margin:0;font-size:20px;flex:1}header a{font-size:13px;color:var(--mut
 .tab[aria-selected=true]{background:var(--accent);color:#17181c}.tab:active{transform:translateY(2px);box-shadow:0 1px 0 var(--line)}
 .badge{position:absolute;top:-8px;right:-4px;min-width:20px;padding:0 5px;border:2px solid var(--line);border-radius:999px;background:var(--bad);color:#fff;font-size:11px;line-height:16px;text-align:center}
 .badge.warn{background:var(--warn)}
+.badge.ok{background:#16a34a}
 section.view{display:none}section.view.on{display:block}
 .card{background:var(--panel);border:2px solid var(--line);border-radius:16px;box-shadow:0 3px 0 var(--line);padding:14px;margin-top:12px}
 .card h2{margin:0 0 4px;font-size:17px}.card h3{margin:14px 0 6px;font-size:14px}.sub{margin:0 0 8px;font-size:13px;color:var(--muted)}
@@ -106,6 +107,7 @@ table.price{width:100%;border-collapse:collapse;font-size:14px}.price td{padding
 
 <div class="nav"><div class="tabs" role="tablist">
 <button class="tab" role="tab" data-sec="home">ホーム</button>
+<button class="tab" role="tab" data-sec="duty">対応中{% if duty.state == 'on' %}<span class="badge ok">🟢</span>{% elif duty.state == 'off' %}<span class="badge">🔴</span>{% endif %}</button>
 <button class="tab" role="tab" data-sec="sales">売上</button>
 <button class="tab" role="tab" data-sec="orders">注文{% if dash.attention %}<span class="badge">{{ dash.attention|length }}</span>{% endif %}</button>
 <button class="tab" role="tab" data-sec="history">履歴</button>
@@ -201,6 +203,26 @@ table.price{width:100%;border-collapse:collapse;font-size:14px}.price td{padding
 </div></div></section>
 
 <!-- ===== 決済（PayPay・Kyash） ===== -->
+<section class="view" id="sec-duty">
+<div class="card"><h2>対応中</h2>
+<p class="sub">いま対応できるかどうかを、お客さんの画面（トップ・各代行・チケットなど）のいちばん上に大きく出します。</p>
+<div style="margin:12px 0;padding:22px 16px;border-radius:16px;text-align:center;font-weight:900;font-size:30px;line-height:1.3;color:#fff;background:{{ '#16a34a' if duty.state == 'on' else ('#dc2626' if duty.state == 'off' else '#9ca3af') }}">
+{% if duty.state == 'on' %}🟢 対応可{% elif duty.state == 'off' %}🔴 対応不可{% else %}表示していません{% endif %}
+{% if duty.message %}<div style="font-size:16px;font-weight:700;margin-top:8px;white-space:pre-wrap">{{ duty.message }}</div>{% endif %}
+<div style="font-size:13px;font-weight:600;margin-top:8px;opacity:.9">{% if duty.since_ja %}{{ duty.since_ja }} から{% endif %}{% if duty.until_ja %}　／　{{ duty.until_ja }} に自動で対応不可になります{% endif %}{% if duty.auto_off %}　（時間が来たので自動で対応不可になりました）{% endif %}</div>
+</div>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="duty_set">
+<label for="dmsg">ひとこと（任意・お客さんに出ます。例：21時ごろ戻ります）</label>
+<input id="dmsg" name="message" maxlength="120" autocomplete="off" value="{{ duty.message }}">
+<label for="dhours">対応可を自動で切る（任意）</label>
+<select id="dhours" name="hours"><option value="">切らない</option><option value="1">1時間後</option><option value="2">2時間後</option><option value="3">3時間後</option><option value="6">6時間後</option><option value="12">12時間後</option></select>
+<div class="row" style="gap:10px;margin-top:12px">
+<button class="btn" name="state" value="on" style="flex:1;min-height:64px;font-size:20px;font-weight:900;background:#16a34a;color:#fff;border-color:#15803d">🟢 対応可にする</button>
+<button class="btn" name="state" value="off" style="flex:1;min-height:64px;font-size:20px;font-weight:900;background:#dc2626;color:#fff;border-color:#b91c1c">🔴 対応不可にする</button>
+</div>
+<button class="btn full" name="state" value="hide" style="margin-top:10px">表示を消す（お客さんの画面に出さない）</button>
+</form></div></section>
+
 <section class="view" id="sec-heldlinks">
 <div class="card"><h2>保留になった PayPay リンク</h2>
 <p class="sub">今までに保留・受け取り待ち・受け取り失敗になった PayPay の送金リンクです。リンクは PayPay アプリで開けます（受け取ったら、その注文を「注文」タブで「支払い済みにする」）。
