@@ -36,7 +36,8 @@ _DEFAULT = {"notice": {"text": "", "until": 0, "level": "info"},
             "sale": {"pct": 0, "until": 0, "shops": [], "label": ""},
             "paused": {"shops": [], "menus": [], "message": ""},
             "blocks": [],
-            "slots": {"normal": None, "long": None}}
+            "slots": {"normal": None, "long": None},
+            "min_order": {"nyanko": 0, "tsum": 0, "puni": 0}}
 _cache = {"path": None, "mtime": None, "data": None}
 _lock = threading.Lock()
 
@@ -138,6 +139,34 @@ def sale() -> dict | None:
 def sale_pct(shop: str) -> int:
     s = sale()
     return int(s["pct"]) if s and shop in s.get("shops", []) else 0
+
+
+MIN_ORDER_MAX = 100000   # 最低購入額の上限（円）
+
+
+def set_min_order(values: dict) -> dict:
+    """部門ごとの最低購入額（円・クーポンを引く前の金額で比べる）。空欄・0 で「なし」。"""
+    out = {}
+    for shop in SALE_SHOPS:
+        raw = str((values or {}).get(shop, "") or "").strip().replace(",", "")
+        if not raw:
+            out[shop] = 0
+            continue
+        if not (raw.isascii() and raw.isdigit()) or int(raw) > MIN_ORDER_MAX:
+            raise ValueError(f"最低購入額は 0〜{MIN_ORDER_MAX:,} 円の数字で入れてください（空欄か 0 でなし）。")
+        out[shop] = int(raw)
+    d = settings()
+    d["min_order"] = out
+    _save(d)
+    return out
+
+
+def min_order(shop: str) -> int:
+    """その部門の最低購入額（円）。なしなら 0。"""
+    try:
+        return max(0, int(settings()["min_order"].get(shop) or 0))
+    except (TypeError, ValueError):
+        return 0
 
 
 def set_paused(shops, menus, message="", known_menus=()) -> None:

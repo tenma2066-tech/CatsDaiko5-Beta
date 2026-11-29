@@ -346,6 +346,11 @@ table.price{width:100%;border-collapse:collapse;font-size:14px}.price td{padding
 <label for="sl">名前（任意）</label><input id="sl" name="label" maxlength="40" value="{{ ops.sale.label if ops.sale else '' }}" placeholder="例：週末セール">
 <button class="btn pri full" data-confirm="セールの設定を保存します。これからの新しい注文から反映されます。よろしいですか？">保存</button></form></div>
 
+<div class="card"><h2>最低購入額</h2><p class="sub">部門ごとに、これより安いご注文を受け付けません。金額は<b>クーポン・セール・割引を引く前</b>で比べます。無料クーポン・期間無料チケットのご注文と、管理者の無料実行は対象外です。0 か空欄で「なし」。設定すると、その部門の画面の上に「◯円以上から」と出ます。{% if ops.min_order.nyanko or ops.min_order.tsum or ops.min_order.puni %}<br><span class="chip ok">設定中：{% for k in ['nyanko','tsum','puni'] %}{% if ops.min_order[k] %}{{ {'nyanko':'にゃんこ','tsum':'ツムツム','puni':'ぷにぷに'}[k] }} {{ "{:,}".format(ops.min_order[k]) }}円 {% endif %}{% endfor %}</span>{% endif %}</p>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="min_order_save">
+{% for k in ['nyanko','tsum','puni'] %}<label for="mo_{{ k }}">{{ {'nyanko':'にゃんこ','tsum':'ツムツム','puni':'ぷにぷに'}[k] }}（円）</label><input id="mo_{{ k }}" name="min_{{ k }}" inputmode="numeric" maxlength="6" value="{{ ops.min_order[k] or '' }}" placeholder="なし">
+{% endfor %}<button class="btn pri full" data-confirm="最低購入額を保存します。これからの新しい注文から反映されます。よろしいですか？">保存</button></form></div>
+
 <div class="card"><h2>実行枠の数</h2><p class="sub">同時に動かす数です。増やすとすぐ増え、減らすと動いている実行が終わってから減ります。1つで約70〜150MBのメモリを使うので、点検の「メモリ」を見ながら変えてください。空欄で起動のときの数（ふつう {{ ops.slot_default.normal }}・長時間 {{ ops.slot_default.long }}）に戻ります。</p>
 <p class="sub">いま：ふつう <b>{{ ops.slot_now[0] }}</b>・長時間 <b>{{ ops.slot_now[1] }}</b></p>
 <form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="slots_save">
