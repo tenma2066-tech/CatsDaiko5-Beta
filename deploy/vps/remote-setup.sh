@@ -275,9 +275,14 @@ chmod 700 "$APP_DIR/hunt-data" 2>/dev/null || true
 #       お店とは別のホスト名（既定 typing.<IP>.sslip.io）で、Caddy が静的ファイルとして直接配る（コンテナなし）。
 #       オリジンが別なので、お店の Cookie・localStorage とは共有しない。公開するのは index.html と vendor/ だけ。
 TYPING_HOST="${7:-}"
-[ -n "$TYPING_HOST" ] || TYPING_HOST="typing.$SITE_HOST"
+# Secret に https:// ・末尾の / ・大文字・空白・ポートが付いていても、ホスト名だけにそろえる
+TYPING_HOST="$(printf '%s' "$TYPING_HOST" | tr -d '[:space:]' | tr 'A-Z' 'a-z' | sed -E 's#^[a-z]+://##; s#[/?\#].*$##; s#:[0-9]+$##; s#\.$##')"
+if ! printf '%s' "$TYPING_HOST" | grep -Eq '^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$'; then
+  [ -z "$TYPING_HOST" ] || echo "::warning::タイピングのホスト名（TYPING_DOMAIN）が正しくないので、既定の typing.$SITE_HOST で配ります"
+  TYPING_HOST="typing.$SITE_HOST"
+fi
 mkdir -p "$APP_DIR/typing-www"
-if [ -f "$APP_DIR/src/typing/index.html" ] && printf '%s' "$TYPING_HOST" | grep -Eq '^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$'; then
+if [ -f "$APP_DIR/src/typing/index.html" ]; then
   # Caddy はこのフォルダをマウントしているので、フォルダごと作り直さず中身だけ入れ替える（作り直すと古い方を見続ける）
   find "$APP_DIR/typing-www" -mindepth 1 -delete
   cp "$APP_DIR/src/typing/index.html" "$APP_DIR/typing-www/"
@@ -309,7 +314,7 @@ CADDY
 else
   rm -f "$APP_DIR/caddy-sites/typing.caddy"
   find "$APP_DIR/typing-www" -mindepth 1 -delete
-  echo "typing: disabled (no source or bad host '$TYPING_HOST')"
+  echo "typing: disabled (no source)"
 fi
 
 # 5) 先にビルド（今のサイトは動いたまま）
