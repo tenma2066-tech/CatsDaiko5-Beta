@@ -1389,8 +1389,8 @@ function renderState(){
     pill('#p-conn',fails>=2?'bad':'wait',fails>=2?'ただいまつながりません':'つながりを確認中');
     $('#s-conn').textContent=fails>=2?'切断（休止中なら1分ほどで復帰します）':'確認中';
   }else{
-    const du=state&&state.duty;   /* 管理画面の「対応中」：対応可・対応不可 */
-    pill('#p-conn',du==='off'?'bad':'ok',du==='off'?'対応時間外':du==='on'?'対応中':'営業中'); $('#s-conn').textContent='接続OK';
+    const du=state&&state.duty;   /* 管理画面の「入金確認」：できる・できない */
+    pill('#p-conn',du==='off'?'bad':'ok',du==='off'?'入金確認の時間外':du==='on'?'入金確認中':'営業中'); $('#s-conn').textContent='接続OK';
   }
   if(lastOk) $('#s-last').textContent=clock(new Date(lastOk));
   if(!state) return;

@@ -38,7 +38,7 @@ _DEFAULT = {"notice": {"text": "", "until": 0, "level": "info"},
             "blocks": [],
             "slots": {"normal": None, "long": None},
             "min_order": {"nyanko": 0, "tsum": 0, "puni": 0},
-            # 対応できるかどうか（お客さんの画面の上に大きく出す）。state: "" = 出さない／"on" = 対応可／"off" = 対応不可
+            # いま入金を確認できるかどうか（お客さんの画面の上に大きく出す）。state: "" = 出さない／"on" = できる／"off" = できない
             "duty": {"state": "", "message": "", "since": 0, "until": 0}}
 _cache = {"path": None, "mtime": None, "data": None}
 _lock = threading.Lock()
@@ -96,12 +96,12 @@ def _until(hours) -> float:
     return time.time() + int(raw) * 3600
 
 
-# ---------------------------------------------------------------- 対応可・対応不可
+# ---------------------------------------------------------------- 入金確認できる・できない
 def set_duty(state: str, message="", hours="") -> dict:
-    """対応できるかどうかを決める。state は "on"（対応可）・"off"（対応不可）・""（表示しない）。
-    hours は「対応可」を自動で「対応不可」に戻すまでの時間（空欄なら戻さない）。"""
+    """いま入金を確認できるかどうかを決める。state は "on"（できる）・"off"（できない）・""（表示しない）。
+    hours は「できる」を自動で「できない」に戻すまでの時間（空欄なら戻さない）。"""
     if state not in ("on", "off", ""):
-        raise ValueError("対応の状態が正しくありません。")
+        raise ValueError("入金確認の状態が正しくありません。")
     d = settings()
     d["duty"] = {"state": state, "message": _clean_text(message, 120), "since": time.time(),
                  "until": _until(hours) if state == "on" else 0}
@@ -110,8 +110,8 @@ def set_duty(state: str, message="", hours="") -> dict:
 
 
 def duty(now: float | None = None) -> dict | None:
-    """いまの対応の状態 {"on": bool, "message", "since", "until", "auto_off"}。表示しない設定なら None。
-    「対応可」の期限が過ぎていたら「対応不可」として返す（auto_off=True）。"""
+    """いまの入金確認の状態 {"on": bool, "message", "since", "until", "auto_off"}。表示しない設定なら None。
+    「できる」の期限が過ぎていたら「できない」として返す（auto_off=True）。"""
     now = time.time() if now is None else now
     d = settings()["duty"]
     state = d.get("state") or ""

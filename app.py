@@ -687,14 +687,14 @@ PAGE_SHOP = {"/": None, "/nyanko": "nyanko", "/tsum": "tsum", "/puni": "puni", "
              "/source": "source", "/reviews": None, "/box": None}
 _BANNER_STYLE = ("display:block;margin:0;padding:9px 14px;font:700 14px/1.55 system-ui,-apple-system,'Hiragino Sans',sans-serif;"
                  "text-align:center;border-bottom:2px solid #17181c;word-break:break-word;white-space:pre-wrap;")
-_BANNER_COLORS = {"duty_on": "background:#16a34a;color:#fff;font-size:20px;padding:14px 16px;letter-spacing:.02em",
-                  "duty_off": "background:#dc2626;color:#fff;font-size:20px;padding:14px 16px;letter-spacing:.02em",
+_BANNER_COLORS = {"duty_on": "background:#16a34a;color:#fff;font-size:22px;padding:14px 16px;letter-spacing:.02em",
+                  "duty_off": "background:#dc2626;color:#fff;font-size:22px;padding:14px 16px;letter-spacing:.02em",
                   "info": "background:#e7f0ff;color:#17181c", "warn": "background:#fff3dc;color:#17181c",
                   "sale": "background:#ffe3ec;color:#17181c", "pause": "background:#fdebeb;color:#17181c"}
 
 
 def _duty_view() -> dict:
-    """管理画面の「対応中」タブ用。"""
+    """管理画面の「入金確認」タブ用。"""
     try:
         d = admin_ops.duty()
     except Exception:  # noqa: BLE001
@@ -711,16 +711,13 @@ def _page_banners(path: str) -> str:
     try:
         shop = PAGE_SHOP[path]
         bars = []
-        dt = admin_ops.duty()   # 対応できるかどうか（いちばん上に大きく）
+        dt = admin_ops.duty()   # いま入金を確認できるかどうか（いちばん上に大きく。見出しは大きく、説明は小さく）
         if dt and dt["on"]:
-            bars.append(("duty_on", "🟢 ただいま対応中です" + ("\n" + dt["message"] if dt["message"] else "")))
+            bars.append(("duty_on", ("🟢 ただいま入金確認中です",
+                                     "\n".join(x for x in (dt["message"], "お支払いを確認でき次第、すぐに実行します") if x))))
         elif dt:
-            text = "🔴 ただいま対応時間外です"
-            if dt["message"]:
-                text += "\n" + dt["message"]
-            if payments.paypay_manual() and payments.switches()["paypay"]:
-                text += "\nPayPayのお支払いは、対応を再開してから確認して実行します（送金し直さずにお待ちください）"
-            bars.append(("duty_off", text))
+            bars.append(("duty_off", ("🔴 ただいま入金確認の時間外です",
+                                      "\n".join(x for x in (dt["message"], "お支払いは、確認を再開してから順番に実行します（送金し直さずにお待ちください）") if x))))
         n = admin_ops.notice()
         if n:
             bars.append(("warn" if n["level"] == "warn" else "info", "📢 " + n["text"]))
@@ -747,7 +744,14 @@ def _page_banners(path: str) -> str:
     except Exception:  # noqa: BLE001  帯が作れなくても、画面は出す
         _log_orders.exception("page banner failed")
         return ""
-    return "".join(f'<div class="ops-bar" role="status" style="{_BANNER_STYLE}{_BANNER_COLORS[kind]}">{escape(text)}</div>' for kind, text in bars)
+    def bar(kind, text):
+        if isinstance(text, tuple):   # 入金確認：見出しと、小さめの説明
+            title, sub = text
+            return (f'<div class="ops-bar" role="status" style="{_BANNER_STYLE}{_BANNER_COLORS[kind]}">{escape(title)}'
+                    + (f'<span style="display:block;margin-top:4px;font-size:14px;font-weight:700;opacity:.95">{escape(sub)}</span>' if sub else "")
+                    + '</div>')
+        return f'<div class="ops-bar" role="status" style="{_BANNER_STYLE}{_BANNER_COLORS[kind]}">{escape(text)}</div>'
+    return "".join(bar(kind, text) for kind, text in bars)
 
 
 @app.after_request
@@ -2066,7 +2070,7 @@ ADMIN_TAB.update({k: "ops" for k in ("block_add", "block_remove", "notice_save",
 AUDIT_LABELS = {"login": "ログイン", "login_step1": "ログイン（1段目）", "login_failed": "ログイン失敗", "logout": "ログアウト",
                 "order_paid": "支払い済みにした", "order_dead": "注文を停止した", "order_hold": "保留に戻した", "order_recheck": "PayPayに再確認",
                 "order_start": "実行を開始", "order_note": "メモ・返金を保存", "block_add": "受付停止を追加", "block_remove": "受付停止を解除",
-                "block_order": "注文のお客さんを受付停止", "notice_save": "お知らせを変更", "duty_set": "対応状況を変更", "sale_save": "セールを変更", "min_order_save": "最低購入額を変更", "pause_save": "一時停止を変更",
+                "block_order": "注文のお客さんを受付停止", "notice_save": "お知らせを変更", "duty_set": "入金確認の状況を変更", "sale_save": "セールを変更", "min_order_save": "最低購入額を変更", "pause_save": "一時停止を変更",
                 "slots_save": "実行枠の数を変更", "tsum_orphan_issue": "ツムツムの引き継ぎを再発行", "faq_add": "Q&Aの回答を追加", "faq_delete": "Q&Aの回答を削除", "job_stop": "実行を止めた",
                 "job_cancel": "順番待ちを取り消した", "job_front": "順番待ちを先頭へ", "price_save": "料金を変更", "maint_save": "メンテナンス表示を変更",
                 "coupon_free_issue": "無料クーポンを発行", "coupon_revoke": "クーポンを取り消し", "review_hide": "実績を非表示", "review_show": "実績を再表示",
@@ -2136,9 +2140,9 @@ def _ops_action(action: str) -> str:
             if state is None:
                 return "対応の状態が正しくありません。"
             admin_ops.set_duty(state, f.get("message", ""), f.get("hours", "") if state == "on" else "")
-            return {"on": "🟢 対応可にしました。お客さんの画面に「ただいま対応中です」と大きく出ます。",
-                    "off": "🔴 対応不可にしました。お客さんの画面に「ただいま対応時間外です」と大きく出ます。",
-                    "": "対応状況の表示を消しました。"}[state]
+            return {"on": "🟢 入金確認できる、にしました。お客さんの画面に「ただいま入金確認中です」と大きく出ます。",
+                    "off": "🔴 入金確認できない、にしました。お客さんの画面に「ただいま入金確認の時間外です」と大きく出ます。",
+                    "": "入金確認の表示を消しました。"}[state]
         if action == "notice_save":
             admin_ops.set_notice(f.get("text", ""), f.get("hours", ""), f.get("level", "info"))
             return "お知らせを出しました。" if f.get("text", "").strip() else "お知らせを消しました。"
@@ -3590,7 +3594,7 @@ def api_state():
     return jsonify(
         ok=True,
         version=APP_VERSION,
-        duty=(_duty_view()["state"] or None),   # 対応可（on）・対応不可（off）・表示しない（null）
+        duty=(_duty_view()["state"] or None),   # 入金確認できる（on）・できない（off）・表示しない（null）
         game_data_version=_effective_version(),
         pinned_version=GAME_DATA_VERSION,
         learned_version=_learned["version"] if _effective_version() != GAME_DATA_VERSION else None,

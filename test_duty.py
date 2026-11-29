@@ -1,4 +1,4 @@
-"""対応中（対応可・対応不可を大きく表示する）のテスト。"""
+"""入金確認（できる・できないを大きく表示する）のテスト。"""
 import os
 import tempfile
 import time
@@ -37,7 +37,7 @@ class Duty(unittest.TestCase):
         d = admin_ops.duty()
         self.assertEqual((d["on"], d["message"]), (True, "21時まで"))
         self.assertGreater(d["until"], time.time() + 7000)
-        later = admin_ops.duty(now=time.time() + 3 * 3600)          # 時間が来たら自動で対応不可
+        later = admin_ops.duty(now=time.time() + 3 * 3600)          # 時間が来たら自動で「できない」
         self.assertEqual((later["on"], later["auto_off"], later["message"]), (False, True, ""))
         admin_ops.set_duty("off", "", "5")
         self.assertEqual((admin_ops.duty()["on"], admin_ops.duty()["until"]), (False, 0))
@@ -50,20 +50,18 @@ class Duty(unittest.TestCase):
 
     def test_banner_on_customer_pages(self):
         for path in ("/", "/nyanko", "/tsum", "/puni"):
-            self.assertNotIn("ただいま対応", self.c.get(path).get_data(as_text=True), path)
+            self.assertNotIn("ただいま入金確認", self.c.get(path).get_data(as_text=True), path)
         admin_ops.set_duty("on", "<b>すぐ対応</b>")
         for path in ("/", "/nyanko", "/tsum", "/puni"):
             page = self.c.get(path).get_data(as_text=True)
-            self.assertIn("🟢 ただいま対応中です", page, path)
+            self.assertIn("🟢 ただいま入金確認中です", page, path)
         self.assertIn("&lt;b&gt;すぐ対応&lt;/b&gt;", page)          # 文字はエスケープする
         admin_ops.set_duty("off", "明日10時から")
         page = self.c.get("/nyanko").get_data(as_text=True)
-        self.assertIn("🔴 ただいま対応時間外です", page)
+        self.assertIn("🔴 ただいま入金確認の時間外です", page)
         self.assertIn("明日10時から", page)
-        self.assertNotIn("PayPayのお支払いは、対応を再開してから", page)
         self.assertEqual(self.c.get("/api/state").get_json()["duty"], "off")      # にゃんこ画面の「営業中」表示も切り替える
-        P.set_switches({"paypay": True, "kyash": True}, paypay_manual_on=True)   # 手動受け取りのときは一言添える
-        self.assertIn("PayPayのお支払いは、対応を再開してから", self.c.get("/nyanko").get_data(as_text=True))
+        self.assertIn("確認を再開してから順番に実行します", page)
 
     def test_admin_tab(self):
         c = A.app.test_client()
@@ -72,12 +70,12 @@ class Duty(unittest.TestCase):
         self.assertIn('data-sec="duty"', page)
         self.assertIn("表示していません", page)
         page = self.post(c, "duty_set", state="on", message="22時まで", hours="3")
-        self.assertIn("対応可にしました", page)
-        self.assertIn("🟢 対応可", page)
-        self.assertIn("に自動で対応不可になります", page)
+        self.assertIn("入金確認できる、にしました", page)
+        self.assertIn("🟢 入金確認できる", page)
+        self.assertIn("に自動で「できない」になります", page)
         page = self.post(c, "duty_set", state="off", message="", hours="3")
-        self.assertIn("🔴 対応不可", page)
-        self.assertNotIn("に自動で対応不可になります", page)
+        self.assertIn("🔴 入金確認できない", page)
+        self.assertNotIn("に自動で「できない」になります", page)
         self.assertIn("表示を消しました", self.post(c, "duty_set", state="hide"))
         self.assertIsNone(admin_ops.duty())
         self.assertIn("正しくありません", self.post(c, "duty_set", state="x"))
