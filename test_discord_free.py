@@ -1,4 +1,4 @@
-"""Discord の無料代行（discord_free.core）のテスト。本物のお店のアプリの /run・/status を通し、実行だけを偽物にする。"""
+"""Discord の無料代行（discord_free.core）のテスト。お店のアプリの /run・/status を本物で通し、実行（別プロセス）だけ偽物にする。"""
 import os
 import stat
 import tempfile
@@ -6,6 +6,9 @@ import unittest
 from unittest.mock import patch
 
 import app as A
+import puni_service
+import site_config
+import tsum_service
 from discord_free import core
 
 U1, U2, OWNER = 111111111111111111, 222222222222222222, 333333333333333333
@@ -19,13 +22,14 @@ class Daily(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_once_per_day_and_give_back(self):
+    def test_once_per_day_give_back_and_list(self):
         s = core.DailyStore(self.path)
         self.assertFalse(s.used_today(U1))
         self.assertTrue(s.take(U1))
-        self.assertFalse(s.take(U1))                    # 同じ日の2回目は使えない
-        self.assertTrue(s.take(U2))                     # 人ごとに数える
-        self.assertTrue(core.DailyStore(self.path).used_today(U1))   # 再起動しても残る
+        self.assertFalse(s.take(U1))
+        self.assertTrue(s.take(U2))
+        self.assertEqual(set(s.users_today()), {str(U1), str(U2)})
+        self.assertTrue(core.DailyStore(self.path).used_today(U1))
         self.assertEqual(stat.S_IMODE(os.stat(self.path).st_mode), 0o600)
         s.give_back(U1)
         self.assertTrue(s.take(U1))
@@ -45,7 +49,7 @@ class Bodies(unittest.TestCase):
         self.assertEqual((b["mode"], b["menus"]), ("new", ["tsum_guest_create"]))
         self.assertFalse(core.tsum_needs_login("line", ["tsum_guest_create"]))
 
-    def test_unknown_menus_are_dropped(self):
+    def test_unknown_menus_dropped(self):
         self.assertEqual(core.tsum_body("line", ["tsum_coin", "tsum_box"])["tsum"]["menus"], ["tsum_box"])
         self.assertEqual(core.puni_body(["puni_farm", "puni_deck"])["puni"]["menus"], ["puni_deck"])
 
@@ -55,19 +59,21 @@ class Bodies(unittest.TestCase):
         self.assertFalse(core.puni_needs_login(["puni_account"]))
         self.assertTrue(core.puni_needs_login(["puni_deck"]))
 
+    def test_with_coupon_is_top_level(self):
+        self.assertEqual(core.with_coupon(core.tsum_body("line", ["tsum_box"], "a@b.jp", "p"), "FR-1")["coupon"], "FR-1")
+
     def test_result_text(self):
         t = core.result_text({"result": {"transfer": "abc123", "confirm": "9999"}})
         self.assertIn("abc123", t)
         self.assertIn("9999", t)
         t = core.result_text({"result": {"puni_account": [{"email": "m@x.jp", "password": "p"}]}, "puni": {"lines": ["OK"]}})
         self.assertIn("m@x.jp", t)
-        self.assertIn("・OK", t)
         self.assertFalse(core.has_delivery({"result": None}))
         self.assertTrue(core.has_delivery({"result": {"transfer": "a", "confirm": "b"}}))
 
 
 class ThroughApp(unittest.TestCase):
-    """お店の /run を通す。支払いなしモードで、実行（別プロセス）だけ偽物にする。"""
+    """お店の /run を本物で通す（決済オン）。無料はクーポンで0円実行、超過は未払い注文。実行（別プロセス）だけ偽物。"""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -77,8 +83,11 @@ class ThroughApp(unittest.TestCase):
             self.launched.append((job.get("mode"), arguments))
             job.update(status="done", finished=A.time.time(), result={"transfer": "NEWCODE", "confirm": "1234"})
             A._set_slot_locked(slot, None)
-        self.p = [patch.object(A, "PAYMENTS_ENABLED", False), patch.dict(A._jobs, {}, clear=True),
-                  patch.dict(A._hits, {}, clear=True), patch.object(A, "_launch_job", fake_launch),
+        self.p = [patch.object(A, "PAYMENTS_ENABLED", True), patch.dict(A._jobs, {}, clear=True),
+                  patch.dict(A._orders, {}, clear=True), patch.dict(A._hits, {}, clear=True),
+                  patch.object(A, "_launch_job", fake_launch), patch.object(A, "_persist_orders"),
+                  patch.object(A, "_active_transfers", set()),            # 偽の実行はこれを解放しないので毎回空に
+                  patch.object(site_config, "REVIEWS_ENABLED", False),   # Discord ではレビュー必須にしない
                   patch.dict(os.environ, {"PAYPAY_DATA_DIR": self.tmp.name})]
         for x in self.p:
             x.start()
@@ -89,48 +98,64 @@ class ThroughApp(unittest.TestCase):
             x.stop()
         self.tmp.cleanup()
 
-    def test_nyanko_runs_free_and_result_reaches_only_owner(self):
-        job, err = self.free.start(U1, core.nyanko_body(["猫缶"], [], []))
+    # ---- 直接計算した金額が、お店が未払い注文で付ける金額と一致する（100円の境目の正しさ）
+    def test_price_matches_shop_amount(self):
+        cases = [core.tsum_body("line", ["tsum_box"], "a@example.com", "pw"),           # 100
+                 core.tsum_body("line", ["tsum_all_lv"], "b@example.com", "pw"),        # 300
+                 core.puni_body(["puni_account"]),                                       # 50
+                 core.nyanko_body([], ["全キャラレベルMAX"], [])]                         # にゃんこ
+        for body in cases:
+            price = self.free.price(body)
+            q = self.free.quote(99999999999999999 + cases.index(body), body)            # 毎回違う利用者で衝突回避
+            self.assertTrue(q.ok, q.error)
+            self.assertEqual(price, q.amount, body)
+        self.assertTrue(self.free.price(core.tsum_body("line", ["tsum_box"], "a@b.jp", "p")) <= core.FREE_MAX)
+        self.assertTrue(self.free.price(core.tsum_body("line", ["tsum_all_lv"], "a@b.jp", "p")) > core.FREE_MAX)
+
+    def test_free_run_executes_zero_yen_and_counts_once(self):
+        body = core.tsum_body("line", ["tsum_box"], "a@example.com", "pw")
+        self.assertTrue(self.free.free_eligible(U1, self.free.price(body)))
+        job, err = self.free.run_free(U1, body)
         self.assertTrue(job, err)
-        self.assertNotIn(self.launched[0][0], ("tsum", "puni"))   # にゃんこの実行（mode は新規／引継ぎの区別）
+        self.assertEqual(self.launched[-1][0], "tsum")                 # 実行に入った
         st = self.free.status(U1, job)
         self.assertEqual(st["status"], "done")
-        self.assertIn("NEWCODE", core.result_text(st))
-        self.assertIsNone(self.free.status(U2, job))       # 別の人からは見えない
+        self.assertIn("NEWCODE", core.result_text(st))                 # レビュー無しで結果が渡る
+        self.assertIsNone(self.free.status(U2, job))                   # 別の人からは見えない
+        self.assertTrue(self.free.store.used_today(U1))                # 1回使った
+        self.assertFalse(self.free.free_eligible(U1, 50))              # 同じ日の2回目は無料にならない
 
-    def test_nyanko_empty_is_rejected(self):
-        job, err = self.free.start(U1, core.nyanko_body([], [], []))
-        self.assertIsNone(job)
-        self.assertIn("項目", err)
+    def test_owner_is_unlimited(self):
+        self.assertTrue(self.free.unlimited(OWNER))
+        self.assertTrue(self.free.free_eligible(OWNER, 100))
+        self.free.store.take(OWNER)
+        self.assertTrue(self.free.free_eligible(OWNER, 100))           # 管理者は何度でも
+        self.assertFalse(self.free.free_eligible(OWNER, 101))          # ただし100円超は対象外
+
+    def test_bad_input_is_rejected_by_shop(self):
+        q = self.free.quote(U1, core.tsum_body("line", ["tsum_box"], "09012345678", "pw"))   # 電話番号はNG
+        self.assertFalse(q.ok)
+        self.assertIn("メールアドレス", q.error)
+        q = self.free.quote(U1, core.nyanko_body([], [], []))                                 # 空
+        self.assertFalse(q.ok)
         self.assertEqual(self.launched, [])
 
-    def test_tsum_bad_email_is_rejected_by_shop(self):
-        job, err = self.free.start(U1, core.tsum_body("line", ["tsum_box"], "09012345678", "pw"))
+    def test_free_run_give_back_when_start_fails(self):
+        bad = core.tsum_body("line", ["tsum_box"], "09012345678", "pw")   # クーポン付き再実行で弾かれる
+        job, err = self.free.run_free(U1, bad)
         self.assertIsNone(job)
-        self.assertIn("メールアドレス", err)
+        self.assertFalse(self.free.store.used_today(U1))                  # 数えていない
 
-    def test_tsum_and_puni_reach_runner(self):
-        job, err = self.free.start(U1, core.tsum_body("line", ["tsum_box"], "a@example.com", "pw"))
-        self.assertTrue(job, err)
-        job, err = self.free.start(U2, core.puni_body(["puni_account"]))
-        self.assertTrue(job, err)
-        self.assertEqual([m for m, _ in self.launched], ["tsum", "puni"])
-        self.assertEqual(self.launched[1][1][0]["qty"], {"puni_account": 1})
-
-    def test_every_offered_menu_passes_shop_validation(self):
-        import puni_service
-        import tsum_service
+    def test_every_offered_menu_prices_and_validates(self):
         for m in core.TSUM_MENUS:
-            menus, _q, err = tsum_service.validate_order([m], {})
+            _menus, _q, err = tsum_service.validate_order([m], {})
             self.assertFalse(err, (m, err))
+            self.assertIsNotNone(self.free.price(core.tsum_body("line", [m], "a@b.jp", "p")))
         for m in core.PUNI_MENUS:
             b = core.puni_body([m])["puni"]
             _menus, _q, _s, err = puni_service.validate_order(b["menus"], b["qty"], b["stages"])
             self.assertFalse(err, (m, err))
-
-    def test_owner_is_unlimited(self):
-        self.assertTrue(self.free.unlimited(OWNER))
-        self.assertFalse(self.free.unlimited(U1))
+            self.assertIsNotNone(self.free.price(core.puni_body([m])))
 
 
 if __name__ == "__main__":

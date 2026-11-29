@@ -1,9 +1,11 @@
 """無料代行の中身（Discord には依存しない）。
 
-- 実行はお店のウェブと同じ /run・/status・/api/jobs/<id>/captcha を、同じプロセスの中から呼ぶ（作り直さない）。
-  支払いなし（PAYMENTS_ENABLED=0）で動かすので、/run はそのまま実行に進む。
-- 1人1日1回（日本時間の0時で戻る）。管理者は制限なし。実行がエラーで終わり、何も渡せなかった回は数えない。
-- アカウント情報（パスワード・引継ぎコード）はここに保存しない。記録するのは「誰がいつ使ったか」だけ。
+お金のモデル（オーナーの指示）:
+  - 注文の合計が 100 円以内 なら、1人1日1回だけ 無料（既存の「1回無料クーポン」を発行して 0 円で実行）。
+  - それを超える注文、または その日2回目以降 は 全額 Kyash で支払う（Kyash は第2段で接続。それまでは「準備中」）。
+
+実行はお店のウェブと同じ /run・/status・/api/jobs/<id>/captcha を、同じプロセスの中から呼ぶ（作り直さない）。
+金額・検査・実行枠・ゲーム処理は全部お店の本体に任せる。アカウント情報（パスワード・引継ぎコード）はここに保存しない。
 """
 from __future__ import annotations
 
@@ -11,28 +13,34 @@ import datetime
 import json
 import os
 import threading
+from dataclasses import dataclass
 from zoneinfo import ZoneInfo
 
+import paypay_gateway
 from discord_shop.shop import Shop
+from pricing import compute_amount, compute_puni_amount, compute_tsum_amount
 
 JST = ZoneInfo("Asia/Tokyo")
+FREE_MAX = 100          # これ以下の注文だけ、1日1回の無料の対象
+FREE_COUPON_DAYS = 1    # 発行する無料クーポンの寿命（その場で使うので短くてよい）
 
-# ---------------------------------------------------------------- メニュー（Discord で選べるもの）
-# ツムツム：数値や文字の入力が要らないものだけ
+# メニュー（Discord で選べるもの。数値・文字の入力が要らないものに絞る）
 TSUM_MENUS = ("tsum_coin_max", "tsum_tsum_lv", "tsum_all_lv", "tsum_box", "tsum_premium", "tsum_pickup",
               "tsum_score_max", "tsum_medal_max", "tsum_level_max", "tsum_guest_create")
-# ぷにぷに：同上。作成系（SOLO）は1件ずつ
 PUNI_MENUS = ("puni_account", "puni_aged", "puni_deck", "puni_coin_gacha", "puni_coin_gacha_normal",
               "puni_missions", "puni_presents", "puni_level_open")
 PUNI_SOLO_QTY = {"puni_account": 1, "puni_aged": 1}
+GAMES = ("nyanko", "tsum", "puni")
+GAME_LABELS = {"nyanko": "🐱 にゃんこ大戦争", "tsum": "🟢 ツムツム", "puni": "👻 ぷにぷに"}
 
 
 def today() -> str:
     return datetime.datetime.now(JST).strftime("%Y-%m-%d")
 
 
+# ---------------------------------------------------------------- 1日1回の記録
 class DailyStore:
-    """「その人が最後に使った日」だけを持つ。ファイルは権限600。"""
+    """「その人が最後に無料を使った日」だけを持つ。ファイルは権限600。"""
 
     def __init__(self, path: str):
         self.path = path
@@ -59,7 +67,6 @@ class DailyStore:
             return self._data.get(str(user_id)) == today()
 
     def take(self, user_id: int) -> bool:
-        """今日の1回を使う。もう使っていたら False。"""
         with self._lock:
             if self._data.get(str(user_id)) == today():
                 return False
@@ -73,26 +80,29 @@ class DailyStore:
                 del self._data[str(user_id)]
                 self._save()
 
+    def users_today(self) -> list[str]:
+        with self._lock:
+            return [u for u, d in self._data.items() if d == today()]
+
 
 # ---------------------------------------------------------------- 注文内容の組み立て（ウェブの /run と同じ形）
-def nyanko_body(items, subs, others, transfer: str = "", confirm: str = "", chars: str = "") -> dict:
+def nyanko_body(items, subs, others, transfer="", confirm="", chars="") -> dict:
     return {"items": list(items), "subs": list(subs), "others": list(others),
             "transfer": transfer.strip(), "confirm": confirm.strip(), "chars": chars.strip()}
 
 
-def tsum_body(mode: str, menus, login: str = "", password: str = "") -> dict:
+def tsum_body(mode: str, menus, login="", password="") -> dict:
     menus = [m for m in menus if m in TSUM_MENUS]
-    if "tsum_guest_create" in menus:   # 作成は単独・新しいアカウント
+    if "tsum_guest_create" in menus:
         menus, mode = ["tsum_guest_create"], "new"
     return {"tsum": {"mode": mode, "login": login.strip(), "password": password, "menus": menus, "qty": {}}}
 
 
-def puni_body(menus, login: str = "", password: str = "") -> dict:
+def puni_body(menus, login="", password="") -> dict:
     menus = [m for m in menus if m in PUNI_MENUS]
     solo = [m for m in menus if m in PUNI_SOLO_QTY]
-    if solo:   # 作成系は1つだけ・1件
-        menus = [solo[0]]
-        return {"puni": {"mode": "new", "login": "", "password": "", "menus": menus,
+    if solo:
+        return {"puni": {"mode": "new", "login": "", "password": "", "menus": [solo[0]],
                          "qty": {solo[0]: PUNI_SOLO_QTY[solo[0]]}, "stages": {}}}
     return {"puni": {"mode": "email", "login": login.strip(), "password": password, "menus": menus, "qty": {}, "stages": {}}}
 
@@ -105,23 +115,86 @@ def tsum_needs_login(mode: str, menus) -> bool:
     return mode != "new" and "tsum_guest_create" not in menus
 
 
+def with_coupon(body: dict, code: str) -> dict:
+    b = dict(body)
+    b["coupon"] = code     # /run はトップレベルの coupon を読む（にゃんこ・ツムツム・ぷにぷに共通）
+    return b
+
+
 # ---------------------------------------------------------------- お店の本体を呼ぶ
+@dataclass
+class Quote:
+    ok: bool
+    amount: int = 0          # 合計（円）
+    order: str = ""          # 作られた未払い注文のID
+    job: str = ""            # すでに実行に入った場合（ふつうは起きない）
+    error: str = ""
+
+
 class Free:
     def __init__(self, app_module, store: DailyStore, owners=()):
         self.A = app_module
-        self.shop = Shop(app_module)   # 利用者の同一性・セッションの作り方はお店の Discord と共通
+        self.shop = Shop(app_module)     # 利用者の同一性・セッションの作り方はお店の Discord と共通
         self.store = store
         self.owners = set(owners)
 
     def unlimited(self, user_id: int) -> bool:
         return user_id in self.owners
 
-    def start(self, user_id: int, body: dict) -> tuple[str | None, str]:
-        """実行を始める。戻り値は (ジョブID, エラー文)。"""
+    # 金額を、お店と同じ計算式で直接出す（注文は作らない）。/run を2回呼ぶと「実行中」で弾かれるため。
+    def price(self, body: dict) -> int | None:
+        try:
+            if "tsum" in body:
+                t = body["tsum"]
+                return int(compute_tsum_amount(t.get("menus") or [], t.get("qty") or {})[0])
+            if "puni" in body:
+                p = body["puni"]
+                return int(compute_puni_amount(p.get("menus") or [], p.get("qty") or {})[0])
+            cat_nums, _err = self.A.parse_cat_numbers(str(body.get("chars") or ""))
+            return int(compute_amount(body.get("items") or [], body.get("subs") or [], body.get("others") or [],
+                                      {}, cat_nums or [], False, False, None)[0])
+        except Exception:  # noqa: BLE001
+            return None
+
+    # 未払い注文を作って金額をもらう（Kyash 支払い＝第2段で使う。検査もここで通る）。
+    def quote(self, user_id: int, body: dict) -> Quote:
         s, d, _ = self.shop._call(user_id, "post", "/run", body)
-        if s == 200 and d.get("job"):
-            return str(d["job"]), ""
-        return None, str(d.get("error") or "開始できませんでした。少し待ってからお試しください。")
+        if s != 200:
+            return Quote(False, error=str(d.get("error") or "注文を受け付けられませんでした。"))
+        if d.get("job"):                 # 何らかの理由ですでに実行に入った
+            return Quote(True, job=str(d["job"]))
+        if d.get("order") is not None:
+            return Quote(True, amount=int(d.get("amount") or 0), order=str(d["order"]))
+        return Quote(False, error="金額を計算できませんでした。")
+
+    def forget(self, user_id: int, order: str) -> None:
+        if order:
+            self.shop._call(user_id, "post", f"/api/orders/{order}/forget")
+
+    def free_eligible(self, user_id: int, amount: int) -> bool:
+        return amount <= FREE_MAX and (self.unlimited(user_id) or not self.store.used_today(user_id))
+
+    # 無料で実行する：1日の1回を使う → 無料クーポンを発行して実行（/run は1回だけ）。
+    def run_free(self, user_id: int, body: dict) -> tuple[str | None, str]:
+        limited = not self.unlimited(user_id)
+        if limited and not self.store.take(user_id):
+            return None, "今日の無料はもう使いました。日本時間の0時を過ぎたら、また使えます。"
+        try:
+            code = paypay_gateway.coupon_issue_free(FREE_COUPON_DAYS, note="discord-free")
+        except Exception:  # noqa: BLE001
+            if limited:
+                self.store.give_back(user_id)
+            return None, "無料クーポンを発行できませんでした。少し待ってからお試しください。"
+        q = self.quote(user_id, with_coupon(body, code))
+        if q.ok and q.job:
+            return q.job, ""
+        if limited:
+            self.store.give_back(user_id)      # 実行に入れなかった回は数えない
+        try:
+            paypay_gateway.coupon_revoke(code)
+        except Exception:  # noqa: BLE001
+            pass
+        return None, q.error or "実行を開始できませんでした。"
 
     def status(self, user_id: int, job_id: str) -> dict | None:
         s, d, _ = self.shop._call(user_id, "get", f"/status/{job_id}")
@@ -134,7 +207,6 @@ class Free:
 
 # ---------------------------------------------------------------- 結果の文章
 def result_text(st: dict) -> str:
-    """完了したジョブから、本人にだけ見せる受け取り情報を作る（引継ぎコード・アカウント）。"""
     parts: list[str] = []
     res = st.get("result") or {}
     if isinstance(res, dict):

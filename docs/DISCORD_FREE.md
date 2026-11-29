@@ -1,59 +1,71 @@
 # Discord 無料代行（自宅Macで常駐）
 
-Discord のボタンだけで、にゃんこ大戦争・ツムツム・ぷにぷにの代行を**無料**で受けられる。
-**1人1日1回**（日本時間の0時に戻る）。管理者（`DISCORD_OWNER_IDS`）は回数の制限なし。
+Discord のボタンだけで、にゃんこ大戦争・ツムツム・ぷにぷにの代行ができる。
+**合計100円以内の注文は、1人1日1回まで無料**（日本時間0時に戻る。管理者は無制限）。
+それを超える注文・その日2回目以降は **Kyash で支払い**（※Kyash 接続は第2段。それまで「準備中」と表示）。
 お店のウェブ・VPS とは別に、自宅の Mac で動かす（ブランチ `discord-free`。`main` には入れない＝VPS は変わらない）。
 
-## 使い方
-1. 管理者が、パネルを置きたいテキストチャンネルで **`/free-setup`** を実行する。
-2. 利用者はパネルのボタン（🐱／🟢／👻）を押す → 本人専用の非公開スレッドができる。
-3. スレッドでメニューを選び、ボタンを押す。
-   - にゃんこ：「🔑 引継ぎコードで実行」（引継ぎコード・暗証番号・任意のキャラ番号を入力）か「🆕 新しいアカウントで実行」
-   - ツムツム：アカウントの種類（メール／引き継ぎ番号／新規）を選び、▶️ 実行 → ログイン情報を入力
-   - ぷにぷに：▶️ 実行 → メールとパスワードを入力（アカウント作成・久垢作成は入力なし・1件）
-4. 進み具合がスレッドに出る。ツムツムで画像認証が出たら、画像を見て「文字を入力」。
+## 置き方（ゲームごとにチャンネルを分ける）
+各ゲームのチャンネルで、管理者が **`/free-setup game:<ゲーム>`** を実行 → そのチャンネルにパネルが置かれる。
+例：#にゃんこ で `game: 🐱 にゃんこ大戦争`、#ツムツム で `game: 🟢 ツムツム`、#ぷにぷに で `game: 👻 ぷにぷに`。
+
+## 使い方（お客さん）
+1. パネルの「🎮 注文する（無料）」を押す → **自分にしか見えない画面**が開く（スレッドは作られない）。
+2. メニューを選ぶ。
+   - にゃんこ：アイテム（選ぶとMAX）・キャラ/ストーリー・レジェンド/ステージ・その他を選び、「🔑 引継ぎコードで」か「🆕 新規アカウントで」。
+   - ツムツム：アカウントの種類（メール／引き継ぎ番号／新規）とメニューを選び「▶️ 次へ」→ 必要ならログイン情報を入力。
+   - ぷにぷに：メニューを選び「▶️ 次へ」→ 必要ならメール・パスワードを入力（アカウント作成・久垢作成は入力なし・1件）。
+3. 金額が出る。100円以内で今日まだ使っていなければ「✅ 無料で実行する」。
+4. 「🔄 状況を見る」を押すと進み具合が出る。ツムツムで画像認証が出たら「文字を入力」。
 5. 終わったら「🔑 結果を見る」→ 引継ぎコードなどが**本人にだけ**見える形で出る。
 
-実行がエラーで終わり、何も渡せなかったときは、その回を数えない（もう一度使える）。
+無料で実行に入れなかった（入力エラーなど）ときは、その日の1回は数えない。
+
+## 管理（管理者）
+**`/free-admin`** → 本人にしか見えない管理パネル：
+- 📋 実行中の一覧（全員分の実行中・順番待ち）
+- 📊 今日の無料利用（人数と誰が使ったか）
+- ♻️ 無料をリセット（ユーザーIDを入れて、その人の今日の1回を戻す）
 
 ## しくみ
-- `discord_free/core.py`：1日1回の記録（`discord_free.json`・権限600。誰がいつ使ったかだけ）、注文内容の組み立て、
-  お店の `/run`・`/status`・`/api/jobs/<id>/captcha` を同じプロセスから呼ぶ（ウェブと同じ検査・実行枠・順番待ち）。
-- `discord_free/bot.py`：パネル・スレッド・メニュー・入力フォーム・進み具合・結果の表示。
-- 支払いなしモード（`PAYMENTS_ENABLED=0`）で動かすので、`/run` はそのまま実行に進む。
-- 引継ぎコード・パスワードはスレッドに書かない。ボットの再起動でスレッドの画面（選択途中・結果ボタン）は切れる。
+- `discord_free/core.py`：1日1回の記録（`discord_free.json`・権限600。誰がいつ使ったかだけ）、金額の直接計算（`pricing.compute_*`）、
+  無料クーポン発行→お店の `/run` を同じプロセスから呼んで0円実行。超過は未払い注文の金額だけ出す（支払いは第2段）。
+- `discord_free/bot.py`：ゲーム別パネル・エフェメラルの段階フロー・状況/結果・管理パネル。
+- 金額・検査・実行枠・順番待ち・ゲーム処理は、すべてお店の本体に任せる（作り直していない）。
+- 引継ぎコード・パスワードはチャンネルに残さない。Bot 再起動で、選択途中・状況ボタンは切れる（実行中ジョブも止まる）。
 
 ## Mac の設定（リポジトリの外）
 | もの | 場所 |
 |---|---|
-| 設定・秘密（トークン等） | `~/.catsdaiko5.env`（権限600） |
+| 設定・秘密 | `~/.catsdaiko5.env`（権限600） |
 | 起動スクリプト | `~/catsdaiko-host/run.sh` |
-| データ | `~/catsdaiko-host/data/` |
+| データ | `~/catsdaiko-host/data/`（注文台帳・無料の記録） |
 | ログ | `~/catsdaiko-host/logs/app.log` |
 | 常駐（launchd） | `~/Library/LaunchAgents/com.tnshop.discordfree.plist` |
 
-`~/.catsdaiko5.env` の中身（値は例）:
+`~/.catsdaiko5.env` の要点:
 ```
-PAYMENTS_ENABLED=0
-DISCORD_FREE_MODE=1
-DISCORD_SHOP_TOKEN=（ボットのトークン）
-DISCORD_OWNER_IDS=（管理者のユーザーID）
-DISCORD_SHOP_GUILD_ID=（サーバーID）
-PAYPAY_DATA_DIR=…/catsdaiko-host/data/paypay
-TSUM_DATA_DIR=…/catsdaiko-host/data/tsum
-PUNI_DATA_DIR=…/catsdaiko-host/data/puni
-PORT=10055
+DISCORD_FREE_MODE=1        # 無料代行ボットを動かす
+PAYMENTS_ENABLED=1         # 無料分はクーポンで0円・超過は金額提示（支払いは第2段）
+REVIEWS_ENABLED=0          # これが無いと結果がレビュー待ちで渡らない
+DISCORD_SHOP_TOKEN=…       # ボットのトークン
+DISCORD_OWNER_IDS=…        # 管理者のユーザーID
+DISCORD_SHOP_GUILD_ID=…    # サーバーID
+PAYPAY_DATA_DIR / TSUM_DATA_DIR / PUNI_DATA_DIR / PORT=10055
 ```
 
 よく使う操作:
 ```bash
 launchctl kickstart -k gui/$(id -u)/com.tnshop.discordfree   # 再起動（コード更新のあと）
-launchctl bootout gui/$(id -u)/com.tnshop.discordfree        # 止める
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.tnshop.discordfree.plist   # 動かす
+launchctl bootout   gui/$(id -u)/com.tnshop.discordfree      # 止める
 tail -f ~/catsdaiko-host/logs/app.log                         # ログ
 ```
 
+## 第2段（これから）：Kyash で超過分を支払う
+- Kyash を **Mac に接続**する（受け取り用口座）。VPS と**別の口座**にすると競合しない（PayPay トークンと同じ理屈）。
+- 超過・2回目以降の注文は、お客さんが Kyash リンク（`https://kyash.me/payments/…`）を貼って支払い → 確認 → 実行。
+- 仕組みは既存の `kyash_gateway.py`／`payments.py` をそのまま使う。
+
 ## 注意
-- Mac がスリープすると止まる。caffeinate で自動スリープは防いでいるが、**蓋を閉じると止まる**（電源につないで蓋を開けておくか、
-  `sudo pmset -a disablesleep 1` で蓋を閉じてもスリープしないようにする）。
-- Mac の作業ツリーは `discord-free` ブランチのまま。`git checkout main` などで切り替えると、動いているコードも変わる。
+- Mac がスリープすると止まる。`sudo pmset -a disablesleep 1` 済み（蓋を閉じても止まらない）。電源につないでおくこと。
+- 作業ツリーは `discord-free` ブランチのまま。`main` に切り替えると動いているコードも変わる。

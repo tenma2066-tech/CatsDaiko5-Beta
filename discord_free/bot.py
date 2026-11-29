@@ -1,9 +1,10 @@
 """無料代行の Discord ボット（お店の本体の中で動く。DISCORD_FREE_MODE=1 かつ DISCORD_SHOP_TOKEN があるとき）。
 
-- /free-setup（管理者だけ）… いまのチャンネルに「無料代行パネル」を置く。
-- パネルのボタン → その人専用の非公開スレッド → メニューを選ぶ → 実行 → 進み具合 → 結果。
-- 引継ぎコード・パスワードなどの結果は、スレッドに書かず「結果を見る」ボタンで本人にだけ表示する。
-- 1人1日1回（管理者は制限なし）。
+- ゲームごとにチャンネルを分ける：各チャンネルで `/free-setup game:<nyanko|tsum|puni>`（管理者だけ）→ そのゲームのパネルを置く。
+- 専用スレッドは作らない。注文のやり取り（メニュー選択・入力・結果）は、すべて本人にしか見えないメッセージ（エフェメラル）で行う。
+- お金：合計100円以内なら1人1日1回だけ無料（0円で実行）。超える注文・2回目以降は Kyash 支払い（第2段で接続。それまでは「準備中」）。
+- 進み具合・結果は、本人が「🔄 状況を見る」ボタンを押して確認する（スレッドが無いので、押して引き出す形）。
+- 管理者パネル：`/free-admin`（管理者だけ）→ 実行中の一覧・今日の無料利用・無料のリセット。
 """
 from __future__ import annotations
 
@@ -25,60 +26,57 @@ from discord_shop.bot import load_config
 
 log = logging.getLogger("discord_free")
 
-POLL_EVERY = 4          # 進み具合を見る間隔（秒）
-VIEW_TIMEOUT = 1800     # メニュー選択の画面が効く時間（秒）
+VIEW_TIMEOUT = 900
 DENIED = "この操作は管理者だけができます。"
-LIMIT_MSG = "今日の無料代行はもう使いました。日本時間の0時を過ぎたら、また使えます。"
-GAMES = {"nyanko": "🐱 にゃんこ大戦争", "tsum": "🟢 ツムツム", "puni": "👻 ぷにぷに"}
+PAID_SOON = "💳 この注文は **{amount:,}円** です。Kyash での支払いは**準備中**です（もうすぐ対応します）。\n100円以内の注文なら、1日1回まで無料で試せます。"
 
 
 def _options(keys, label_of, limit=25):
     return [discord.SelectOption(label=str(label_of(k))[:100], value=str(k)[:100]) for k in list(keys)[:limit]]
 
 
-# ================================================================ パネル（置きっぱなし）
-class PanelView(discord.ui.View):
+# ================================================================ パネル（置きっぱなし・ゲームごと）
+def panel_view(game: str) -> discord.ui.View:
+    v = discord.ui.View(timeout=None)
+    v.add_item(discord.ui.Button(label="🎮 注文する（無料）", style=discord.ButtonStyle.primary, custom_id=f"free:start:{game}"))
+    v.add_item(discord.ui.Button(label="🔄 自分の状況", style=discord.ButtonStyle.secondary, custom_id="free:mystatus"))
+    return v
+
+
+class PersistentPanel(discord.ui.View):
+    """再起動後にボタンを効かせるための常駐ビュー（全ゲーム分の custom_id を登録しておく）。"""
+
     def __init__(self):
         super().__init__(timeout=None)
+        for game in core.GAMES:
+            b = discord.ui.Button(label="🎮 注文する（無料）", style=discord.ButtonStyle.primary, custom_id=f"free:start:{game}")
+            b.callback = self._mk_start(game)
+            self.add_item(b)
+        s = discord.ui.Button(label="🔄 自分の状況", style=discord.ButtonStyle.secondary, custom_id="free:mystatus")
+        s.callback = self._mystatus
+        self.add_item(s)
 
-    async def _open(self, interaction: discord.Interaction, game: str):
-        await interaction.client.open_request(interaction, game)
+    def _mk_start(self, game):
+        async def cb(interaction: discord.Interaction):
+            await interaction.client.begin(interaction, game)
+        return cb
 
-    @discord.ui.button(label="🐱 にゃんこ大戦争", style=discord.ButtonStyle.primary, custom_id="free:nyanko")
-    async def nyanko(self, interaction: discord.Interaction, _b):
-        await self._open(interaction, "nyanko")
-
-    @discord.ui.button(label="🟢 ツムツム", style=discord.ButtonStyle.success, custom_id="free:tsum")
-    async def tsum(self, interaction: discord.Interaction, _b):
-        await self._open(interaction, "tsum")
-
-    @discord.ui.button(label="👻 ぷにぷに", style=discord.ButtonStyle.secondary, custom_id="free:puni")
-    async def puni(self, interaction: discord.Interaction, _b):
-        await self._open(interaction, "puni")
+    async def _mystatus(self, interaction: discord.Interaction):
+        await interaction.client.show_my_status(interaction)
 
 
-# ================================================================ メニュー選択（スレッドの中）
-class Picker(discord.ui.View):
-    """選んだ内容はこの画面が持つ。本人以外は触れない。"""
+# ================================================================ 段階フロー（本人にしか見えない）
+class Wizard(discord.ui.View):
+    """メニュー選択のエフェメラル画面。選んだ内容はこのビューが持つ。"""
 
-    def __init__(self, bot: "FreeBot", user_id: int, game: str):
+    def __init__(self, bot: "FreeBot", game: str):
         super().__init__(timeout=VIEW_TIMEOUT)
-        self.bot, self.user_id, self.game = bot, user_id, game
+        self.bot, self.game = bot, game
         self.sel: dict[str, list[str]] = {}
-        self.done = False
 
-    async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if interaction.user.id != self.user_id:
-            await interaction.response.send_message("これは別の人の画面です。パネルから自分用を開いてください。", ephemeral=True)
-            return False
-        if self.done:
-            await interaction.response.send_message("この画面はもう使えません。", ephemeral=True)
-            return False
-        return True
-
-    def add_select(self, key: str, placeholder: str, options, multi=True):
-        sel = discord.ui.Select(placeholder=placeholder, options=options, min_values=0 if multi else 1,
-                                max_values=len(options) if multi else 1)
+    def add_select(self, key, placeholder, options, multi=True):
+        sel = discord.ui.Select(placeholder=placeholder, options=options,
+                                min_values=0 if multi else 1, max_values=len(options) if multi else 1)
 
         async def cb(interaction: discord.Interaction):
             self.sel[key] = list(sel.values)
@@ -86,144 +84,155 @@ class Picker(discord.ui.View):
         sel.callback = cb
         self.add_item(sel)
 
-    def add_button(self, label: str, style, cb):
+    def add_button(self, label, style, cb):
         b = discord.ui.Button(label=label, style=style)
         b.callback = cb
         self.add_item(b)
 
-    def picked(self, *keys) -> list[str]:
-        out: list[str] = []
+    def picked(self, *keys):
+        out = []
         for k in keys:
             out += self.sel.get(k, [])
         return out
 
 
-def nyanko_picker(bot, user_id) -> Picker:
-    A = bot.free.A
-    v = Picker(bot, user_id, "nyanko")
-    subs = list(A.SUBS)
-    v.add_select("items", "アイテム（選んだものをMAXに）", _options(A.ITEMS, str))
-    split = next((i for i, s in enumerate(subs) if "レジェンド" in s), 15)   # キャラ・ストーリー｜レジェンド以降
-    v.add_select("subs1", "キャラ・ストーリー", _options(subs[:split], str))
-    v.add_select("subs2", "レジェンド・そのほかのステージ", _options(subs[split:], str))
-    v.add_select("others", "そのほか", _options(A.OTHERS, str))
+def build_wizard(bot: "FreeBot", game: str) -> Wizard:
+    v = Wizard(bot, game)
+    if game == "nyanko":
+        A = bot.free.A
+        subs = list(A.SUBS)
+        split = next((i for i, s in enumerate(subs) if "レジェンド" in s), 15)
+        v.add_select("items", "アイテム（選んだものをMAXに）", _options(A.ITEMS, str))
+        v.add_select("subs1", "キャラ・ストーリー", _options(subs[:split], str))
+        v.add_select("subs2", "レジェンド・そのほかのステージ", _options(subs[split:], str))
+        v.add_select("others", "そのほか", _options(A.OTHERS, str))
 
-    async def with_code(interaction):
-        if not v.picked("items", "subs1", "subs2", "others"):
-            return await interaction.response.send_message("先にメニューを1つ以上選んでください。", ephemeral=True)
-        await interaction.response.send_modal(NyankoModal(v))
+        async def need_pick(interaction):
+            if v.picked("items", "subs1", "subs2", "others"):
+                return False
+            await interaction.response.send_message("先にメニューを1つ以上選んでください。", ephemeral=True)
+            return True
 
-    async def new_account(interaction):
-        if not v.picked("items", "subs1", "subs2", "others"):
-            return await interaction.response.send_message("先にメニューを1つ以上選んでください。", ephemeral=True)
-        await bot.run_request(interaction, v, core.nyanko_body(v.picked("items"), v.picked("subs1", "subs2"), v.picked("others")))
+        async def with_code(interaction):
+            if await need_pick(interaction):
+                return
+            await interaction.response.send_modal(NyankoModal(v))
 
-    v.add_button("🔑 引継ぎコードで実行", discord.ButtonStyle.primary, with_code)
-    v.add_button("🆕 新しいアカウントで実行", discord.ButtonStyle.secondary, new_account)
-    return v
+        async def new_account(interaction):
+            if await need_pick(interaction):
+                return
+            await bot.quote_and_confirm(interaction, v, core.nyanko_body(v.picked("items"), v.picked("subs1", "subs2"), v.picked("others")))
 
+        v.add_button("🔑 引継ぎコードで", discord.ButtonStyle.primary, with_code)
+        v.add_button("🆕 新規アカウントで", discord.ButtonStyle.secondary, new_account)
 
-def tsum_picker(bot, user_id) -> Picker:
-    v = Picker(bot, user_id, "tsum")
-    v.sel["mode"] = ["line"]
-    v.add_select("mode", "アカウント（既定：メールアドレスでログイン）",
-                 [discord.SelectOption(label=tsum_service.MODE_LABELS[m], value=m, default=(m == "line")) for m in tsum_service.MODES],
-                 multi=False)
-    v.add_select("menus", "メニュー", _options(core.TSUM_MENUS, tsum_service.menu_label))
+    elif game == "tsum":
+        v.sel["mode"] = ["line"]
+        v.add_select("mode", "アカウント（既定：メールでログイン）",
+                     [discord.SelectOption(label=tsum_service.MODE_LABELS[m], value=m, default=(m == "line")) for m in tsum_service.MODES], multi=False)
+        v.add_select("menus", "メニュー", _options(core.TSUM_MENUS, tsum_service.menu_label))
 
-    async def go(interaction):
-        menus, mode = v.picked("menus"), (v.picked("mode") or ["line"])[0]
-        if not menus:
-            return await interaction.response.send_message("先にメニューを1つ以上選んでください。", ephemeral=True)
-        if core.tsum_needs_login(mode, menus):
-            return await interaction.response.send_modal(LoginModal(v, mode))
-        await bot.run_request(interaction, v, core.tsum_body(mode, menus))
+        async def go(interaction):
+            menus, mode = v.picked("menus"), (v.picked("mode") or ["line"])[0]
+            if not menus:
+                return await interaction.response.send_message("先にメニューを1つ以上選んでください。", ephemeral=True)
+            if core.tsum_needs_login(mode, menus):
+                return await interaction.response.send_modal(LoginModal(v, mode))
+            await bot.quote_and_confirm(interaction, v, core.tsum_body(mode, menus))
 
-    v.add_button("▶️ 実行", discord.ButtonStyle.primary, go)
-    return v
+        v.add_button("▶️ 次へ", discord.ButtonStyle.primary, go)
 
+    else:  # puni
+        v.add_select("menus", "メニュー（アカウント作成・久垢作成は単独で1件）", _options(core.PUNI_MENUS, puni_service.menu_label))
 
-def puni_picker(bot, user_id) -> Picker:
-    v = Picker(bot, user_id, "puni")
-    v.add_select("menus", "メニュー（アカウント作成・久垢作成は単独で1件）", _options(core.PUNI_MENUS, puni_service.menu_label))
+        async def go(interaction):
+            menus = v.picked("menus")
+            if not menus:
+                return await interaction.response.send_message("先にメニューを1つ以上選んでください。", ephemeral=True)
+            if core.puni_needs_login(menus):
+                return await interaction.response.send_modal(LoginModal(v, "email"))
+            await bot.quote_and_confirm(interaction, v, core.puni_body(menus))
 
-    async def go(interaction):
-        menus = v.picked("menus")
-        if not menus:
-            return await interaction.response.send_message("先にメニューを1つ以上選んでください。", ephemeral=True)
-        if core.puni_needs_login(menus):
-            return await interaction.response.send_modal(LoginModal(v, "email"))
-        await bot.run_request(interaction, v, core.puni_body(menus))
-
-    v.add_button("▶️ 実行", discord.ButtonStyle.primary, go)
+        v.add_button("▶️ 次へ", discord.ButtonStyle.primary, go)
     return v
 
 
 # ================================================================ 入力フォーム
-class NyankoModal(discord.ui.Modal, title="にゃんこ大戦争：引継ぎ"):
+class NyankoModal(discord.ui.Modal, title="にゃんこ：引継ぎ"):
     transfer = discord.ui.TextInput(label="引継ぎコード", max_length=64)
     confirm = discord.ui.TextInput(label="暗証番号", max_length=16)
     chars = discord.ui.TextInput(label="解放したいキャラ番号（任意・例 1-10,25）", required=False, max_length=400)
 
-    def __init__(self, picker: Picker):
+    def __init__(self, v: Wizard):
         super().__init__()
-        self.picker = picker
+        self.v = v
 
     async def on_submit(self, interaction: discord.Interaction):
-        v = self.picker
-        body = core.nyanko_body(v.picked("items"), v.picked("subs1", "subs2"), v.picked("others"),
+        body = core.nyanko_body(self.v.picked("items"), self.v.picked("subs1", "subs2"), self.v.picked("others"),
                                 str(self.transfer.value), str(self.confirm.value), str(self.chars.value or ""))
-        await v.bot.run_request(interaction, v, body)
+        await self.v.bot.quote_and_confirm(interaction, self.v, body)
 
 
 class LoginModal(discord.ui.Modal):
     login = discord.ui.TextInput(label="ログインID", max_length=160)
     password = discord.ui.TextInput(label="パスワード", max_length=160)
 
-    def __init__(self, picker: Picker, mode: str):
-        game = "ツムツム" if picker.game == "tsum" else "ぷにぷに"
-        super().__init__(title=f"{game}：ログイン")
-        self.picker, self.mode = picker, mode
-        if picker.game == "tsum" and mode == "guest":
-            self.login.label = "引き継ぎ番号"
-        else:
-            self.login.label = "メールアドレス"
+    def __init__(self, v: Wizard, mode: str):
+        super().__init__(title=("ツムツム" if v.game == "tsum" else "ぷにぷに") + "：ログイン")
+        self.v, self.mode = v, mode
+        self.login.label = "引き継ぎ番号" if (v.game == "tsum" and mode == "guest") else "メールアドレス"
 
     async def on_submit(self, interaction: discord.Interaction):
-        v = self.picker
+        v = self.v
         if v.game == "tsum":
             body = core.tsum_body(self.mode, v.picked("menus"), str(self.login.value), str(self.password.value))
         else:
             body = core.puni_body(v.picked("menus"), str(self.login.value), str(self.password.value))
-        await v.bot.run_request(interaction, v, body)
+        await v.bot.quote_and_confirm(interaction, v, body)
 
 
 class CaptchaModal(discord.ui.Modal, title="画像認証"):
     text = discord.ui.TextInput(label="画像に出ている文字", max_length=32)
 
-    def __init__(self, bot: "FreeBot", user_id: int, job_id: str, captcha_id: str):
+    def __init__(self, bot: "FreeBot", job_id: str, captcha_id: str):
         super().__init__()
-        self.bot, self.user_id, self.job_id, self.captcha_id = bot, user_id, job_id, captcha_id
+        self.bot, self.job_id, self.captcha_id = bot, job_id, captcha_id
 
     async def on_submit(self, interaction: discord.Interaction):
-        err = await asyncio.to_thread(self.bot.free.send_captcha, self.user_id, self.job_id, self.captcha_id, str(self.text.value))
-        await interaction.response.send_message(err or "✅ 送りました。続きを進めます。", ephemeral=True)
+        err = await asyncio.to_thread(self.bot.free.send_captcha, interaction.user.id, self.job_id, self.captcha_id, str(self.text.value))
+        await interaction.response.send_message(err or "✅ 送りました。「🔄 状況を見る」で続きを確認してください。", ephemeral=True)
 
 
-class OneUserView(discord.ui.View):
-    """本人だけが押せるボタン1つ（画像認証の入力・結果の表示）。"""
+# ---- 確認（金額と、無料/支払いの判定）
+class ConfirmView(discord.ui.View):
+    def __init__(self, bot: "FreeBot", body: dict):
+        super().__init__(timeout=VIEW_TIMEOUT)
+        self.bot, self.body = bot, body
 
-    def __init__(self, user_id: int, label: str, style, on_press, timeout=VIEW_TIMEOUT):
-        super().__init__(timeout=timeout)
-        self.user_id = user_id
-        b = discord.ui.Button(label=label, style=style)
+    @discord.ui.button(label="✅ 無料で実行する", style=discord.ButtonStyle.success)
+    async def run(self, interaction: discord.Interaction, _b):
+        await interaction.response.edit_message(content="⏳ 実行を開始しています…", view=None)
+        job_id, err = await asyncio.to_thread(self.bot.free.run_free, interaction.user.id, self.body)
+        if not job_id:
+            return await interaction.edit_original_response(content=f"⚠️ {err}\nメニューや入力を直して、もう一度お試しください。")
+        self.bot.active[interaction.user.id] = job_id
+        await interaction.edit_original_response(content="✅ 受け付けました。下の「🔄 状況を見る」で進み具合を確認できます。",
+                                                 view=StatusView(self.bot, job_id))
 
-        async def cb(interaction: discord.Interaction):
-            if interaction.user.id != self.user_id:
-                return await interaction.response.send_message("本人だけが押せます。", ephemeral=True)
-            await on_press(interaction)
-        b.callback = cb
-        self.add_item(b)
+    @discord.ui.button(label="やめる", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction: discord.Interaction, _b):
+        await interaction.response.edit_message(content="注文をやめました。", view=None)
+
+
+# ---- 状況（押して引き出す）
+class StatusView(discord.ui.View):
+    def __init__(self, bot: "FreeBot", job_id: str):
+        super().__init__(timeout=3600)
+        self.bot, self.job_id = bot, job_id
+
+    @discord.ui.button(label="🔄 状況を見る", style=discord.ButtonStyle.primary)
+    async def refresh(self, interaction: discord.Interaction, _b):
+        await self.bot.render_status(interaction, self.job_id)
 
 
 # ================================================================ ボット本体
@@ -232,26 +241,34 @@ class FreeBot(discord.Client):
         super().__init__(intents=discord.Intents.default())
         self.free, self.cfg = free, cfg
         self.tree = app_commands.CommandTree(self)
-        self.active: dict[int, str] = {}   # 利用者 → 実行中のジョブ（1人1件まで）
-        self.opening: set[int] = set()
+        self.active: dict[int, str] = {}     # 利用者 → 直近のジョブ（同一セッション中のみ）
 
     async def setup_hook(self):
-        self.add_view(PanelView())
+        self.add_view(PersistentPanel())
 
         @self.tree.command(name="free-setup", description="無料代行パネルを、いまのチャンネルに置く（管理者だけ）")
-        async def free_setup(interaction: discord.Interaction):
+        @app_commands.describe(game="このチャンネルで受け付けるゲーム")
+        @app_commands.choices(game=[app_commands.Choice(name=core.GAME_LABELS[g], value=g) for g in core.GAMES])
+        async def free_setup(interaction: discord.Interaction, game: app_commands.Choice[str]):
             if interaction.user.id not in self.cfg.owners:
                 return await interaction.response.send_message(DENIED, ephemeral=True)
             if not isinstance(interaction.channel, discord.TextChannel):
                 return await interaction.response.send_message("テキストチャンネルで実行してください。", ephemeral=True)
+            g = game.value
             await interaction.channel.send(
-                "## 🎁 TN SHOP 無料代行\n"
-                "下のボタンからゲームを選ぶと、**あなた専用の非公開スレッド**ができます。\n"
-                "・**完全無料**（お金は一切かかりません）\n"
-                "・**1人1日1回**まで（日本時間の0時に戻ります）\n"
+                f"## {core.GAME_LABELS[g]}｜無料代行\n"
+                "「🎮 注文する」を押すと、**あなたにしか見えない画面**でメニューを選べます（スレッドは作りません）。\n"
+                f"・**100円以内の注文は、1人1日1回まで無料**（日本時間0時に戻ります）\n"
+                "・それを超える注文は Kyash での支払い（準備中）\n"
                 "・引継ぎコードやパスワードは、あなたにしか見えない形でやり取りします",
-                view=PanelView())
-            await interaction.response.send_message("パネルを置きました。", ephemeral=True)
+                view=panel_view(g))
+            await interaction.response.send_message(f"{core.GAME_LABELS[g]} のパネルを置きました。", ephemeral=True)
+
+        @self.tree.command(name="free-admin", description="無料代行の管理パネル（管理者だけ）")
+        async def free_admin(interaction: discord.Interaction):
+            if interaction.user.id not in self.cfg.owners:
+                return await interaction.response.send_message(DENIED, ephemeral=True)
+            await interaction.response.send_message("## 🛠 無料代行 管理パネル", view=AdminView(self), ephemeral=True)
 
         if self.cfg.guild_id:
             guild = discord.Object(id=self.cfg.guild_id)
@@ -263,127 +280,129 @@ class FreeBot(discord.Client):
     async def on_ready(self):
         log.warning("discord free bot ready as %s（管理者 %d人）", self.user, len(self.cfg.owners))
 
-    # ---- スレッドを開く
-    async def open_request(self, interaction: discord.Interaction, game: str):
+    # ---- 注文を始める（パネルのボタン）
+    async def begin(self, interaction: discord.Interaction, game: str):
         uid = interaction.user.id
         if not self.free.unlimited(uid) and self.free.store.used_today(uid):
-            return await interaction.response.send_message(LIMIT_MSG, ephemeral=True)
-        if uid in self.active:
-            return await interaction.response.send_message("実行中のものがあります。終わってからもう一度どうぞ。", ephemeral=True)
-        if uid in self.opening:
-            return await interaction.response.send_message("いま準備中です。少しお待ちください。", ephemeral=True)
-        ch = interaction.channel
-        if not isinstance(ch, discord.TextChannel):
-            return await interaction.response.send_message("パネルのあるチャンネルで押してください。", ephemeral=True)
-        self.opening.add(uid)
-        try:
-            await interaction.response.defer(ephemeral=True, thinking=True)
-            thread = await ch.create_thread(name=f"{GAMES[game]}｜{interaction.user.display_name}"[:90],
-                                            type=discord.ChannelType.private_thread, invitable=False,
-                                            auto_archive_duration=1440)
-            await thread.add_user(interaction.user)
-            picker = {"nyanko": nyanko_picker, "tsum": tsum_picker, "puni": puni_picker}[game](self, uid)
-            await thread.send(f"{interaction.user.mention} **{GAMES[game]}** の無料代行です。\n"
-                              "メニューを選んでから、下のボタンを押してください（30分で画面が切れます）。", view=picker)
-            await interaction.followup.send(f"専用スレッドを作りました → {thread.mention}", ephemeral=True)
-        except discord.HTTPException:
-            log.exception("free: thread open failed")
-            await interaction.followup.send("スレッドを作れませんでした。少し待ってからお試しください。", ephemeral=True)
-        finally:
-            self.opening.discard(uid)
+            return await interaction.response.send_message(
+                "今日の無料はもう使いました（日本時間0時に戻ります）。Kyash での支払いは準備中です。", ephemeral=True)
+        await interaction.response.send_message(f"{core.GAME_LABELS[game]} のメニューを選んでください。",
+                                                view=build_wizard(self, game), ephemeral=True)
 
-    # ---- 実行する
-    async def run_request(self, interaction: discord.Interaction, picker: Picker, body: dict):
-        uid = interaction.user.id
+    # ---- 金額を出して確認へ（金額は直接計算。注文はまだ作らない）
+    async def quote_and_confirm(self, interaction: discord.Interaction, wizard: Wizard, body: dict):
         await interaction.response.defer(ephemeral=True, thinking=True)
-        if uid in self.active:
-            return await interaction.followup.send("実行中のものがあります。終わるまでお待ちください。", ephemeral=True)
-        limited = not self.free.unlimited(uid)
-        if limited and not self.free.store.take(uid):
-            return await interaction.followup.send(LIMIT_MSG, ephemeral=True)
-        job_id, err = await asyncio.to_thread(self.free.start, uid, body)
-        if not job_id:
-            if limited:
-                self.free.store.give_back(uid)   # 始まらなかった回は数えない
-            return await interaction.followup.send(f"⚠️ {err}\nメニューや入力を直して、もう一度ボタンを押してください。", ephemeral=True)
-        picker.done = True
-        picker.stop()
-        self.active[uid] = job_id
-        # 進み具合は普通のメッセージで出す（操作への返信は15分しか編集できず、長い実行に向かない）
-        await interaction.followup.send("✅ 受け付けました。", ephemeral=True)
-        try:
-            msg = await interaction.channel.send("⏳ 準備しています…")
-        except discord.HTTPException:
-            self.active.pop(uid, None)
-            raise
-        asyncio.create_task(self._follow(interaction.channel, msg, uid, job_id, limited))
-
-    async def _follow(self, channel, msg: discord.Message, uid: int, job_id: str, limited: bool):
-        last_text, asked = "", set()
-        try:
-            while True:
-                st = await asyncio.to_thread(self.free.status, uid, job_id)
-                if st is None:
-                    await msg.edit(content="⚠️ 処理が見つからなくなりました（サーバーの再起動など）。もう一度お試しください。")
-                    if limited:
-                        self.free.store.give_back(uid)
-                    return
-                cap = st.get("captcha") or {}
-                if cap.get("id") and cap["id"] not in asked:
-                    asked.add(cap["id"])
-                    await self._ask_captcha(channel, uid, job_id, cap)
-                status = st.get("status")
-                if status in ("done", "error", "cancelled"):
-                    await self._finish(channel, msg, uid, st, limited)
-                    return
-                text = self._progress(st)
-                if text != last_text:
-                    await msg.edit(content=text)
-                    last_text = text
-                await asyncio.sleep(POLL_EVERY)
-        except Exception:  # noqa: BLE001
-            log.exception("free: follow failed")
-        finally:
-            self.active.pop(uid, None)
-
-    @staticmethod
-    def _progress(st: dict) -> str:
-        if st.get("status") == "queued":
-            pos = st.get("queue_position")
-            return f"⏳ 順番待ちです{f'（{pos}番目）' if pos else ''}。自動で始まります。"
-        step, total = int(st.get("step") or 0), int(st.get("total") or 1)
-        bar = "▰" * round(10 * step / max(total, 1)) + "▱" * (10 - round(10 * step / max(total, 1)))
-        logs = [str(x) for x in (st.get("log") or [])][-3:]
-        return f"⚙️ 実行中 {bar} {step}/{total}\n" + "\n".join(f"> {x[:150]}" for x in logs)
-
-    async def _ask_captcha(self, channel, uid: int, job_id: str, cap: dict):
-        img = str(cap.get("image") or "")
-        data = base64.b64decode(img.split(",", 1)[-1]) if img else b""
-
-        async def press(interaction):
-            await interaction.response.send_modal(CaptchaModal(self, uid, job_id, cap["id"]))
-        wait = int(cap.get("wait") or 180)
-        extra = {"file": discord.File(io.BytesIO(data), "captcha.png")} if data else {}
-        await channel.send(f"<@{uid}> 🔐 画像認証が出ました。画像の文字を入力してください（{wait}秒以内）。",
-                           view=OneUserView(uid, "文字を入力", discord.ButtonStyle.primary, press, timeout=wait + 30), **extra)
-
-    async def _finish(self, channel, msg: discord.Message, uid: int, st: dict, limited: bool):
-        delivered = core.has_delivery(st)
-        if st.get("status") == "done" or delivered:
-            secret = core.result_text(st)
-
-            async def show(interaction):
-                await interaction.response.send_message(secret[:1900], ephemeral=True)
-            head = "✅ 完了しました！" if st.get("status") == "done" else "⚠️ 途中で止まりましたが、受け取る情報があります。"
-            await msg.edit(content=head + "\n下のボタンで結果を表示します（**あなたにしか見えません**）。",
-                           view=OneUserView(uid, "🔑 結果を見る", discord.ButtonStyle.success, show, timeout=86400))
-            if st.get("status") != "done" and st.get("error"):
-                await channel.send(f"理由：{str(st['error'])[:500]}")
+        amount = await asyncio.to_thread(self.free.price, body)
+        if amount is None:
+            return await interaction.followup.send("⚠️ 金額を計算できませんでした。選び直してお試しください。", ephemeral=True)
+        if self.free.free_eligible(interaction.user.id, amount):
+            await interaction.followup.send(
+                f"内容を確認してください。\n金額：**{amount:,}円** → 🎁 **今日の1回分で無料**になります。\n"
+                "よければ下のボタンを押してください。", ephemeral=True, view=ConfirmView(self, body))
         else:
-            if limited:
-                self.free.store.give_back(uid)   # 何も渡せずに終わった回は数えない
-            await msg.edit(content=f"❌ 実行できませんでした。\n理由：{str(st.get('error') or '不明')[:500]}\n"
-                                   "今回は回数に数えていません。パネルからもう一度お試しください。")
+            await interaction.followup.send(PAID_SOON.format(amount=amount), ephemeral=True)
+
+    # ---- 状況の表示（本人だけ・押して引き出す）
+    async def render_status(self, interaction: discord.Interaction, job_id: str):
+        st = await asyncio.to_thread(self.free.status, interaction.user.id, job_id)
+        if st is None:
+            self.active.pop(interaction.user.id, None)
+            return await interaction.response.send_message(
+                "見つかりませんでした（終了したか、サーバーが再起動した可能性）。パネルからやり直してください。", ephemeral=True)
+        status = st.get("status")
+        cap = st.get("captcha") or {}
+        if status in ("running", "queued") and cap.get("id"):
+            async def press(ia):
+                await ia.response.send_modal(CaptchaModal(self, job_id, cap["id"]))
+            img = str(cap.get("image") or "")
+            data = base64.b64decode(img.split(",", 1)[-1]) if img else b""
+            v = discord.ui.View(timeout=int(cap.get("wait") or 180) + 30)
+            b = discord.ui.Button(label="文字を入力", style=discord.ButtonStyle.primary)
+            b.callback = press
+            v.add_item(b)
+            extra = {"file": discord.File(io.BytesIO(data), "captcha.png")} if data else {}
+            return await interaction.response.send_message("🔐 画像認証が出ました。画像の文字を入力してください。", ephemeral=True, view=v, **extra)
+        if status in ("done", "cancelled", "error") or core.has_delivery(st):
+            self.active.pop(interaction.user.id, None)
+            if status == "done" or core.has_delivery(st):
+                secret = core.result_text(st)
+
+                async def show(ia):
+                    await ia.response.send_message(secret[:1900], ephemeral=True)
+                v = discord.ui.View(timeout=3600)
+                b = discord.ui.Button(label="🔑 結果を見る", style=discord.ButtonStyle.success)
+                b.callback = show
+                v.add_item(b)
+                head = "✅ 完了しました！" if status == "done" else "⚠️ 途中で止まりましたが、受け取れる情報があります。"
+                return await interaction.response.send_message(head, ephemeral=True, view=v)
+            return await interaction.response.send_message(f"❌ 実行できませんでした。\n理由：{str(st.get('error') or '不明')[:400]}", ephemeral=True)
+        # まだ実行中
+        step, total = int(st.get("step") or 0), int(st.get("total") or 1)
+        fill = round(10 * step / max(total, 1))
+        bar = "▰" * fill + "▱" * (10 - fill)
+        logs = [str(x) for x in (st.get("log") or [])][-3:]
+        pos = st.get("queue_position")
+        head = f"⏳ 順番待ち（{pos}番目）" if status == "queued" and pos else f"⚙️ 実行中 {bar} {step}/{total}"
+        body = "\n".join(f"> {x[:150]}" for x in logs)
+        await interaction.response.send_message(f"{head}\n{body}\nもう一度「🔄 状況を見る」で更新できます。", ephemeral=True, view=StatusView(self, job_id))
+
+    async def show_my_status(self, interaction: discord.Interaction):
+        job_id = self.active.get(interaction.user.id)
+        if not job_id:
+            return await interaction.response.send_message("いま進行中の注文はありません。", ephemeral=True)
+        await self.render_status(interaction, job_id)
+
+
+# ================================================================ 管理者パネル
+class AdminView(discord.ui.View):
+    def __init__(self, bot: "FreeBot"):
+        super().__init__(timeout=None)
+        self.bot = bot
+
+    def _guard(self, interaction) -> bool:
+        return interaction.user.id in self.bot.cfg.owners
+
+    @discord.ui.button(label="📋 実行中の一覧", style=discord.ButtonStyle.primary, custom_id="free:admin:jobs")
+    async def jobs(self, interaction: discord.Interaction, _b):
+        if not self._guard(interaction):
+            return await interaction.response.send_message(DENIED, ephemeral=True)
+        A = self.bot.free.A
+        with A._jobs_lock:
+            rows = [(jid, dict(j)) for jid, j in A._jobs.items() if j.get("status") in ("running", "queued")]
+        if not rows:
+            return await interaction.response.send_message("実行中・順番待ちの注文はありません。", ephemeral=True)
+        lines = [f"・{j.get('mode', '?')} {j.get('status')} {int(j.get('step') or 0)}歩 （{j.get('count', 0)}件）" for _jid, j in rows[:20]]
+        await interaction.response.send_message("**実行中・順番待ち**\n" + "\n".join(lines), ephemeral=True)
+
+    @discord.ui.button(label="📊 今日の無料利用", style=discord.ButtonStyle.secondary, custom_id="free:admin:today")
+    async def today(self, interaction: discord.Interaction, _b):
+        if not self._guard(interaction):
+            return await interaction.response.send_message(DENIED, ephemeral=True)
+        users = self.bot.free.store.users_today()
+        head = f"**今日の無料利用：{len(users)}人**（日本時間 {core.today()}）"
+        body = "\n".join(f"・<@{u}>" for u in users[:30]) if users else "まだ誰も使っていません。"
+        await interaction.response.send_message(head + "\n" + body, ephemeral=True)
+
+    @discord.ui.button(label="♻️ 無料をリセット", style=discord.ButtonStyle.danger, custom_id="free:admin:reset")
+    async def reset(self, interaction: discord.Interaction, _b):
+        if not self._guard(interaction):
+            return await interaction.response.send_message(DENIED, ephemeral=True)
+        await interaction.response.send_modal(ResetModal(self.bot))
+
+
+class ResetModal(discord.ui.Modal, title="無料をリセット"):
+    uid = discord.ui.TextInput(label="ユーザーID（右クリック→IDをコピー）", max_length=25)
+
+    def __init__(self, bot: "FreeBot"):
+        super().__init__()
+        self.bot = bot
+
+    async def on_submit(self, interaction: discord.Interaction):
+        raw = str(self.uid.value).strip()
+        if not raw.isdigit():
+            return await interaction.response.send_message("数字のユーザーIDを入れてください。", ephemeral=True)
+        self.bot.free.store.give_back(int(raw))
+        await interaction.response.send_message(f"<@{raw}> の今日の無料をリセットしました。", ephemeral=True)
 
 
 # ================================================================ お店の本体から起動する
