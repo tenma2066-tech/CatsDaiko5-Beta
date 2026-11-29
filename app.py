@@ -2421,6 +2421,14 @@ def _start_discord_shop() -> None:
     """Discord で注文を受けるボットを、別スレッドで動かす（DISCORD_SHOP_TOKEN があるときだけ。失敗してもお店には影響しない）。"""
     if not os.environ.get("DISCORD_SHOP_TOKEN"):
         return
+    if os.environ.get("DISCORD_FREE_MODE") == "1":   # Discord だけで完結する無料代行（docs/DISCORD_FREE.md）。注文ボットの代わりに動かす
+        try:
+            import sys
+            import discord_free.bot as discord_free_bot
+            discord_free_bot.start(sys.modules[__name__])
+        except Exception:  # noqa: BLE001
+            _log_orders.exception("discord free failed to start")
+        return
     try:
         import sys
         import discord_shop.bot as discord_shop_bot
