@@ -288,8 +288,9 @@ HTTP {{ d.http if d.http is not none else '-' }}／resultCode {{ d.rc or '-' }}{
 <input id="mat" name="access_token" type="password" autocomplete="off" spellcheck="false" placeholder="eyJ... で始まる長い文字列">
 <label for="mrt">リフレッシュトークン (refreshToken)</label>
 <input id="mrt" name="refresh_token" type="password" autocomplete="off" spellcheck="false">
-<button class="btn pri full" name="action" value="pp_mobile_import" data-confirm="このモバイルのトークンで受け取るように切り替えます。確認に成功すると、手動受け取りを解除して自動受け取りをオンに戻します。よろしいですか？">取り込んで切り替える</button>
+<button class="btn pri full" name="action" value="pp_mobile_import">取り込んで接続を確認する</button>
 {% if mob.connected %}<button class="btn full" name="action" value="pp_mobile_verify" formnovalidate>🔌 いまの接続を確かめる（残高を1回見るだけ）</button>
+<button class="btn {{ 'pri' if paym.manual else '' }} full" name="action" value="pp_mobile_autoon" formnovalidate data-confirm="自動受け取りをオンにします。以後リンクは自動で受け取り、保留のままたまっていた注文も順番に受け取り直します。よろしいですか？">{{ '🟢 自動受け取りをオンにする' if paym.manual else '自動受け取りは既にオン' }}</button>
 <button class="btn full" name="action" value="pp_mobile_clear" formnovalidate data-confirm="モバイルの取り込みを解除し、受け取りをWeb経路に戻します。よろしいですか？">取り込みを解除する</button>{% endif %}
 <p class="sub">トークンは暗号化して保存し、画面・記録には出しません。90日ほどで切れたら、取り込み直してください。</p>
 </form></div>

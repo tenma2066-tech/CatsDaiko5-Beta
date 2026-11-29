@@ -2036,13 +2036,20 @@ def _pp_mobile_action(action: str) -> str:
                 paypay_gateway.clear_mobile_account()
                 return f"取り込みませんでした（確認に失敗）：{res['reason']}"
             payments.forget()
-            msg = "PayPay（モバイル）を取り込みました。以後の受け取りはモバイルAPIで行います"
-            if res.get("balance") is not None:
-                msg += f"（残高 {res['balance']:,}円）"
-            if payments.paypay_manual():   # 取り込めたので、手動受け取りを自動に戻す
-                payments.set_switches(payments.switches(), paypay_manual_on=False)
-                msg += "。手動受け取りを解除し、自動受け取りをオンに戻しました"
-            return msg + "。"
+            # 接続の確認だけ。自動受け取りは別ボタン（過去の保留注文をいきなり処理し直さないため、手動のまま）
+            bal = f"（残高 {res['balance']:,}円）" if res.get("balance") is not None else ""
+            tail = "。いまは接続の確認だけです（受け取りの動かし方は変えていません）。実際に自動で受け取るには「自動受け取りをオンにする」を押してください。"
+            return f"PayPay（モバイル）を取り込んで、接続を確認しました{bal}{tail}"
+        if action == "pp_mobile_autoon":
+            if not paypay_gateway.mobile_account():
+                return "先にモバイルのトークンを取り込んでください（自動受け取りはモバイル接続が要ります）。"
+            res = asyncio.run(paypay_gateway.mobile_verify())   # オンにする前にもう一度確かめる
+            if not res["ok"]:
+                return f"自動受け取りをオンにできません（モバイル接続を確認できません）：{res['reason']}"
+            payments.set_switches(payments.switches(), paypay_manual_on=False)
+            payments.forget()
+            return ("自動受け取りをオンにしました。以後、貼られたリンクはモバイルAPIで自動受け取りします。"
+                    "保留のままたまっていた注文も、見張りが順番に受け取り直します（二重には受け取りません）。")
     except paypay_gateway.PayPayError as exc:
         return exc.message
     except Exception:
@@ -2092,7 +2099,7 @@ def _pp_egress_action(action: str) -> str:
 
 
 ADMIN_TAB = {"restart_save": "settings", "restart_official": "settings", "pp_login": "paypay", "pp_otp": "paypay", "pp_refresh": "paypay", "pp_recheck_all": "paypay",
-             "pp_mobile_import": "paypay", "pp_mobile_verify": "paypay", "pp_mobile_clear": "paypay",
+             "pp_mobile_import": "paypay", "pp_mobile_verify": "paypay", "pp_mobile_clear": "paypay", "pp_mobile_autoon": "paypay",
              "pp_egress_save": "paypay", "pp_egress_clear": "paypay", "pp_egress_check": "paypay",
              "pp_pool_save": "paypay", "pp_pool_check": "paypay", "pp_pool_clear": "paypay",
              "ky_login": "paypay", "ky_verify": "paypay", "ky_refresh": "paypay", "ky_logout": "paypay", "paymethods_save": "paypay",
@@ -2116,7 +2123,7 @@ AUDIT_LABELS = {"login": "ログイン", "login_step1": "ログイン（1段目�
                 "coupon_free_issue": "無料クーポンを発行", "coupon_revoke": "クーポンを取り消し", "review_hide": "実績を非表示", "review_show": "実績を再表示",
                 "review_words_save": "実績に載せない言葉を変更", "box_done": "意見箱：対応済み", "box_undo": "意見箱：未対応に戻す", "box_delete": "意見箱：削除",
                 "backup_download": "バックアップをダウンロード", "pp_login": "PayPayにログイン", "pp_otp": "PayPayのSMS認証", "pp_refresh": "PayPayの接続を更新",
-                "pp_mobile_import": "PayPay（モバイル）を取り込み", "pp_mobile_verify": "PayPay（モバイル）を確認", "pp_mobile_clear": "PayPay（モバイル）を解除",
+                "pp_mobile_import": "PayPay（モバイル）を取り込み", "pp_mobile_verify": "PayPay（モバイル）を確認", "pp_mobile_clear": "PayPay（モバイル）を解除", "pp_mobile_autoon": "自動受け取りをオンに",
                 "pp_egress_save": "PayPayの通信の出口を変更", "pp_egress_clear": "PayPayの通信を直接に戻した", "pp_egress_check": "PayPayの通信の出口を確認",
                 "pp_pool_save": "PayPayのプロキシ一覧を保存", "pp_pool_check": "PayPayのプロキシ一覧を確認", "pp_pool_clear": "PayPayのプロキシ一覧を消した",
                 "pp_recheck_all": "保留をまとめて再確認",
@@ -2583,7 +2590,7 @@ def _admin_post(token):
         except Exception:
             _log_orders.exception("paypay refresh failed")
             msg = "PayPayの接続を更新できませんでした。少し待ってからもう一度お試しください。"
-    elif action in ("pp_mobile_import", "pp_mobile_verify", "pp_mobile_clear"):
+    elif action in ("pp_mobile_import", "pp_mobile_verify", "pp_mobile_clear", "pp_mobile_autoon"):
         msg = _pp_mobile_action(action)
     elif action in ("pp_egress_save", "pp_egress_clear", "pp_egress_check", "pp_pool_save", "pp_pool_check", "pp_pool_clear"):
         msg = _pp_egress_action(action)
