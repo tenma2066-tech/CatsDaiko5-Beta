@@ -2094,6 +2094,21 @@ def mark_paid_by_admin(code: str, purchase_id: str):
             db.execute("UPDATE links SET state='paid' WHERE digest=? AND order_id=?", (hashlib.sha256(code.encode()).hexdigest(), purchase_id))
 
 
+def record_billing_paid(order_id: str, code: str, amount: int) -> None:
+    """請求式で入金を確認できた注文を、台帳（links）に支払い済みとして記録する。
+    売上集計は history と links を order_id で結び links.state='paid' を数えるので、この行が無いと
+    請求式のお支払いが売上・入金確認済みに出てこない。code は注文に残す "bill:取引番号"。
+    digest はそのハッシュ（同じ注文・取引番号の再実行では同じ行を上書きし、重複して数えない）。"""
+    if not order_id or not isinstance(code, str) or not 6 <= len(code) <= 200:
+        return
+    digest = hashlib.sha256(code.encode()).hexdigest()
+    with _ledger() as db:
+        # 請求式の入金をこの注文の正とする（通常この注文に送金リンクの行は無い。UNIQUE(order_id) 衝突を避ける）。
+        db.execute("DELETE FROM links WHERE order_id=? AND digest<>?", (order_id, digest))
+        db.execute("INSERT OR REPLACE INTO links(digest, order_id, state, created, amount, provider, used, manual, last_status) "
+                   "VALUES(?,?,?,?,?,?,?,?,?)", (digest, order_id, "paid", time.time(), int(amount), "paypay", 1, 0, "billing"))
+
+
 # ---------------------------------------------------------------- 注文の永続化（再起動しても支払い済み・保留の注文を失わない）
 _ORDERS_FILE = _ROOT / "orders.enc"
 

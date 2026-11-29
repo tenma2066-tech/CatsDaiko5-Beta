@@ -1,6 +1,7 @@
 """請求リンク方式（お店が請求リンクを作る→お客さんが払う→取引履歴で照合）のテスト。
 本物の PayPay にはつながず、偽の応答で検証する。受け取りPOST（S9999）は一切使わない。"""
 import asyncio
+import json
 import os
 import tempfile
 import time
@@ -10,6 +11,7 @@ from unittest.mock import patch
 
 from cryptography.fernet import Fernet
 
+import admin_ops
 import paypay_gateway as G
 from test_paypay_hold import FakePayPay
 
@@ -203,6 +205,55 @@ class Billing(unittest.TestCase):
         res = self.run_with(fake, G.create_billing_link(300))
         self.assertEqual(res["code"], "fresh12345678")
         self.assertEqual(G.mobile_account()["access_token"], "z" * 44)
+
+
+class BillingLedger(unittest.TestCase):
+    """請求式で入金確認できた注文が、台帳（links）に支払い済みとして残り、売上に数えられるか。"""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.p = [patch.object(G, "_LEDGER_FILE", Path(self.tmp.name) / "l.sqlite3"),
+                  patch.object(G, "_ROOT", Path(self.tmp.name)),
+                  patch.dict(os.environ, {"RUNTIME_GITHUB_REPO": "", "PAYPAY_DATA_DIR": self.tmp.name,
+                                          "PAYPAY_ENCRYPTION_KEY": Fernet.generate_key().decode()})]
+        for x in self.p:
+            x.start()
+
+    def tearDown(self):
+        for x in reversed(self.p):
+            x.stop()
+        self.tmp.cleanup()
+
+    def _links(self, order_id):
+        with G._ledger() as db:
+            return db.execute("SELECT order_id, state, amount, provider FROM links WHERE order_id=?", (order_id,)).fetchall()
+
+    def test_records_paid_row(self):
+        G.record_billing_paid("ORD-1", "bill:PAY-TXN-0001", 300)
+        rows = self._links("ORD-1")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["state"], rows[0]["amount"], rows[0]["provider"]), ("paid", 300, "paypay"))
+
+    def test_idempotent_same_order_and_txn(self):
+        G.record_billing_paid("ORD-1", "bill:PAY-TXN-0001", 300)
+        G.record_billing_paid("ORD-1", "bill:PAY-TXN-0001", 300)   # 同じ注文・取引番号 → 1行のまま
+        self.assertEqual(len(self._links("ORD-1")), 1)
+
+    def test_counted_in_sales(self):
+        now = time.time()
+        G.history_upsert([{"order_id": "ORD-1", "created": now - 30, "user_id": "u1", "amount": 300, "state": "done",
+                           "summary": "請求式の注文", "diag": "billing", "shop": "nyanko", "base": 300,
+                           "lines": json.dumps([{"label": "メニューA", "count": 1, "unit": 300}])}])
+        before = admin_ops.report(now - 86400, now + 60)["totals"]
+        self.assertEqual((before["count"], before["net"]), (0, 0))   # 台帳に無いうちは売上0
+        G.record_billing_paid("ORD-1", "bill:PAY-TXN-0001", 300)
+        after = admin_ops.report(now - 86400, now + 60)["totals"]
+        self.assertEqual((after["count"], after["net"]), (1, 300))   # 記録後は売上に出る
+
+    def test_guards_bad_input(self):
+        G.record_billing_paid("", "bill:PAY-TXN-0001", 300)   # 注文IDが空
+        G.record_billing_paid("ORD-2", "no", 300)             # コードが短すぎ
+        with G._ledger() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) AS c FROM links").fetchone()["c"], 0)
 
 
 if __name__ == "__main__":

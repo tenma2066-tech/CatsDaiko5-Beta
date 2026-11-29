@@ -268,3 +268,29 @@ python3 mint_paypay_token.py
 - 非公式クライアント `amane1201/pypaypay`（MITライセンス）を、PAR・ヘッダ・createP2PCode・
   getPaymentHistory の実物形の照合に使用（コードの流用はしていない。形の確認のみ）。
 - PayPay 公式告知：2026-11-11 以降、Android 版 5.72.2 未満は使用不可。
+
+## 16. 変更履歴（このリポジトリへ加えた変更の記録）
+
+新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
+
+### 2026-11-29
+
+- **請求式の入金を台帳（links）に記録するよう修正**（売上に出ない不具合）。
+  - 請求式で入金確認できた注文は `links` 行を作っておらず、売上集計（`admin_ops.report` は
+    `history JOIN links ON l.state='paid'`）に一切カウントされていなかった。入金・納品はできても
+    売上・「入金確認済み」に出ない状態だった。`paypay_gateway.record_billing_paid()` を追加し、
+    `_pay_order_billing` の入金確認成功時に `state='paid'` の行を記録する。管理の注文一覧で
+    請求式コード（`bill:...`）が壊れた送金リンクURLにならないよう `link_url` も修正。
+  - ファイル：`paypay_gateway.py`（record_billing_paid）、`app.py`（_pay_order_billing・link_url）、
+    `test_paypay_billing.py`（BillingLedger）。
+- **請求式のお客さん側UIを刷新**（変更の通知・手順・テーマ親和）。決済パネルに「お支払い方法が
+  新しくなりました」の案内、①〜④の番号付き手順、取引番号の見つけ方を明記。ハードコード色をやめ、
+  お店のテーマ変数ベースのCSSに統一（4ショップ共通・ダーク対応）。`?v=3` でキャッシュ更新。
+  - ファイル：`static/billing.js`、`templates/{main,extra,puni,tsum}.html`。
+  - 注意：この環境はブラウザCDN不通で見た目のスクショ未確認。本番でスイッチをオンにする前に実機確認を。
+- **PayPay（モバイル）トークンの寿命を管理画面に表示し、期限が近いと警告**（§13-C の一部）。
+  取り込みから約90日・残り10日で警告。モバイルカードのチップ＋バナー、ホーム点検に期限行。
+  - ファイル：`paypay_gateway.py`（mobile_token_life・mobile_status）、`app.py`、`templates/admin.html`、
+    `test_paypay_mobile.py`（TokenLife）。
+- **開発環境**：この作業機に `uv` + Python 3.12 + venv（依存・pytest・ruff）を常設。テスト・lint が
+  ローカルで通せる。ブラウザ（Playwright）はCDN不通で未導入。

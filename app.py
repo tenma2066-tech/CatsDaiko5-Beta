@@ -3028,6 +3028,7 @@ def _admin_page(msg):
                            "has_link": bool(v.get("link_code")), "superseded": str(v.get("diag", "")).startswith("superseded"),
                            "manual": v["state"] == "hold" and v.get("wait") == "manual",
                            "link_url": (f"https://pay.paypay.ne.jp/{v['link_code']}" if v.get("link_code")
+                                        and not str(v.get("link_code")).startswith("bill:")   # 請求式は送金リンクのURLにならない
                                         and payments.provider_of(v.get("link_code")) == "paypay" else "")})
             if orders[-1]["manual"]:
                 orders[-1]["state_ja"] = "手動受け取り待ち"
@@ -5473,10 +5474,15 @@ def _pay_order_billing(order_id: str, order: dict, billing_no: str, prev_state: 
         with _orders_lock:
             order["state"] = prev_state
         return jsonify(error="この取引番号は、すでに別の注文のお支払いとして使われています。", code="billing_reused"), 409
+    code = "bill:" + res["order_id"]
     with _orders_lock:
         order["state"] = "paid"
-        order["link_code"] = "bill:" + res["order_id"]
+        order["link_code"] = code
         order["diag"] = f"billing {time.strftime('%m/%d %H:%M')}"
+    try:   # 台帳に支払い済みを記録（これが無いと請求式のお支払いが売上・入金確認済みに出ない）
+        paypay_gateway.record_billing_paid(order_id, code, int(order["amount"]))
+    except Exception:
+        _log_orders.exception("billing ledger record failed")
     _persist_orders()
     return _start_paid_order(order)
 
