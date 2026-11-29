@@ -17,10 +17,6 @@ services:
       DISCORD_OWNER_IDS: ${DISCORD_OWNER_IDS:-}
       DISCORD_SHOP_GUILD_ID: ${DISCORD_SHOP_GUILD_ID:-}
       DISCORD_STAFF_CHANNEL_ID: ${DISCORD_STAFF_CHANNEL_ID:-}
-      # 管理画面の PayPay モバイルログインで WAF を通すための、ブラウザ入りの別コンテナ（下の waf）。
-      # 空なら使わない（ブラウザ無しで素通りを試すだけ）。remote-setup.sh が waf を起動したときに書く。
-      WAF_SERVICE_URL: ${WAF_SERVICE_URL:-}
-      WAF_SERVICE_SECRET: ${WAF_SERVICE_SECRET:-}
       TSUM_DATA_DIR: /data/tsum       # ツムツム代行の作業用（引き継ぎ情報の控え・バージョンのキャッシュ）
       PUNI_DATA_DIR: /data/puni       # ぷにぷに代行の作業用（udkey・ログ・マスタのキャッシュ）
       # Q&Aチャットの AI回答を使うなら、/opt/catsdaiko/.env に ANTHROPIC_API_KEY=sk-ant-... を書く。
@@ -165,22 +161,10 @@ services:
     volumes:
       - ./data:/data
 
-  # WAF 突破だけをする、ブラウザ入りの小さな別コンテナ（waf_service/）。お店の本体にはブラウザを入れない。
-  # app が管理画面のモバイルログインのときに、内部ネットワークで http://waf:8099/waf を呼ぶ。外には出さない（ports なし）。
-  # profile "waf" のときだけ動く。remote-setup.sh が、WAF_SERVICE_SECRET を作って起動する（初回はブラウザのイメージを ~2GB 取得する）。
-  # お店の注文・台帳・データには触れない（volumes なし）。
-  waf:
-    profiles: ["waf"]
-    build:
-      context: ./src
-      dockerfile: waf_service/Dockerfile
-    restart: unless-stopped
-    shm_size: "512m"   # Chromium が共有メモリ不足で落ちないように
-    environment:
-      TZ: Asia/Tokyo
-      WAF_SERVICE_SECRET: ${WAF_SERVICE_SECRET:-}
-    expose:
-      - "8099"
+  # （撤去）WAF 突破用のブラウザ別コンテナ（waf）は廃止。VPS のビルド環境は pypi に繋がらず、
+  # ブラウザ（playwright）を箱に入れられなかった。モバイルのトークンは Mac で作って管理画面に
+  # 取り込む方式（tools/mint_paypay_token.py）に切り替えたため、この箱はもう不要。
+  # compose から外したので、次の `up -d --remove-orphans` で残っていたコンテナも片付く。
 
   caddy:
     image: caddy:2
