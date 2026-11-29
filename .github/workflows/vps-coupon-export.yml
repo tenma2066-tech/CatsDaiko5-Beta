@@ -1,0 +1,44 @@
+name: VPS coupon export (encrypted)
+# お店を Discord（自宅Mac）へ移したときの、クーポンの移行用。手で起動したときだけ動く。
+# VPS の台帳から「使えるクーポン（未使用・期限内）」だけを取り出し、入力された公開鍵で暗号化してログに出す。
+# リポジトリは Public なので、ログに出すのは暗号文と件数だけ（コードそのものは出さない）。復号できるのは秘密鍵を持つ Mac だけ。
+on:
+  workflow_dispatch:
+    inputs:
+      pubkey:
+        description: "受け取り側の RSA 公開鍵（PEM を base64 にした1行）"
+        required: true
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    env:
+      VPS_HOST: ${{ secrets.VPS_HOST }}
+      SSHPASS: ${{ secrets.VPS_PASSWORD }}
+      PUBKEY_B64: ${{ github.event.inputs.pubkey }}
+    steps:
+      - name: Export usable coupons (encrypted)
+        run: |
+          case "$PUBKEY_B64" in *[!A-Za-z0-9+/=]*|"") echo "公開鍵の形式が正しくありません"; exit 1;; esac
+          printf '%s\n' "catsdaiko-vps ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMLnUFRvzEm5QonTRI5scQR80MPT9fzYlXKxAmFEb1N" > "$HOME/.vps_known_hosts"   # deploy/vps/known_hosts と同じ
+          sudo apt-get install -y sshpass >/dev/null
+          cat > /tmp/c.py <<'PY'
+          import base64, json, os, sqlite3, time, collections
+          from cryptography.hazmat.primitives import hashes, serialization
+          from cryptography.hazmat.primitives.asymmetric import padding
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          pub = serialization.load_pem_public_key(base64.b64decode("__PUBKEY__"))
+          db = sqlite3.connect("/data/paypay/payments.sqlite3"); db.row_factory = sqlite3.Row; now = time.time()
+          rows = [dict(r) for r in db.execute("SELECT * FROM coupons WHERE state='active' AND expires>?", (now,)).fetchall()]
+          print("使えるクーポン:", len(rows), "件", dict(collections.Counter((r.get("kind") or "pct10") for r in rows)))
+          key = AESGCM.generate_key(bit_length=256); nonce = os.urandom(12)
+          ct = AESGCM(key).encrypt(nonce, json.dumps(rows).encode(), None)
+          ek = pub.encrypt(key, padding.OAEP(mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=None))
+          blob = base64.b64encode(json.dumps({"k": base64.b64encode(ek).decode(), "n": base64.b64encode(nonce).decode(),
+                                              "c": base64.b64encode(ct).decode()}).encode()).decode()
+          print("-----BEGIN COUPONS-----"); print(blob); print("-----END COUPONS-----")
+          PY
+          sed -i 's/^          //' /tmp/c.py
+          sed -i "s|__PUBKEY__|$PUBKEY_B64|" /tmp/c.py
+          sshpass -e ssh -o StrictHostKeyChecking=yes -o HostKeyAlias=catsdaiko-vps -o UserKnownHostsFile=$HOME/.vps_known_hosts -o PreferredAuthentications=password -o PubkeyAuthentication=no "root@$VPS_HOST" \
+            "cd /opt/catsdaiko && docker compose exec -T app python3 -" < /tmp/c.py

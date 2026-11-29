@@ -286,6 +286,15 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-11-30（クーポンを VPS から Discord（Mac）へ移すためのワークフロー）
+
+- 前に Web で買われたクーポン（FR 1回無料・PS 期間無料・SP 支援30%引き・NK 10%引き）を、Discord 側（Mac の台帳）でも
+  使えるようにするため、VPS の台帳から「使えるもの（未使用・期限内）」を取り出す `vps-coupon-export.yml` を追加（手で起動するときだけ）。
+- リポジトリは Public で Actions のログも公開なので、**Mac で作った RSA 公開鍵で暗号化して**ログに出す（AES-256-GCM＋RSA-OAEP）。
+  ログに出るのは暗号文と種類ごとの件数だけ。復号は秘密鍵を持つ Mac だけ（秘密鍵は Mac から出さない・使ったら消す）。
+- VPS のお店は閉じている（SHOP_CLOSED）ので、移したあと VPS で同じクーポンが使われることはない（二重使用なし）。
+- ファイル：`.github/workflows/vps-coupon-export.yml`。
+
 ### 2026-11-30（VPS のお店を閉じる：SHOP_CLOSED）
 
 - オーナーの指示：「VPS はもう使えないようにしたい。お店系は全部」。Discord（自宅Mac）へ移転済み。
