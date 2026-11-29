@@ -672,28 +672,45 @@ def _shape_keys(payload: dict, limit: int = 20) -> str:
     return ", ".join(out[:limit]) or "（なし）"
 
 
+_P2P_URL_KEYS = ("link", "url", "shareLink", "qrCodeUrl", "p2pCodeUrl", "p2pLink", "codeUrl", "webLink")
+# コード専用キー。値はゆるく（URLセーフ文字）受けて、リンクはこちらで組み立てる。
+# sessionId（UUID）や expiryDate を誤って拾わないよう、ここに挙げたキー以外はコード扱いしない。
+_P2P_CODE_KEYS = ("p2pCode", "p2pcode", "verificationCode", "codeId", "code")
+_P2P_CODE_LOOSE = re.compile(r"[A-Za-z0-9._~-]{6,256}\Z")
+
+
 def _extract_p2p_code(payload: dict) -> str:
-    """請求リンクのコードを取り出す。既知のキー→応答全体からの pay.paypay.ne.jp リンク検索、の順で粘る。
-    項目名や入れ子が版で変わっても拾えるようにする。"""
-    # 1) 既知のキー（文字列）。URL でもコード単体でも拾う。
-    for key in ("link", "url", "shareLink", "qrCodeUrl", "p2pCodeUrl", "p2pLink", "p2pCode", "p2pcode", "verificationCode", "codeUrl", "webLink"):
+    """請求リンクのコードを取り出す。実機の応答は payload.p2pCode にコードが入る（厳格な英数字とは限らない）。
+    URLキー→コード専用キー（ゆるく許容）→応答全体から pay.paypay.ne.jp リンク検索、の順で粘る。"""
+    # 1) URL を持つキー：pay.paypay.ne.jp のリンクならコードを取り出す。
+    for key in _P2P_URL_KEYS:
         v = payload.get(key)
-        if isinstance(v, str) and v:
+        if isinstance(v, str):
             m = LINK_RE.search(v)
             if m:
                 return m.group(1)
-            if CODE_RE.fullmatch(v):
+
+    # 2) コード専用キー：値がコードそのもの（p2pCode など）。ゆるく受けて、リンクはこちらで組む。
+    def _code_from(v):
+        if isinstance(v, str):
+            m = LINK_RE.search(v)
+            if m:
+                return m.group(1)
+            if _P2P_CODE_LOOSE.fullmatch(v):
                 return v
-        if isinstance(v, dict):                                  # {"p2pCode": {"url": "...", "codeId": "..."}} 形
-            for k2 in ("url", "link", "shareLink", "qrCodeUrl", "codeId", "p2pCode"):
-                vv = v.get(k2)
-                if isinstance(vv, str) and vv:
-                    m = LINK_RE.search(vv)
-                    if m:
-                        return m.group(1)
-                    if CODE_RE.fullmatch(vv):
-                        return vv
-    # 2) 応答全体を文字列にして pay.paypay.ne.jp のリンクを探す（キー名・入れ子に依存しない最後の網）。
+        return ""
+    for key in _P2P_CODE_KEYS:
+        v = payload.get(key)
+        got = _code_from(v)
+        if got:
+            return got
+        if isinstance(v, dict):                                  # {"p2pCode": {"code": "...", "url": "..."}} 形
+            for k2 in ("code", "p2pCode", "codeId", "url", "link", "shareLink"):
+                got = _code_from(v.get(k2))
+                if got:
+                    return got
+
+    # 3) 応答全体を文字列にして pay.paypay.ne.jp のリンクを探す（キー名・入れ子に依存しない最後の網）。
     try:
         blob = json.dumps(payload, ensure_ascii=False)
     except Exception:  # noqa: BLE001

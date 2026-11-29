@@ -82,6 +82,22 @@ class Billing(unittest.TestCase):
         res = self.run_with(MFake(gets=[], posts=[body]), G.create_billing_link(300))
         self.assertEqual(res["code"], "weirdKey123456")
 
+    def test_create_real_shape_p2pcode_with_symbols(self):
+        # 実機の形：payload.p2pCode にコードが入り、ハイフン等を含む。sessionId（UUID）は拾わない。
+        body = {"header": {"resultCode": "S0000"}, "payload": {
+            "p2pCode": "03AB-cd_EF.1234", "sessionId": "b57f484e-893d-3cdb-bf3f-831525685afc",
+            "userInfo": {"externalUserId": "x", "displayName": "y"}, "expiryDate": "2026-12-01T00:00:00Z"}}
+        res = self.run_with(MFake(gets=[], posts=[body]), G.create_billing_link(300))
+        self.assertEqual(res["code"], "03AB-cd_EF.1234")
+        self.assertEqual(res["link"], "https://pay.paypay.ne.jp/03AB-cd_EF.1234")
+
+    def test_create_does_not_pick_sessionid(self):
+        # p2pCode が無く UUID だけのときは、UUID をコードとして拾わない（キー診断にして止める）
+        body = {"header": {"resultCode": "S0000"}, "payload": {"sessionId": "b57f484e-893d-3cdb-bf3f-831525685afc"}}
+        with self.assertRaises(G.PayPayError) as e:
+            self.run_with(MFake(gets=[], posts=[body]), G.create_billing_link(300))
+        self.assertEqual(e.exception.code, "billing_create_failed")
+
     def test_create_no_link_reports_keys(self):
         # リンクが見つからないときは、応答の項目キー名を添える（値は出さない）
         body = {"header": {"resultCode": "S0000"}, "payload": {"fooId": "x", "barInfo": {"a": 1, "b": 2}}}
