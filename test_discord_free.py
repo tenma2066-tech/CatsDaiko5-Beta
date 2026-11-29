@@ -660,6 +660,13 @@ class QA(unittest.TestCase):
             with patch.object(anthropic, "Anthropic", return_value=self._client(text="途中まで", stop="max_tokens")):
                 self.assertIn("続き", qa.answer(A, self.free, U1, "q", []))
 
+    def test_workspace_header(self):
+        from discord_free import qa
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test", "ANTHROPIC_WORKSPACE_ID": "wrkspc_abc"}):
+            self.assertEqual(qa.make_client()._custom_headers.get("anthropic-workspace-id"), "wrkspc_abc")
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test", "ANTHROPIC_WORKSPACE_ID": ""}):
+            self.assertNotIn("anthropic-workspace-id", qa.make_client()._custom_headers)
+
     def test_prompt_is_for_discord_not_the_closed_web_shop(self):
         from discord_free import qa
         p = qa.system_prompt(A)

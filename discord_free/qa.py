@@ -98,6 +98,14 @@ def status_text(free, uid: int, active) -> str:
     return "\n".join(lines)
 
 
+def make_client():
+    """ワークスペースに紐づかない鍵（sk-ant-usr- など）のときは、ANTHROPIC_WORKSPACE_ID で使うワークスペースを指定する。"""
+    import os
+    ws = os.environ.get("ANTHROPIC_WORKSPACE_ID", "").strip()
+    extra = {"default_headers": {"anthropic-workspace-id": ws}} if ws else {}
+    return anthropic.Anthropic(timeout=API_TIMEOUT, max_retries=1, **extra)
+
+
 def answer(A, free, uid: int, question: str, history: list, active=None) -> str:
     """質問に答える。例外は投げない。history は [{role, text}]（qa_bot と同じ形）。"""
     q = qa_bot.clean_question(question)
@@ -106,7 +114,7 @@ def answer(A, free, uid: int, question: str, history: list, active=None) -> str:
     if not qa_bot.enabled():
         return FALLBACK
     try:
-        client = anthropic.Anthropic(timeout=API_TIMEOUT, max_retries=1)
+        client = make_client()
         resp = client.messages.create(
             model=qa_bot.MODEL,
             max_tokens=MAX_TOKENS,

@@ -286,6 +286,14 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-11-30（お問い合わせ（AI）：ワークスペースIDの指定に対応）
+
+- オーナーからもらった鍵（`~/.catsdaiko5.env` の ANTHROPIC_API_KEY に設定済み）は、ワークスペースに紐づかない種類で、
+  呼ぶと 400「anthropic-workspace-id ヘッダーが要る」になった。この鍵ではワークスペースの一覧も読めない（403）。
+- `ANTHROPIC_WORKSPACE_ID` を設定すると、そのワークスペースを指定して呼ぶようにした（`qa.make_client` が anthropic-workspace-id を付ける）。
+  ワークスペースIDかワークスペース内で作った鍵をオーナーにもらうまでは、AI は固定文の案内のまま。
+- ファイル：`discord_free/qa.py`、`test_discord_free.py`（57件）。
+
 ### 2026-11-30（Discord：お問い合わせ（AI）パネル）
 
 - 前のお店の「質問する」チャット（AI の Q&A・qa_bot.py）を Discord に移した。`/qa-setup`（管理者）で「💬 お問い合わせ」パネル。
