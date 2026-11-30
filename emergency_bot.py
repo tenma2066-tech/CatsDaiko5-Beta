@@ -1,0 +1,294 @@
+"""VPS の緊急用ボット：自宅Mac（Discord のお店）が止まっているあいだだけ、同じボットとして Discord につなぐ。
+
+- Mac が止まったと mac_watch が気づいたら start()、Mac から heartbeat が戻ったら stop()（同じトークンを2か所で同時に使わない）。
+- やること（注文・代行の実行はできない。データは Mac にある）：
+  1. お客さんへの案内：パネルのボタン・フォームを押されたら「メンテ中。復旧したら DM します」と返し、押した人を覚える（復旧時に DM）。
+  2. パネルをメンテ表示に：ゲーム・購入・お問い合わせ・チケット・対応状況のパネルの文を「🔧 メンテナンス中」に書き換える
+     （ボタンはそのまま）。Mac が戻ると、Mac のボットが起動時に全パネルを元の文に書き直す。
+  3. 管理者のコマンド：/emergency →「📊 状態」「📢 お知らせ（@everyone）」「🔴 対応不可にする」「🎫 チケット」。
+  4. チケット：お客さんがチケットに書いたら管理者に DM（📩 印）。新しいチケットも作れる（Mac が戻ったら引き継ぐ）。閉じるもできる。
+- Mac が送ってくる「お店の見取り図」（snap：パネル・チケット・管理者・通知チャンネル）だけを使う。
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import threading
+import time
+
+import discord
+
+log = logging.getLogger("emergency_bot")
+MAINT_KINDS = ("nyanko", "tsum", "puni", "shop", "qa", "ticket", "status")
+TICKET_TOPIC = "TN SHOP お問い合わせチケット"
+_lock = threading.Lock()
+_state: dict = {"bot": None, "loop": None, "thread": None}
+
+
+def _since(st: dict) -> str:
+    t = float(st.get("down_at") or st.get("last") or 0)
+    return time.strftime("%m/%d %H:%M", time.localtime(t)) if t else "少し前"
+
+
+def maint_text(kind: str, since: str) -> str:
+    lines = ["## 🔧 ただいまメンテナンス中です",
+             f"お店のサーバーが一時的に止まっています（{since} ごろから）。",
+             "・ご注文・状況の確認は、復旧までお待ちください（お支払い済みのご注文は保存されています）。",
+             "・ボタンを押していただくと、復旧したときに DM でお知らせします。"]
+    if kind in ("ticket", "qa"):
+        lines.append("・急ぎのご相談は「🎫」のボタンから管理者に連絡できます。")
+    return "\n".join(lines)
+
+
+class EmergencyBot(discord.Client):
+    def __init__(self, mw):
+        super().__init__(intents=discord.Intents.default())
+        self.mw = mw                      # mac_watch モジュール（状態の読み書き）
+        self._pinged: dict[int, float] = {}
+
+    # ---- 見取り図
+    def snap(self) -> dict:
+        return self.mw.state().get("snap") or {}
+
+    def owners(self) -> set[int]:
+        return {int(x) for x in self.snap().get("owners") or []}
+
+    def tickets(self) -> dict[int, int]:
+        st = self.mw.state()
+        out = {int(c): int(u) for c, u in (self.snap().get("tickets") or {}).items()}
+        out.update({int(t["channel"]): int(t["user"]) for t in st.get("handoff_tickets") or []})
+        return out
+
+    async def on_ready(self):
+        log.warning("emergency bot ready as %s", self.user)
+        since = _since(self.mw.state())
+        n = 0
+        for cid, mid, kind in self.snap().get("panels") or []:
+            if kind not in MAINT_KINDS:
+                continue
+            try:
+                ch = self.get_channel(int(cid)) or await self.fetch_channel(int(cid))
+                await ch.get_partial_message(int(mid)).edit(content=maint_text(kind, since))
+                n += 1
+            except discord.HTTPException:
+                log.exception("emergency: panel edit failed")
+        await self.tell_owners(f"🛟 **緊急用ボット（VPS）が代わりに入りました**。パネル {n}枚をメンテ表示にしました。\n"
+                               "管理者のコマンド：`/emergency`（状態・お知らせ・対応不可・チケット）。Mac が戻ると自動で交代します。")
+
+    async def tell_owners(self, text: str) -> None:
+        for uid in self.owners():
+            try:
+                user = self.get_user(uid) or await self.fetch_user(uid)
+                await user.send(text[:1900])
+            except discord.HTTPException:
+                pass
+
+    # ---- ボタン・フォーム・コマンド（Mac のボットの処理は無いので、ここで全部受ける）
+    async def on_interaction(self, ia: discord.Interaction):
+        try:
+            await self._route(ia)
+        except discord.HTTPException:
+            log.exception("emergency: interaction failed")
+
+    async def _route(self, ia: discord.Interaction):
+        data = ia.data or {}
+        uid = ia.user.id
+        owner = uid in self.owners()
+        if ia.type == discord.InteractionType.application_command:
+            if data.get("name") == "emergency" and owner:
+                return await ia.response.send_message(self.admin_text(), view=self.admin_view(), ephemeral=True)
+            return await self.maint_reply(ia)
+        cid = str(data.get("custom_id") or "")
+        if ia.type == discord.InteractionType.modal_submit:
+            vals = {c["components"][0]["custom_id"]: c["components"][0].get("value", "") for c in data.get("components") or []
+                    if c.get("components")}
+            if cid == "emg:notice:modal" and owner:
+                return await self.post_notice(ia, vals.get("text", ""))
+            if cid == "emg:ticket:modal":
+                return await self.create_ticket(ia, vals.get("subject", ""), vals.get("body", ""))
+            return await self.maint_reply(ia)
+        if cid.startswith("emg:") and owner:
+            return await self.admin_action(ia, cid)
+        if cid in ("ticket:open", "free:qa:ticket"):
+            return await ia.response.send_modal(TicketModal())
+        if cid == "ticket:close":
+            return await self.close_ticket(ia)
+        if cid == "ticket:seen":
+            return await ia.response.send_message("👀 確認しました。", ephemeral=True)
+        return await self.maint_reply(ia)
+
+    async def maint_reply(self, ia: discord.Interaction):
+        self.mw.add_waiter(ia.user.id)
+        await ia.response.send_message(
+            f"🔧 いまお店のサーバーがメンテナンス中です（{_since(self.mw.state())} ごろから）。\n"
+            "ご注文・状況の確認は、復旧までお待ちください。お支払い済みのご注文はそのまま保存されています。\n"
+            "**復旧したら DM でお知らせします。** 急ぎのご相談は「🎫 チケット」からどうぞ。", ephemeral=True)
+
+    # ---- 管理者
+    def admin_text(self) -> str:
+        st = self.mw.state()
+        bk = time.strftime("%m/%d %H:%M", time.localtime(float(st["backup_at"]))) if st.get("backup_at") else "なし"
+        return (f"🛟 **緊急用ボット（VPS）**\nMac が止まった時刻：{_since(st)}\n最後のバックアップ：{bk}\n"
+                f"復旧の連絡を待っているお客さん：{len(st.get('waiters') or [])}人\n開いているチケット：{len(self.tickets())}件")
+
+    def admin_view(self) -> discord.ui.View:
+        v = discord.ui.View(timeout=None)
+        for label, cid, style in (("📊 状態", "emg:status", discord.ButtonStyle.primary),
+                                  ("📢 お知らせ（@everyone）", "emg:notice", discord.ButtonStyle.success),
+                                  ("🔴 対応不可にする", "emg:red", discord.ButtonStyle.danger),
+                                  ("🎫 チケット", "emg:tickets", discord.ButtonStyle.secondary)):
+            v.add_item(discord.ui.Button(label=label, custom_id=cid, style=style))
+        return v
+
+    async def admin_action(self, ia: discord.Interaction, cid: str):
+        if cid == "emg:status":
+            return await ia.response.send_message(self.admin_text(), ephemeral=True)
+        if cid == "emg:notice":
+            return await ia.response.send_modal(NoticeModal())
+        if cid == "emg:tickets":
+            rows = [f"・<#{c}>（<@{u}>）" for c, u in self.tickets().items()]
+            return await ia.response.send_message("🎫 開いているチケット\n" + ("\n".join(rows) or "なし"), ephemeral=True,
+                                                  allowed_mentions=discord.AllowedMentions.none())
+        if cid == "emg:red":
+            await ia.response.defer(ephemeral=True, thinking=True)
+            n = 0
+            for pc, mid, kind in self.snap().get("panels") or []:
+                if kind != "status":
+                    continue
+                try:
+                    ch = self.get_channel(int(pc)) or await self.fetch_channel(int(pc))
+                    await ch.get_partial_message(int(mid)).edit(content="## 🔴 ただいま対応できません\nお店のサーバーのメンテナンス中です。復旧までお待ちください。")
+                    n += 1
+                except discord.HTTPException:
+                    pass
+            return await ia.followup.send(f"🔴 対応状況の表示 {n}件を「対応できません」にしました（Mac が戻ると元に戻ります）。", ephemeral=True)
+
+    async def post_notice(self, ia: discord.Interaction, text: str):
+        await ia.response.defer(ephemeral=True, thinking=True)
+        chans = [int(c) for c, _m, kind in self.snap().get("panels") or [] if kind == "news"]
+        n = 0
+        for c in chans:
+            try:
+                ch = self.get_channel(c) or await self.fetch_channel(c)
+                await ch.send(f"@everyone 📢 **お知らせ**\n{text[:1800]}", allowed_mentions=discord.AllowedMentions(everyone=True))
+                n += 1
+            except discord.HTTPException:
+                log.exception("emergency: notice failed")
+        await ia.followup.send(f"📢 お知らせを {n}か所に出しました。" if n else "⚠️ お知らせパネルのチャンネルが見つかりませんでした。", ephemeral=True)
+
+    # ---- チケット
+    async def create_ticket(self, ia: discord.Interaction, subject: str, body: str):
+        await ia.response.defer(ephemeral=True, thinking=True)
+        guild, user = ia.guild, ia.user
+        if guild is None:
+            return await ia.followup.send("サーバーの中で操作してください。", ephemeral=True)
+        mine = [c for c, u in self.tickets().items() if u == user.id and guild.get_channel(c)]
+        if mine:
+            return await ia.followup.send(f"すでにチケットがあります → <#{mine[0]}>", ephemeral=True)
+        ok = discord.PermissionOverwrite(view_channel=True, send_messages=True, attach_files=True, read_message_history=True,
+                                         embed_links=True)
+        ow = {guild.default_role: discord.PermissionOverwrite(view_channel=False),
+              guild.me: discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True,
+                                                    manage_channels=True, embed_links=True),
+              user: ok}
+        for o in self.owners():
+            ow[discord.Object(id=o)] = ok
+        category = ia.channel.category if isinstance(ia.channel, discord.TextChannel) else None
+        name = "チケット-" + "".join(ch for ch in user.display_name.lower() if ch.isalnum())[:40] or "チケット-user"
+        ch = await guild.create_text_channel(name, category=category, overwrites=ow, topic=f"{TICKET_TOPIC}（{user.id}）",
+                                             reason=f"TN SHOP: 緊急用ボットでチケット作成 {user.id}")
+        self.mw.add_handoff_ticket(ch.id, user.id)
+        e = discord.Embed(title=f"🎫 {subject[:200]}", description=(body or "（内容なし）")[:4000], color=0x5865F2)
+        v = discord.ui.View(timeout=None)
+        v.add_item(discord.ui.Button(label="🔒 チケットを閉じる", custom_id="ticket:close", style=discord.ButtonStyle.danger))
+        owners = " ".join(f"<@{o}>" for o in sorted(self.owners()))
+        await ch.send(f"{user.mention} お問い合わせありがとうございます。いまお店はメンテナンス中ですが、管理者がここでお返事します。\n{owners}",
+                      embed=e, view=v)
+        await ia.followup.send(f"チケットを作りました → {ch.mention}", ephemeral=True)
+
+    async def close_ticket(self, ia: discord.Interaction):
+        owner_of = self.tickets().get(ia.channel_id)
+        if owner_of is None:
+            return await ia.response.send_message("このチャンネルはチケットではありません。", ephemeral=True)
+        if ia.user.id not in self.owners() and ia.user.id != owner_of:
+            return await ia.response.send_message("本人か管理者だけが閉じられます。", ephemeral=True)
+        await ia.response.send_message("🔒 チケットを閉じました。5秒後にこのチャンネルを削除します。")
+        self.mw.drop_handoff_ticket(ia.channel_id)
+        await asyncio.sleep(5)
+        try:
+            await ia.channel.delete(reason="TN SHOP: チケットを閉じた（緊急用ボット）")
+        except discord.HTTPException:
+            pass
+
+    async def on_message(self, message: discord.Message):
+        if message.author.bot or message.guild is None or message.channel.id not in self.tickets():
+            return
+        try:
+            await message.add_reaction("📩")
+        except discord.HTTPException:
+            pass
+        if message.author.id in self.owners():
+            return
+        now = time.time()
+        if now - self._pinged.get(message.channel.id, 0) > 300:   # 同じチケットは5分に1回だけ知らせる
+            self._pinged[message.channel.id] = now
+            await self.tell_owners(f"🎫 チケット <#{message.channel.id}> に、お客さんから新しいメッセージがあります（緊急用ボット中）。")
+
+
+class NoticeModal(discord.ui.Modal, title="お知らせ（@everyone）"):
+    text = discord.ui.TextInput(label="本文", style=discord.TextStyle.paragraph, max_length=1800, custom_id="text")
+
+    def __init__(self):
+        super().__init__(custom_id="emg:notice:modal")
+
+
+class TicketModal(discord.ui.Modal, title="お問い合わせ（メンテナンス中）"):
+    subject = discord.ui.TextInput(label="件名", max_length=80, custom_id="subject")
+    body = discord.ui.TextInput(label="内容", style=discord.TextStyle.paragraph, max_length=1500, required=False, custom_id="body")
+
+    def __init__(self):
+        super().__init__(custom_id="emg:ticket:modal")
+
+
+# ---------------------------------------------------------------- 起動・停止（mac_watch から呼ぶ）
+def start(mw) -> bool:
+    token = os.environ.get("MAC_WATCH_BOT_TOKEN", "")
+    with _lock:
+        if not token or _state["thread"] is not None:
+            return False
+        bot = EmergencyBot(mw)
+        loop = asyncio.new_event_loop()
+
+        def run():
+            asyncio.set_event_loop(loop)
+            try:
+                loop.run_until_complete(bot.start(token))
+            except Exception:  # noqa: BLE001
+                log.exception("emergency bot stopped with error")
+            finally:
+                with _lock:
+                    _state.update(bot=None, loop=None, thread=None)
+        th = threading.Thread(target=run, daemon=True, name="emergency-bot")
+        _state.update(bot=bot, loop=loop, thread=th)
+        th.start()
+    return True
+
+
+def stop(wait: float = 10.0) -> bool:
+    """Mac が戻った：すぐ切る（同じトークンで2つ同時につながらないように）。"""
+    with _lock:
+        bot, loop, th = _state["bot"], _state["loop"], _state["thread"]
+    if bot is None or loop is None:
+        return False
+    try:
+        asyncio.run_coroutine_threadsafe(bot.close(), loop).result(timeout=wait)
+    except Exception:  # noqa: BLE001
+        log.exception("emergency bot close failed")
+    if th is not None:
+        th.join(timeout=wait)
+    return True
+
+
+def running() -> bool:
+    return _state["thread"] is not None

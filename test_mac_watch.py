@@ -63,3 +63,78 @@ class MacWatch(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EmergencyHandoff(unittest.TestCase):
+    """緊急用ボット：Mac が止まったら起動・戻ったら停止。押した人を覚えて復旧時に DM。作ったチケットは Mac に引き継ぐ。"""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.env = patch.dict(os.environ, {"MAC_LINK_TOKEN": TOKEN, "MAC_WATCH_DIR": self.dir,
+                                           "MAC_WATCH_BOT_TOKEN": "", "MAC_WATCH_OWNER_IDS": ""})
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+
+    def test_start_stop_waiters_handoff(self):
+        started, stopped, dms = [], [], []
+        with patch.object(M, "_emergency_start", side_effect=lambda: started.append(1)), \
+                patch.object(M, "_emergency_stop", side_effect=lambda: stopped.append(1)), \
+                patch.object(M, "_emergency_running", return_value=False), \
+                patch.object(M, "notify_owner", return_value=True), \
+                patch.object(M, "notify_users", side_effect=lambda u, t: dms.append(list(u))), \
+                patch.object(M.threading, "Thread", side_effect=lambda target, args, daemon: type("T", (), {"start": lambda s: target(*args)})()):
+            snap = {"guild": 1, "owners": [9], "panels": [[10, 11, "nyanko"]], "tickets": {"20": 5}}
+            M.heartbeat({"bot": "ok", "snap": snap}, now=1000)
+            self.assertEqual(M.state()["snap"]["panels"], [[10, 11, "nyanko"]])
+            self.assertTrue(M.check(now=1000 + M.MAC_ALERT_AFTER + 1))
+            self.assertEqual(started, [1])                                    # 止まった → 緊急用ボットを起動
+            M.add_waiter(7)
+            M.add_waiter(7)
+            M.add_handoff_ticket(30, 8)
+            res = M.heartbeat({}, now=2000)
+            self.assertTrue(res["recovered"])
+            self.assertEqual(stopped, [1])                                    # 戻った → 先に止める
+            self.assertEqual(res["handoff"]["tickets"], [{"channel": 30, "user": 8}])
+            self.assertEqual(dms, [[7]])                                      # 押した人に1回だけ DM
+            self.assertEqual(M.heartbeat({}, now=2060)["handoff"]["tickets"], [])   # 引き継ぎは1回だけ
+        self.assertIsNone(M._clean_snap({"panels": [["x", 1, "a"]]}))           # 形が違う見取り図は受け取らない
+
+    def test_emergency_routing(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        import emergency_bot as E
+        M.heartbeat({"snap": {"guild": 1, "owners": [9], "panels": [[10, 11, "shop"]], "tickets": {"20": 5}}}, now=1000)
+        bot = E.EmergencyBot(M)
+
+        def ia(uid, kind, data, channel_id=0):
+            return SimpleNamespace(user=SimpleNamespace(id=uid), type=kind, data=data, channel_id=channel_id,
+                                   response=SimpleNamespace(send_message=AsyncMock(), send_modal=AsyncMock(), defer=AsyncMock()),
+                                   followup=SimpleNamespace(send=AsyncMock()))
+
+        async def run():
+            x = ia(5, E.discord.InteractionType.component, {"custom_id": "free:start:nyanko"})
+            await bot._route(x)                                                # ふつうのボタン → メンテ案内＋覚える
+            self.assertIn("メンテナンス中", x.response.send_message.await_args.args[0])
+            self.assertIn(5, M.state()["waiters"])
+            x = ia(5, E.discord.InteractionType.component, {"custom_id": "ticket:open"})
+            await bot._route(x)                                                # チケットは作れる
+            self.assertIsInstance(x.response.send_modal.await_args.args[0], E.TicketModal)
+            x = ia(5, E.discord.InteractionType.application_command, {"name": "emergency"})
+            await bot._route(x)                                                # 管理者でなければ管理コマンドは使えない
+            self.assertIn("メンテナンス中", x.response.send_message.await_args.args[0])
+            x = ia(9, E.discord.InteractionType.application_command, {"name": "emergency"})
+            await bot._route(x)
+            self.assertIn("緊急用ボット", x.response.send_message.await_args.args[0])
+            x = ia(5, E.discord.InteractionType.component, {"custom_id": "emg:red"})
+            await bot._route(x)                                                # 管理者用のボタンも、お客さんには案内だけ
+            self.assertIn("メンテナンス中", x.response.send_message.await_args.args[0])
+            x = ia(6, E.discord.InteractionType.component, {"custom_id": "ticket:close"}, channel_id=20)
+            await bot._route(x)                                                # 他人のチケットは閉じられない
+            self.assertIn("本人か管理者", x.response.send_message.await_args.args[0])
+        asyncio.run(run())
+        self.assertIn("🎫", E.maint_text("ticket", "11/30 22:00"))
+        self.assertNotIn("🎫", E.maint_text("nyanko", "11/30 22:00"))

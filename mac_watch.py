@@ -61,21 +61,114 @@ def _save_state(st: dict) -> None:
     os.replace(tmp, p)
 
 
+SNAP_MAX = 50_000
+
+
+def _clean_snap(snap) -> dict | None:
+    """Mac が送るお店の見取り図（パネル・チケット・管理者）。形と大きさだけ確かめる。"""
+    if not isinstance(snap, dict) or len(json.dumps(snap)) > SNAP_MAX:
+        return None
+    try:
+        return {"guild": int(snap.get("guild") or 0),
+                "owners": [int(x) for x in snap.get("owners") or []][:20],
+                "panels": [[int(c), int(m), str(k)[:20]] for c, m, k in (snap.get("panels") or [])][:100],
+                "tickets": {str(int(c)): int(u) for c, u in (snap.get("tickets") or {}).items()}}
+    except (TypeError, ValueError):
+        return None
+
+
 def heartbeat(info: dict | None = None, now: float | None = None) -> dict:
-    """Mac から「生きています」。止まっていたなら、復旧の知らせを送る（戻り値の recovered）。"""
+    """Mac から「生きています」。止まっていたなら、緊急用ボットを止め、復旧の知らせを送る（戻り値の recovered）。
+    戻り値の handoff：緊急用ボットが作ったチケット（Mac のボットに引き継ぐ）。Mac が受け取ったら消す。"""
     now = time.time() if now is None else now
+    info = dict(info or {})
+    snap = _clean_snap(info.pop("snap", None))
     with _lock:
         st = state()
         was_down = bool(st.get("down"))
-        st.update(last=now, down=False, info={k: str(v)[:200] for k, v in list((info or {}).items())[:20]})
+        st.update(last=now, down=False, info={k: str(v)[:200] for k, v in list(info.items())[:20]})
+        if snap is not None:
+            st["snap"] = snap
         if was_down:
             st["recovered_at"] = now
+        handoff = {"tickets": list(st.get("handoff_tickets") or [])}
+        st["handoff_tickets"] = []
+        waiters = list(st.get("waiters") or [])
+        st["waiters"] = []
         _save_state(st)
+    if was_down or _emergency_running():
+        _emergency_stop()          # 先に緊急用ボットを切る（同じトークンで2つ同時につながらないように）
     if was_down:
         down_for = int((now - float(st.get("down_at") or now)) // 60)
-        notify_owner(f"✅ **自宅Macのお店が復旧しました**（止まっていた時間：約{down_for}分）。\n"
-                     "中断された注文のお客さんには、ボットが自動で「続きから実行できます」と DM します。")
-    return {"ok": True, "recovered": was_down}
+        notify_owner(f"✅ **自宅Macのお店が復旧しました**（止まっていた時間：約{down_for}分）。緊急用ボットは交代しました。\n"
+                     f"中断された注文のお客さんには、Mac のボットが「続きから実行できます」と DM します。"
+                     f"メンテ中にボタンを押したお客さん {len(waiters)}人には、復旧を DM します。")
+        threading.Thread(target=notify_users, args=(waiters, "✅ **お店が復旧しました！** お待たせしました。"
+                                                    "パネルからご注文・状況の確認ができます。"), daemon=True).start()
+    return {"ok": True, "recovered": was_down, "handoff": handoff}
+
+
+def add_waiter(uid: int) -> None:
+    with _lock:
+        st = state()
+        w = set(int(x) for x in st.get("waiters") or [])
+        w.add(int(uid))
+        st["waiters"] = sorted(w)[-1000:]
+        _save_state(st)
+
+
+def add_handoff_ticket(channel_id: int, user_id: int) -> None:
+    with _lock:
+        st = state()
+        st["handoff_tickets"] = [*(st.get("handoff_tickets") or []), {"channel": int(channel_id), "user": int(user_id)}][-100:]
+        _save_state(st)
+
+
+def drop_handoff_ticket(channel_id: int) -> None:
+    with _lock:
+        st = state()
+        st["handoff_tickets"] = [t for t in st.get("handoff_tickets") or [] if int(t["channel"]) != int(channel_id)]
+        _save_state(st)
+
+
+def _emergency_running() -> bool:
+    try:
+        import emergency_bot
+        return emergency_bot.running()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _emergency_start() -> None:
+    try:
+        import emergency_bot
+        import mac_watch
+        emergency_bot.start(mac_watch)
+    except Exception:  # noqa: BLE001  緊急用ボットが動かなくても、見張り・DM は続ける
+        log.exception("mac_watch: emergency start failed")
+
+
+def _emergency_stop() -> None:
+    try:
+        import emergency_bot
+        emergency_bot.stop()
+    except Exception:  # noqa: BLE001
+        log.exception("mac_watch: emergency stop failed")
+
+
+def notify_users(uids, text: str) -> int:
+    """お客さんに DM（REST だけ）。送れた数。"""
+    token = os.environ.get("MAC_WATCH_BOT_TOKEN", "")
+    n = 0
+    for uid in uids or []:
+        try:
+            ch = _api(token, "POST", "/users/@me/channels", {"recipient_id": str(uid)})
+            _api(token, "POST", f"/channels/{ch['id']}/messages", {"content": text[:1900]})
+            n += 1
+        except Exception:  # noqa: BLE001  DM を閉じている人には送れない
+            pass
+        time.sleep(0.5)
+    return n
 
 
 def check(now: float | None = None) -> bool:
@@ -90,7 +183,8 @@ def check(now: float | None = None) -> bool:
         _save_state(st)
     mins = int((now - last) // 60)
     notify_owner(f"🚨 **自宅Macのお店が止まっています**（{mins}分間、応答がありません）。\n"
-                 "Mac の電源・ネット・スリープを確認してください。復旧したら、またお知らせします。")
+                 "Mac の電源・ネット・スリープを確認してください。いまから VPS の緊急用ボットが代わりに入ります。")
+    _emergency_start()
     return True
 
 
@@ -164,4 +258,6 @@ def start() -> None:
             except Exception:  # noqa: BLE001
                 log.exception("mac_watch: check failed")
             time.sleep(CHECK_EVERY)
+    if state().get("down"):          # VPS が再起動したとき、まだ Mac が止まっていれば、緊急用ボットを動かし直す
+        _emergency_start()
     threading.Thread(target=loop, daemon=True, name="mac-watch").start()
