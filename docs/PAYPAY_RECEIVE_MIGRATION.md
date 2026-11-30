@@ -286,6 +286,13 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-11-30（GitHub の鍵をファイルへ・Wi-Fi テストの準備・運用手順書）
+- 切り替え後、無人起動の Claude から git push・gh が失敗（鍵がログインキーチェーンにあるため）。`unattended/github-auth.sh` をオーナーが実行し、
+  `~/.config/gh/hosts.yml`（600）に写して `gh auth setup-git`。push できることを確認。
+- Wi-Fi の見張りのテスト `unattended/wifitest.sh`（＋`wifitest-run.sh`）を準備。オーナーの判断で今回は実施せず保留。
+- Mac の運用手順を **`docs/MAC_HOST.md`** にまとめた（起動のしかた・認証の仕組み・ネットの見張り・切り替えと元に戻す・見張り／遠隔操作・
+  バックアップ・障害時の早見表）。CLAUDE.md の「いまの状態」のボット再起動の手順を新方式に更新。
+
 ### 2026-11-30（Mac の無人起動：切り替え完了）
 - オーナーがコンソールから `sudo sh ~/catsdaiko-host/unattended/install.sh` を実行（23:29〜23:31）。4つとも ✅：
   ネットの見張り（root・/Library/Application Support/TNShop/netguard.sh）・Tor・お店・Claude Code Remote Control が LaunchDaemon で稼働。

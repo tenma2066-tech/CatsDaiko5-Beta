@@ -9,8 +9,10 @@
   - 中身：`discord_free/`（bot.py・core.py・support.py・records.py・qa.py・terms.py）。お店の本体（app.py）を同じプロセスで動かし、
     `/run` などを中から呼ぶ。詳しくは **`docs/DISCORD_FREE.md`**、経緯は `docs/PAYPAY_RECEIVE_MIGRATION.md` §16。
   - お金：100円以内は1人1日1回無料（管理者は常に無料）、超過・2回目以降は **Kyash**（Mac に接続済み）。PayPay は使っていない。
-  - 常駐：launchd `~/Library/LaunchAgents/com.tnshop.discordfree.plist`（落ちたら自動再起動）。再起動は
-    `launchctl kickstart -k gui/$(id -u)/com.tnshop.discordfree`。ログは `~/catsdaiko-host/logs/app.log`。
+  - 常駐：**無人起動**（2026-11-30〜。ログインしなくても動く）。LaunchDaemon `com.tnshop.boot.{netguard,tor,shop,claude}`。
+    **ボットの再起動は `pkill -f 'catsdaiko5-beta/.venv/bin/python app.py'`**（launchd が15秒で起動し直す。
+    旧 `launchctl kickstart -k gui/…/com.tnshop.discordfree` は使えない）。ログは `~/catsdaiko-host/logs/app.log`。
+    Mac の起動・見張り・遠隔操作・バックアップ・障害時の手順は **`docs/MAC_HOST.md`**。Claude は sudo を使えない（root が要る操作はオーナーがコンソールから）。
   - 設定・秘密：**リポジトリ外**の `~/.catsdaiko5.env`（権限600。Discord トークン・Kyash 用の暗号鍵・ANTHROPIC_API_KEY など）。
     データ：`~/catsdaiko-host/data/`（注文台帳・クーポン・実績・無料の記録・パネルの記録）。
   - パネルは Bot 起動のたびに自動で最新になる（置き直し不要）。コードを直したら、テスト → コミット → **このブランチに push** → 再起動。
