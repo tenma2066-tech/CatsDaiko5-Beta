@@ -102,3 +102,10 @@ tail -f ~/catsdaiko-host/logs/app.log                         # ログ
 ## 注意
 - Mac がスリープすると止まる。`sudo pmset -a disablesleep 1` 済み（蓋を閉じても止まらない）。電源につないでおくこと。
 - 作業ツリーは `discord-free` ブランチのまま。`main` に切り替えると動いているコードも変わる。
+
+
+## PayPay（請求リンク方式・2026-11-30）
+- 接続：`.venv/bin/python tools/connect_paypay_mac.py --cred <電話番号とパスワードの2行ファイル> --otp <SMSリンクを書くファイル>`
+  （env は `~/.catsdaiko5.env` を読み込んでから）。`SMS_SENT` が出たら、オーナーから貰った SMS のリンクを --otp のファイルに書く。
+- 受付は管理パネル「🟥 PayPay」→「✅ 受付をオン」。お客さんは請求リンクに払い、取引番号を入れる（取引履歴で照合）。
+- 受付オン中は Kyash 払いの割引（PayPay休止中の割引）が自動で止まる。

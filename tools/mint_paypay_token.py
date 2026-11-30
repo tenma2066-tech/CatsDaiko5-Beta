@@ -170,7 +170,8 @@ def _waf_cookies(proxy: str | None) -> dict:
     print("ブラウザを開いて PayPay の保護（WAF）を通過しています…（数秒）")
     try:
         with sync_playwright() as pw:
-            browser = pw.chromium.launch(headless=True, args=["--no-sandbox"])
+            channel = os.environ.get("MINT_BROWSER_CHANNEL", "").strip()   # 例 "chrome"：Mac の Google Chrome を使う
+            browser = pw.chromium.launch(headless=True, args=["--no-sandbox"], **({"channel": channel} if channel else {}))
             ctx = browser.new_context(user_agent=BROWSER_UA, **({"proxy": pw_proxy} if pw_proxy else {}))
             page = ctx.new_page()
             page.goto(sign_in, wait_until="networkidle", timeout=WAF_TIMEOUT_MS)

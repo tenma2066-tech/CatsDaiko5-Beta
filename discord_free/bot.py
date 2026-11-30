@@ -46,8 +46,8 @@ def panel_text(game: str, kyash_ready: bool) -> str:
         return (f"## {core.GAME_LABELS[game]}｜代行\n"
                 "# ⏸ ただいま受付を一時停止しています\n"
                 + (admin_ops.paused_message() or "再開までお待ちください。再開したら、このパネルでお知らせします。"))
-    paid = ("・それを超える注文・2回目以降は **Kyash で支払い**（金額ちょうどの送金リンクを貼るだけ）" if kyash_ready
-            else "・それを超える注文・2回目以降は Kyash での支払い（準備中）")
+    paid = ("・それを超える注文・2回目以降は **Kyash" + ("・PayPay" if core.PAYPAY_ON else "") + " で支払い**" if kyash_ready
+            else "・それを超える注文・2回目以降は有料（お支払いは準備中）")
     return (f"## {core.GAME_LABELS[game]}｜代行\n"
             "「🎮 注文する」を押すと、**あなたにしか見えない画面**でメニューを選べます（スレッドは作りません）。\n"
             f"・**{core.free_rule()}**" + ("（日本時間0時に戻ります）\n" if core.FREE_MAX > 0 else "\n") +
@@ -588,10 +588,29 @@ class PayView(discord.ui.View):
     def __init__(self, bot: "FreeBot", order: str, amount: int, body: dict | None = None):
         super().__init__(timeout=VIEW_TIMEOUT)
         self.bot, self.order, self.amount, self.body = bot, order, amount, body
+        if bot.free.paypay_ready():
+            pp = discord.ui.Button(label="🟥 PayPayで支払う", style=discord.ButtonStyle.danger)
+            pp.callback = self._paypay
+            self.add_item(pp)
         if body is not None:
             b = discord.ui.Button(label="🎟 クーポンを使う", style=discord.ButtonStyle.primary)
             b.callback = self._coupon
             self.add_item(b)
+
+    async def _paypay(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        link, err = await asyncio.to_thread(self.bot.free.billing_link, interaction.user.id, self.order)
+        if not link:
+            return await interaction.followup.send(f"⚠️ {err}\nKyash でのお支払いをお試しください。", ephemeral=True,
+                                                   view=PayView(self.bot, self.order, self.amount, self.body))
+        self.bot.active[interaction.user.id] = ("order", self.order)
+        await interaction.followup.send(
+            f"🟥 **PayPay でのお支払い（{self.amount:,}円）**\n"
+            f"1. 下のリンクを開いて、PayPay で **{self.amount:,}円** を支払います。\n{link}\n"
+            "2. 払い終わったら、PayPay アプリの「取引履歴」→ この支払い → **取引番号（英数字）** をコピー。\n"
+            "3. 下の「✅ 払った（取引番号を入れる）」を押して貼ってください。入金を確認でき次第、始めます。\n"
+            "⚠️ 同じリンクに2回払わないでください。30分以内にお願いします。",
+            ephemeral=True, view=PayPayTxnView(self.bot, self.order, self.amount, self.body))
 
     async def _coupon(self, interaction: discord.Interaction):
         await interaction.response.send_modal(CouponModal(self.bot, self.order, self.amount, self.body))
@@ -648,21 +667,65 @@ class KyashLinkModal(discord.ui.Modal, title="Kyash の送金リンク"):
                 "（「請求リンク」・プロフィールの URL・PayPay のリンクは使えません）",
                 ephemeral=True, view=PayView(self.bot, self.order, self.amount, self.body))
         kind, job, msg, data = await asyncio.to_thread(self.bot.free.pay, interaction.user.id, self.order, str(self.link.value))
-        uid = interaction.user.id
-        if kind == "done" and data.get("result"):   # チケット・支援・ソース：その場でお渡し
-            self.bot.active.pop(uid, None)
-            return await self.bot.send_product(interaction, self.order, data["result"])
-        if kind == "done":
-            self.bot.active[uid] = ("job", job) if job else ("order", self.order)
-            await interaction.followup.send("✅ お支払いを確認しました。実行を始めます。「🔄 状況を見る」で確認してください。",
-                                            ephemeral=True, view=StatusView(self.bot))
-        elif kind == "waiting":
-            self.bot.active[uid] = ("order", self.order)
-            await interaction.followup.send(f"⏳ 入金を確認しています（{msg}）。自動でも確認します。少し待って「🔄 状況を見る」を押してください。",
-                                            ephemeral=True, view=StatusView(self.bot))
-        else:
-            await interaction.followup.send(f"⚠️ {msg}\n金額ちょうど（{self.amount:,}円）の送金リンクか確認して、もう一度どうぞ。",
-                                            ephemeral=True, view=PayView(self.bot, self.order, self.amount, self.body))
+        await after_pay(self.bot, interaction, self.order, self.amount, self.body, kind, job, msg, data,
+                        f"金額ちょうど（{self.amount:,}円）の送金リンクか確認して、もう一度どうぞ。")
+
+
+async def after_pay(bot: "FreeBot", interaction: discord.Interaction, order: str, amount: int, body: dict | None,
+                    kind: str, job: str, msg: str, data: dict, hint: str):
+    """支払いの結果を見せる（Kyash・PayPay 共通）。"""
+    uid = interaction.user.id
+    if kind == "done" and data.get("result"):   # チケット・支援・ソース：その場でお渡し
+        bot.active.pop(uid, None)
+        return await bot.send_product(interaction, order, data["result"])
+    if kind == "done":
+        bot.active[uid] = ("job", job) if job else ("order", order)
+        return await interaction.followup.send("✅ お支払いを確認しました。実行を始めます。「🔄 状況を見る」で確認してください。",
+                                               ephemeral=True, view=StatusView(bot))
+    if kind == "waiting":
+        bot.active[uid] = ("order", order)
+        return await interaction.followup.send(f"⏳ 入金を確認しています（{msg}）。自動でも確認します。少し待って「🔄 状況を見る」を押してください。",
+                                               ephemeral=True, view=StatusView(bot))
+    await interaction.followup.send(f"⚠️ {msg}\n{hint}", ephemeral=True, view=PayView(bot, order, amount, body))
+
+
+class PayPayTxnModal(discord.ui.Modal, title="PayPay の取引番号"):
+    txn = discord.ui.TextInput(label="取引番号（取引履歴のこの支払いに出る英数字）", min_length=6, max_length=80)
+
+    def __init__(self, bot: "FreeBot", order: str, amount: int, body: dict | None = None):
+        super().__init__()
+        self.bot, self.order, self.amount, self.body = bot, order, amount, body
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        kind, job, msg, data = await asyncio.to_thread(self.bot.free.pay_billing, interaction.user.id, self.order,
+                                                       str(self.txn.value))
+        if kind == "error":   # まだ反映されていない・番号違い → 同じ画面で入れ直せるように
+            return await interaction.followup.send(
+                f"⚠️ {msg}\n払ってすぐは反映が遅れることがあります。1分ほど待って、もう一度取引番号を入れてください。",
+                ephemeral=True, view=PayPayTxnView(self.bot, self.order, self.amount, self.body))
+        await after_pay(self.bot, interaction, self.order, self.amount, self.body, kind, job, msg, data, "")
+
+
+class PayPayTxnView(discord.ui.View):
+    def __init__(self, bot: "FreeBot", order: str, amount: int, body: dict | None = None):
+        super().__init__(timeout=VIEW_TIMEOUT)
+        self.bot, self.order, self.amount, self.body = bot, order, amount, body
+
+    @discord.ui.button(label="✅ 払った（取引番号を入れる）", style=discord.ButtonStyle.success)
+    async def done(self, interaction: discord.Interaction, _b):
+        await interaction.response.send_modal(PayPayTxnModal(self.bot, self.order, self.amount, self.body))
+
+
+def pay_steps(free, amount: int, tail: str) -> str:
+    """お支払いの手順（Kyash／PayPay のうち、いま使えるもの）。"""
+    out = []
+    if free.kyash_ready():
+        out += [f"**💳 Kyash**：Kyash で **{amount:,}円ちょうど** の**送金リンク**を作り（請求リンクではありません）、"
+                "下の「💳 Kyashで支払う」を押して、リンク（`https://kyash.me/payments/…` の形）を貼ってください。"]
+    if free.paypay_ready():
+        out += ["**🟥 PayPay**：下の「🟥 PayPayで支払う」を押すと、お支払い用のリンクが出ます。払ったあと取引番号を入れてください。"]
+    return "\n".join(out + [tail, "⚠️ 送り直し・二重払いはしないでください。30分以内にお願いします。"])
 
 
 ORDER_STATE_JA = {"unpaid": "💳 お支払い待ち", "paying": "⏳ 確認中", "hold": "⏳ 保留中", "paid": "🔁 実行待ち・やり直し可",
@@ -847,7 +910,7 @@ class FreeBot(discord.Client):
         if kind in core.ADMIN_KINDS:
             return admin.section_text(kind, self), admin.VIEWS[kind]()
         if ready is None:
-            ready = await asyncio.to_thread(self.free.kyash_ready)
+            ready = await asyncio.to_thread(self.free.pay_ready)
         return panel_text(kind, ready), panel_view(kind)
 
     async def panel_embed(self, kind: str):
@@ -900,7 +963,7 @@ class FreeBot(discord.Client):
     async def refresh_panels(self, kinds=None) -> int:
         """覚えているパネルを、いまの文章・ボタンに書き換える（再起動のたび／状況が変わったとき）。消されたものは忘れる。
         前の1枚の管理パネル（"admin"）は、その場で消して同じチャンネルに4枚を置き直す。"""
-        ready = await asyncio.to_thread(self.free.kyash_ready)
+        ready = await asyncio.to_thread(self.free.pay_ready)
         done = 0
         for key, cid, mid, kind in self.panels.entries():
             if kinds and kind not in kinds and not (kind == "admin" and set(kinds) & set(core.ADMIN_KINDS)):
@@ -961,8 +1024,8 @@ class FreeBot(discord.Client):
 
     async def buy_create(self, interaction: discord.Interaction, key: str, value: int = 0):
         await interaction.response.defer(ephemeral=True, thinking=True)
-        if not await asyncio.to_thread(self.free.kyash_ready):
-            return await interaction.followup.send("いまは Kyash でのお支払いを受け付けていません。少し時間をおいてお試しください。", ephemeral=True)
+        if not await asyncio.to_thread(self.free.pay_ready):
+            return await interaction.followup.send("いまはお支払いを受け付けていません。少し時間をおいてお試しください。", ephemeral=True)
         uid, shop = interaction.user.id, self.free.shop
         self.free.remember(uid)
         make = {"once": lambda: shop.ticket_once(uid), "period": lambda: shop.ticket_period(uid, value),
@@ -972,11 +1035,7 @@ class FreeBot(discord.Client):
             return await interaction.followup.send(f"⚠️ {created.error}", ephemeral=True)
         label = dict(BUY_ITEMS)[key]
         await interaction.followup.send(
-            f"🛒 **{label}**：**{created.amount:,}円**\n"
-            f"1. Kyash で **{created.amount:,}円ちょうど** の**送金リンク**を作ります（請求リンクではありません）。\n"
-            "2. 下の「💳 Kyashで支払う」を押して、リンク（`https://kyash.me/payments/…` の形）を貼ってください。\n"
-            "3. 入金を確認でき次第、ここでお渡しします（あなたにしか見えません）。\n"
-            "⚠️ 送り直し・作り直しはしないでください（二重払いになります）。30分以内にお願いします。",
+            f"🛒 **{label}**：**{created.amount:,}円**\n" + pay_steps(self.free, created.amount, "入金を確認でき次第、ここでお渡しします（あなたにしか見えません）。"),
             ephemeral=True, view=PayView(self, created.order, created.amount))
 
     async def send_product(self, interaction: discord.Interaction, order_id: str, result: dict):
@@ -1242,11 +1301,11 @@ class FreeBot(discord.Client):
             return await interaction.response.send_message(f"{core.GAME_LABELS[game]} のメニューを選んでください。",
                                                            view=build_wizard(self, game), ephemeral=True)
         await interaction.response.defer(ephemeral=True, thinking=True)   # Kyash の確認を待つので先に返事
-        if not await asyncio.to_thread(self.free.kyash_ready):            # 無料は使い切り・Kyash もまだ → 進めない
+        if not await asyncio.to_thread(self.free.pay_ready):            # 無料は使い切り・支払いもまだ → 進めない
             return await interaction.followup.send(
-                "今日の無料はもう使いました（日本時間0時に戻ります）。Kyash での支払いは準備中です。", ephemeral=True)
+                "今日の無料はもう使いました（日本時間0時に戻ります）。有料のお支払いは準備中です。", ephemeral=True)
         await interaction.followup.send(f"{core.GAME_LABELS[game]} のメニューを選んでください。\n"
-                                        "（今日の無料は使用済みのため、Kyash での支払いになります）",
+                                        "（今日の無料は使用済みのため、有料（Kyash・PayPay）になります）",
                                         view=build_wizard(self, game), ephemeral=True)
 
     # ---- 金額を出して確認へ（金額は直接計算。注文はまだ作らない）
@@ -1262,7 +1321,7 @@ class FreeBot(discord.Client):
                 f"内容を確認してください。\n金額：**{amount:,}円** → {why}になります。\n"
                 "よければ下のボタンを押してください。", ephemeral=True, view=ConfirmView(self, body))
         # 100円超・2回目以降 → Kyash で支払う
-        if not self.free.kyash_ready():
+        if not self.free.pay_ready():
             return await interaction.followup.send(PAID_SOON.format(amount=amount), ephemeral=True)
         q = await asyncio.to_thread(self.free.quote, interaction.user.id, body)
         if not q.ok:
@@ -1270,11 +1329,7 @@ class FreeBot(discord.Client):
         await interaction.followup.send(
             (f"💳 この注文は 通常 {amount:,}円 → **{q.amount:,}円**（割引後）です（今日の無料は対象外）。\n" if q.amount < amount else
              f"💳 この注文は **{q.amount:,}円** です（今日の無料は対象外）。\n") +
-            f"**お支払いの手順**\n"
-            f"1. Kyash で **{q.amount:,}円ちょうど** の**送金リンク**を作ります（請求リンクではありません）。\n"
-            f"2. 下の「💳 Kyashで支払う」を押して、リンク（`https://kyash.me/payments/…` の形）を貼ってください。\n"
-            f"3. 入金を確認でき次第、自動で実行します。\n"
-            f"⚠️ 送り直し・作り直しはしないでください（二重払いになります）。30分以内にお願いします。",
+            "**お支払いの手順**\n" + pay_steps(self.free, q.amount, "入金を確認でき次第、自動で実行します。"),
             ephemeral=True, view=PayView(self, q.order, q.amount, body))
 
     # ---- 状況の表示（本人だけ・押して引き出す）

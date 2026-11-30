@@ -43,6 +43,8 @@ def section_text(kind: str, bot) -> str:
         on = [label for flag, label in (("lock_public", "🔒 書き込み禁止"), ("verify_gate", "🔐 未認証の人に隠す"))
               if bot.settings.get(flag)]
         return head + "チャンネルの書き込み・見え方と、パネルの更新。\nいま：" + ("・".join(on) if on else "どちらもオフ")
+    if kind == "admin_paypay":
+        return head + paypay_summary()
     if kind == "admin_prices":
         return head + "料金・セール・最低購入額・割引・無料のルールを変える（変えたらパネルの表示も自動で変わる）。\n" + money_summary()
     key, ts = bot.support_status()
@@ -734,3 +736,116 @@ async def _order(ia):
 
 
 ACTIONS["order"] = _order
+
+
+# ================================================================ 🟥 PayPay（6枚目）：請求リンク方式・Mac から直接通信
+import paypay_gateway  # noqa: E402
+
+
+def _ago(ts: int) -> str:
+    return datetime.datetime.fromtimestamp(ts, core.JST).strftime("%m/%d %H:%M") if ts else "—"
+
+
+def paypay_summary() -> str:
+    """管理パネルの見出し：接続・受付・割引の関係（トークンそのものは出さない）。"""
+    st = paypay_gateway.mobile_status()
+    if st.get("connected"):
+        life = f"・トークンの残り **{st['days_left']}日**" if st.get("days_left") is not None else ""
+        conn = f"🔌 接続：**あり**（最後の更新 {_ago(st.get('refreshed_at') or st.get('imported_at'))}{life}）"
+    else:
+        conn = "🔌 接続：**なし**（Mac で接続する手順が必要。Claude に「PayPay 接続して」と頼んでください）"
+    on = payments.paypay_billing() and payments.switches().get("paypay")
+    recv = ("✅ 受付：**オン**（支払い画面に「🟥 PayPayで支払う」が出ます）" if on
+            else "⛔ 受付：**オフ**（お客さんには PayPay を出していません）")
+    off = payments.PAYPAY_OFF_PCT
+    note = (f"\n💡 受付オン・接続ありのあいだは「Kyash 払いの割引（{off}%）」は自動で止まります（PayPay休止中の割引のため）。" if off else "")
+    return "\n".join([conn, recv]) + note + "\n残高・取引は Mac から直接 PayPay に問い合わせます（お金は動きません）。"
+
+
+def paypay_recent_text(limit: int = 15) -> str:
+    r = asyncio.run(paypay_gateway.mobile_recent_payments(limit))
+    if not r.get("ok"):
+        return f"⚠️ {r.get('reason')}"
+    rows = []
+    for it in r["items"]:
+        amt = it.get("amount")
+        sign = "" if amt is None else (f"＋{abs(amt):,}円" if amt > 0 else f"－{abs(amt):,}円")
+        rows.append(f"`{it.get('when') or '—':>11}` {sign or '金額不明'}　{it.get('status') or ''}\n　取引番号 `{it.get('id') or '—'}`")
+    return "\n".join(rows) or "取引はまだありません。"
+
+
+class PayPayView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+        _btn(self, "💴 残高", "free:adm:pp:bal", "pp_bal", discord.ButtonStyle.primary, row=0)
+        _btn(self, "📜 最近の取引", "free:adm:pp:hist", "pp_hist", discord.ButtonStyle.primary, row=0)
+        _btn(self, "🔌 接続を確かめる", "free:adm:pp:check", "pp_check", row=0)
+        _btn(self, "🔎 取引番号で照合", "free:adm:pp:find", "pp_find", row=1)
+        _btn(self, "✅ 受付をオン", "free:adm:pp:on", "pp_on", discord.ButtonStyle.success, row=2)
+        _btn(self, "⛔ 受付をオフ", "free:adm:pp:off", "pp_off", discord.ButtonStyle.danger, row=2)
+
+
+async def _pp_bal(ia):
+    await _thinking(ia)
+    r = await paypay_gateway.mobile_balance()
+    text = (f"💴 PayPay 残高：**{r['balance']:,}円**" if r.get("ok") and r.get("balance") is not None
+            else f"⚠️ 残高を読めませんでした：{r.get('reason') or '項目が見つかりません'}")
+    await _send(ia, text)
+
+
+async def _pp_hist(ia):
+    await _thinking(ia)
+    await _send(ia, await asyncio.to_thread(paypay_recent_text), title="📜 PayPay 最近の取引（新しい順）")
+
+
+async def _pp_check(ia):
+    await _thinking(ia)
+    r = await paypay_gateway.mobile_verify()
+    bal = f"（残高 {r['balance']:,}円）" if r.get("balance") is not None else ""
+    await _send(ia, f"🔌 接続できています{bal}。" if r.get("ok") else f"⚠️ 接続できません：{r.get('reason')}")
+    await ia.client.refresh_panels({"admin_paypay"})
+
+
+def _set_paypay(on: bool) -> None:
+    payments.set_switches({**payments.switches(), "paypay": on}, paypay_billing_on=on)
+
+
+async def _pp_on(ia):
+    await _thinking(ia)
+    r = await paypay_gateway.mobile_verify()   # オンにする前に、本当に使えるか確かめる
+    if not r.get("ok"):
+        return await _send(ia, f"⚠️ PayPay に接続できないので、オンにしませんでした：{r.get('reason')}")
+    await asyncio.to_thread(_set_paypay, True)
+    await _send(ia, "✅ PayPay の受付をオンにしました。支払い画面に「🟥 PayPayで支払う」が出ます。")
+    await ia.client.refresh_panels(set(core.GAMES) | {"admin_paypay", "admin_prices", "shop"})
+
+
+async def _pp_off(ia):
+    await _thinking(ia)
+    await asyncio.to_thread(_set_paypay, False)
+    await _send(ia, "⛔ PayPay の受付をオフにしました（受け付け済みの注文はそのまま処理します）。")
+    await ia.client.refresh_panels(set(core.GAMES) | {"admin_paypay", "admin_prices", "shop"})
+
+
+class FindTxnModal(discord.ui.Modal, title="取引番号で照合"):
+    txn = discord.ui.TextInput(label="取引番号", min_length=6, max_length=80)
+    yen = discord.ui.TextInput(label="金額（円）", max_length=7)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        raw = str(self.yen.value).replace(",", "").strip()
+        if not raw.isdigit():
+            return await _send(interaction, "⚠️ 金額は数字で入れてください。")
+        r = await paypay_gateway.verify_by_history(str(self.txn.value), int(raw))
+        await _send(interaction, "✅ 取引履歴にあります（金額も一致・受け取り済み）。" if r.get("verified")
+                    else f"❌ 照合できませんでした：{r.get('reason')}")
+
+
+async def _pp_find(ia):
+    await ia.response.send_modal(FindTxnModal())
+
+
+TITLES["admin_paypay"] = "🟥 PayPay"
+VIEWS["admin_paypay"] = PayPayView
+ACTIONS.update({"pp_bal": _pp_bal, "pp_hist": _pp_hist, "pp_check": _pp_check, "pp_on": _pp_on, "pp_off": _pp_off,
+                "pp_find": _pp_find})

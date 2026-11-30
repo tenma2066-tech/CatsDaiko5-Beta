@@ -360,7 +360,7 @@ class StatusAndAdmin(unittest.TestCase):
         st = support.Settings(os.path.join(self.tmp.name, "set.json"))
         st.set("support_status", "slow")
         fake = SimpleNamespace(settings=st, cfg=SimpleNamespace(owners={OWNER}),
-                               free=SimpleNamespace(kyash_ready=lambda: True))
+                               free=SimpleNamespace(kyash_ready=lambda: True, pay_ready=lambda: True))
         fake.support_status = lambda: B.FreeBot.support_status(fake)
 
         async def run():
@@ -1313,6 +1313,72 @@ class ReviewAICheck(unittest.TestCase):
             ok, why, _ = records.check(A, 5, good)
             self.assertFalse(ok)
             self.assertTrue(why)
+
+
+class PayPayBilling(unittest.TestCase):
+    """PayPay（請求リンク方式）：受付オン＋接続ありのときだけ出す・請求リンク・取引番号の照合。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.free = core.Free(A, core.DailyStore(os.path.join(self.tmp.name, "f.json")), {OWNER})
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_ready_needs_switch_and_connection(self):
+        import payments
+        with patch.object(payments, "paypay_billing", return_value=True), \
+                patch.object(payments, "available", return_value={"paypay": True, "kyash": False}):
+            self.assertTrue(self.free.paypay_ready())
+            self.assertTrue(self.free.pay_ready())
+        with patch.object(payments, "paypay_billing", return_value=False), \
+                patch.object(payments, "available", return_value={"paypay": True, "kyash": False}):
+            self.assertFalse(self.free.paypay_ready())
+        with patch.object(payments, "paypay_billing", return_value=True), \
+                patch.object(payments, "available", return_value={"paypay": False, "kyash": True}):
+            self.assertFalse(self.free.paypay_ready())
+            self.assertTrue(self.free.pay_ready())
+
+    def test_billing_link_and_txn(self):
+        calls = []
+
+        def fake(uid, method, path, body=None):
+            calls.append((method, path, body))
+            if path.endswith("/billing"):
+                return 200, {"ok": True, "link": "https://qr.paypay.ne.jp/p2p01_X"}, None
+            if body and body.get("order_no") == "GOOD123":
+                return 200, {"job": "J5"}, None
+            return 402, {"error": "まだ入金が確認できません"}, None
+        with patch.object(self.free.shop, "_call", side_effect=fake):
+            self.assertEqual(self.free.billing_link(U1, "O1"), ("https://qr.paypay.ne.jp/p2p01_X", ""))
+            self.assertEqual(self.free.pay_billing(U1, "O1", " GOOD123 ")[:2], ("done", "J5"))
+            kind, _j, msg, _d = self.free.pay_billing(U1, "O1", "BAD999")
+            self.assertEqual(kind, "error")
+            self.assertIn("入金", msg)
+        self.assertEqual(calls[1], ("post", "/api/orders/O1/pay", {"order_no": "GOOD123"}))
+
+    def test_pay_view_button_only_when_ready(self):
+        import asyncio
+        from types import SimpleNamespace
+
+        from discord_free import bot as B
+
+        async def labels(ready):
+            fake = SimpleNamespace(free=SimpleNamespace(paypay_ready=lambda: ready))
+            return [c.label for c in B.PayView(fake, "O1", 300).children]
+        self.assertIn("🟥 PayPayで支払う", asyncio.run(labels(True)))
+        self.assertNotIn("🟥 PayPayで支払う", asyncio.run(labels(False)))
+
+    def test_admin_summary_never_shows_token(self):
+        import paypay_gateway
+
+        from discord_free import admin
+        st = {"connected": True, "refreshed_at": 1700000000, "days_left": 80, "access_token": "SECRETTOKEN"}
+        with patch.object(paypay_gateway, "mobile_status", return_value=st):
+            text = admin.paypay_summary()
+        self.assertIn("80日", text)
+        self.assertNotIn("SECRETTOKEN", text)
+        self.assertIn("admin_paypay", core.ADMIN_KINDS)
 
 
 if __name__ == "__main__":

@@ -46,6 +46,8 @@ def today() -> str:
 
 
 # ---------------------------------------------------------------- 1日1回の記録
+PAYPAY_ON = False   # 最後に見た「PayPay で受け付けられるか」（パネルの文に使う）
+
 class DailyStore:
     """「その人が最後に無料を使った日」だけを持つ。ファイルは権限600。"""
 
@@ -92,7 +94,7 @@ class DailyStore:
             return [u for u, d in self._data.items() if d == today()]
 
 
-ADMIN_KINDS = ("admin_orders", "admin_users", "admin_server", "admin_info", "admin_prices")   # 管理パネル（同じチャンネルに4枚まとめて置く）
+ADMIN_KINDS = ("admin_orders", "admin_users", "admin_server", "admin_info", "admin_prices", "admin_paypay")   # 管理パネル（同じチャンネルに4枚まとめて置く）
 PANEL_KINDS = GAMES + ("ticket", "admin", "status", "shop", "record", "verify", "qa") + ADMIN_KINDS   # "admin" は前の1枚（起動時に4枚へ置き換える）
 
 
@@ -427,6 +429,38 @@ class Free:
             return bool(self.A.payments.available().get("kyash"))
         except Exception:  # noqa: BLE001
             return False
+
+    def paypay_ready(self) -> bool:
+        """PayPay（請求リンク方式）で受け付けられるか：管理パネルで受付オン・Mac で接続済み。"""
+        global PAYPAY_ON
+        try:
+            P = self.A.payments
+            PAYPAY_ON = bool(P.paypay_billing() and P.available().get("paypay"))
+        except Exception:  # noqa: BLE001
+            PAYPAY_ON = False
+        return PAYPAY_ON
+
+    def pay_ready(self) -> bool:
+        pp = self.paypay_ready()   # 先に PayPay を見る（パネルの文に使う PAYPAY_ON を新しくする）
+        return self.kyash_ready() or pp
+
+    def billing_link(self, user_id: int, order: str) -> tuple[str, str]:
+        """この注文の金額ぶんの PayPay 請求リンクを作る。戻り値 (リンク, エラーの文)。"""
+        self.remember(user_id)
+        s, d, _ = self.shop._call(user_id, "post", f"/api/orders/{order}/billing")
+        if s == 200 and d.get("link"):
+            return str(d["link"]), ""
+        return "", str(d.get("error") or "PayPay の請求リンクを作れませんでした。")
+
+    def pay_billing(self, user_id: int, order: str, txn: str) -> tuple[str, str, str, dict]:
+        """PayPay の取引番号で入金を照合する（お店の取引履歴を Mac から読む）。戻り値は pay と同じ。"""
+        self.remember(user_id)
+        s, d, _ = self.shop._call(user_id, "post", f"/api/orders/{order}/pay", {"order_no": str(txn or "").strip()[:80]})
+        data = dict(d or {})
+        if s == 200:
+            self._track(str(data.get("job") or ""))
+            return "done", str(data.get("job") or ""), "", data
+        return "error", "", str(data.get("error") or "入金を確認できませんでした。"), data
 
     def pay(self, user_id: int, order: str, link: str) -> tuple[str, str, str, dict]:
         """Kyash の送金リンクで支払う。戻り値 (kind, job, message, data)。kind: done/waiting/error。
