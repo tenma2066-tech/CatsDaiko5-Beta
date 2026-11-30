@@ -1661,7 +1661,8 @@ class TicketReadMarks(unittest.TestCase):
             return SimpleNamespace(remove_reaction=AsyncMock(side_effect=lambda e, _u: m.remove(e)),
                                    add_reaction=AsyncMock(side_effect=lambda e: m.append(e)))
         ch = SimpleNamespace(id=10, get_partial_message=partial)
-        fake = SimpleNamespace(settings=st, tickets=tickets, cfg=SimpleNamespace(owners={OWNER}), user="bot")
+        fake = SimpleNamespace(settings=st, tickets=tickets, cfg=SimpleNamespace(owners={OWNER}), user="bot",
+                               console_live=lambda: False)
         for name in ("_ticket_side", "ticket_mark_seen"):
             setattr(fake, name, getattr(B.FreeBot, name).__get__(fake))
 
@@ -1923,10 +1924,56 @@ class RemoteConsole(unittest.TestCase):
 
     def test_panel_buttons_have_actions(self):
         from discord_free import admin
-        self.assertIn("admin_console", core.ADMIN_KINDS)
+        self.assertIn("console", core.PANEL_KINDS)                         # 管理パネルとは別のパネル（専用チャンネルに置く）
+        self.assertNotIn("admin_console", core.ADMIN_KINDS)
         for b in admin.ConsoleView().children:
             key = b.custom_id.split(":", 3)[-1]
             self.assertIn("con_" + key, admin.ACTIONS, b.custom_id)
+
+
+class InteractiveShell(unittest.TestCase):
+    """対話できるコンソール：本物のシェルに入力し、対話するプログラムにも答えられる。秘密の環境変数は渡さない。"""
+
+    def _wait_for(self, sess, want, secs=8):
+        out, end = "", time.time() + secs
+        while time.time() < end and want not in out:
+            time.sleep(0.1)
+            out += sess.take()
+        return out
+
+    def test_session_interactive(self):
+        from discord_free import shell as SH
+        with patch.dict(os.environ, {"DISCORD_SHOP_TOKEN": "SECRET-TOKEN-X", "MAC_BACKUP_KEY": "SECRET-KEY-Y"}):
+            sess = SH.Session(1, 2)
+        try:
+            sess.write(SH.to_input("echo hel''lo-$((1+2))"))
+            self.assertIn("hello-3", self._wait_for(sess, "hello-3"))
+            sess.write(SH.to_input("env | grep -c SECRET- ; echo done-env"))
+            out = self._wait_for(sess, "done-env")
+            self.assertNotIn("SECRET-TOKEN-X", out)
+            self.assertIn("0", out)                                                # 秘密の環境変数は渡っていない
+            sess.write(SH.to_input("read -p 'name? ' n; echo got-$n"))               # 質問してくるプログラムに答える
+            self._wait_for(sess, "name?")
+            sess.write(SH.to_input("tanaka"))
+            self.assertIn("got-tanaka", self._wait_for(sess, "got-tanaka"))
+            sess.write(SH.to_input("sleep 30"))
+            time.sleep(0.3)
+            sess.write(SH.to_input("^C"))                                            # 中断できる
+            sess.write(SH.to_input("echo after-ctrlc"))
+            self.assertIn("after-ctrlc", self._wait_for(sess, "after-ctrlc"))
+        finally:
+            sess.close()
+        self.assertFalse(sess.alive())
+
+    def test_helpers(self):
+        from discord_free import shell as SH
+        self.assertEqual(SH.to_input("^C"), "\x03")
+        self.assertEqual(SH.to_input("ls"), "ls\n")
+        self.assertEqual(SH.clean("\x1b[31mred\x1b[0m ab\bc\r\n"), "red ac\n")
+        sc = SH.Screen()
+        self.assertEqual(sc.feed("a" * 10), ("a" * 10, False))
+        self.assertTrue(sc.feed("b" * SH.CHUNK)[1])                                    # 長くなったら次のメッセージ
+        self.assertNotIn("```\n```", SH.Screen.render("x```y"))
 
 
 if __name__ == "__main__":

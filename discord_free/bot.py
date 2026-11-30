@@ -24,7 +24,7 @@ from discord import app_commands
 import puni_service
 import tsum_service
 import admin_ops
-from discord_free import admin, core, machealth, maclink, qa, records, support, terms, watch
+from discord_free import admin, core, machealth, maclink, qa, records, shell, support, terms, watch
 from discord_shop.bot import load_config
 
 log = logging.getLogger("discord_free")
@@ -827,7 +827,13 @@ class StatusView(discord.ui.View):
 class FreeBot(discord.Client):
     def __init__(self, free: core.Free, cfg, panels: core.PanelStore,
                  tickets: support.TicketStore, settings: support.Settings):
-        super().__init__(intents=discord.Intents.default())
+        intents = discord.Intents.default()
+        intents.message_content = CONTENT_INTENT["on"]   # コンソールのチャンネルにそのまま打つため（Developer Portal でオンのときだけ）
+        super().__init__(intents=intents)
+        self.content_intent = CONTENT_INTENT["on"]
+        self.console: shell.Session | None = None        # 遠隔操作のシェル（1つだけ）
+        self.screen = shell.Screen()
+        self._console_task = None
         self.free, self.cfg, self.panels = free, cfg, panels
         self.tickets, self.settings = tickets, settings
         admin.apply_settings(settings)   # 管理パネルで変えた無料のルール・Kyash 払いの割引
@@ -914,6 +920,24 @@ class FreeBot(discord.Client):
                 return await interaction.response.send_message(DENIED, ephemeral=True)
             await self.place_panel(interaction, "shop", "購入パネル")
 
+        @self.tree.command(name="console-setup", description="Mac の遠隔操作パネルを、いまのチャンネルに置く（管理者だけ・チャンネルは管理者だけに見えるようにする）")
+        async def console_setup(interaction: discord.Interaction):
+            if interaction.user.id not in self.cfg.owners:
+                return await interaction.response.send_message(DENIED, ephemeral=True)
+            ch = interaction.channel
+            if isinstance(ch, discord.TextChannel):
+                try:   # このチャンネルは管理者とボットだけ（コマンドの出力が見えるため）
+                    await ch.set_permissions(ch.guild.default_role, view_channel=False, reason="TN SHOP: 遠隔操作は管理者だけ")
+                    await ch.set_permissions(ch.guild.me, view_channel=True, send_messages=True, read_message_history=True,
+                                             manage_messages=True, embed_links=True, reason="TN SHOP: 遠隔操作")
+                    for m in await support.owner_members(ch.guild, self.cfg.owners):
+                        await ch.set_permissions(m, view_channel=True, send_messages=True, read_message_history=True)
+                except discord.HTTPException:
+                    log.exception("free: console channel permissions failed")
+            self.settings.set("console_channel", interaction.channel_id)
+            await self.place_panel(interaction, "console", "遠隔操作パネル",
+                                   note="\nこのチャンネルは管理者とボットだけに見えるようにしました。")
+
         @self.tree.command(name="news-setup", description="お知らせパネルを、いまのチャンネルに置く（管理者だけ）")
         async def news_setup(interaction: discord.Interaction):
             if interaction.user.id not in self.cfg.owners:
@@ -961,6 +985,69 @@ class FreeBot(discord.Client):
             await self.after_restart()
             self._watch_task = asyncio.create_task(self.watch_loop())
             maclink.start(self.heartbeat_info, self.take_handoff)   # VPS の見張り・バックアップ・緊急用ボットとの引き継ぎ
+
+    # ---- 遠隔操作のコンソール（shell.py）
+    def console_live(self) -> bool:
+        return bool(self.console and self.console.alive())
+
+    async def console_open(self, ia: discord.Interaction) -> None:
+        if self.console_live():
+            return await admin._send(ia, "🟢 もう開いています。")
+        await ia.response.defer(ephemeral=True, thinking=True)
+        self.console = await asyncio.to_thread(shell.Session, ia.user.id, ia.channel_id)
+        self.screen = shell.Screen()
+        admin.console.audit(ia.user.id, "コンソールを開いた")
+        await self.notify(f"🖥 **遠隔操作のコンソールが開かれました**（<@{ia.user.id}>）")
+        self.screen.message = await ia.channel.send(shell.Screen.render("（コンソールを開きました）"))
+        self._console_task = asyncio.create_task(self.console_pump())
+        how = "このチャンネルにそのまま打ってください" if self.content_intent else "「⌨️ 入力」ボタンから入れてください"
+        await ia.followup.send(f"🟢 コンソールを開きました。{how}（`^C` で中断・15分さわらないと自動で閉じます）。", ephemeral=True)
+        await self.refresh_panels({"console"})
+
+    async def console_input(self, ia: discord.Interaction, text: str) -> None:
+        if not self.console_live() or ia.user.id != self.console.owner:
+            return await admin._send(ia, "⚪ コンソールが開いていないか、開いた本人ではありません。")
+        lines = text.split("\n") if text.strip() not in shell.SPECIAL else [text]
+        for line in lines:
+            self.console.write(shell.to_input(line))
+        admin.console.audit(ia.user.id, "入力：" + text[:200])
+        await ia.response.send_message("⌨️ 送りました。", ephemeral=True, delete_after=3)
+
+    async def console_pump(self) -> None:
+        """出力を画面に書き足す。終わった・15分さわらない → 閉じる。"""
+        while self.console:
+            await asyncio.sleep(1.5)
+            sess = self.console
+            if sess is None:
+                break
+            out = sess.take()
+            if out:
+                text, new = self.screen.feed(out)
+                try:
+                    ch = self.get_channel(sess.channel_id) or await self.fetch_channel(sess.channel_id)
+                    if new or self.screen.message is None:
+                        self.screen.message = await ch.send(shell.Screen.render(text))
+                    else:
+                        await self.screen.message.edit(content=shell.Screen.render(text))
+                except discord.HTTPException:
+                    log.exception("free: console screen failed")
+            if not sess.alive():
+                await self.console_close("シェルが終わりました")
+            elif sess.idle():
+                await self.console_close("15分さわらなかったので自動で閉じました")
+
+    async def console_close(self, why: str) -> None:
+        sess, self.console = self.console, None
+        if sess is None:
+            return
+        await asyncio.to_thread(sess.close)
+        admin.console.audit(sess.owner, "コンソールを閉じた：" + why)
+        try:
+            ch = self.get_channel(sess.channel_id) or await self.fetch_channel(sess.channel_id)
+            await ch.send(f"⏹ コンソールを閉じました（{why}）。")
+        except discord.HTTPException:
+            pass
+        await self.refresh_panels({"console"})
 
     # ---- 再起動・Mac の停止への備え
     EXPIRED = ("⚠️ この画面は、お店のサーバーが再起動したため使えなくなりました。\n"
@@ -1217,6 +1304,8 @@ class FreeBot(discord.Client):
             return "", RecordPanel()   # 中身は埋め込み（panel_embed）
         if kind == "news":
             return "", None            # 中身は埋め込み（panel_embed）
+        if kind == "console":
+            return admin.console_panel_text(self), admin.ConsoleView()
         if kind == "verify":
             if self.settings.get("verify_external", False):   # 認証はベッドロック → こちらは案内と利用規約だけ
                 return support.VERIFY_TEXT_EXTERNAL, support.TermsOnlyPanel()
@@ -1302,6 +1391,14 @@ class FreeBot(discord.Client):
                 continue
             try:
                 ch = self.get_channel(cid) or await self.fetch_channel(cid)
+                if kind not in core.PANEL_KINDS and kind != "admin":   # もう使わない種類（例：管理チャンネルの遠隔操作）→ 消す
+                    try:
+                        await ch.get_partial_message(mid).delete()
+                    except discord.HTTPException:
+                        pass
+                    self.panels.drop(key)
+                    log.warning("free: 使わなくなったパネルを消しました（%s）", kind)
+                    continue
                 if kind == "admin":
                     await self._drop_old_admin(ch)
                     for k in core.ADMIN_KINDS:
@@ -1484,6 +1581,14 @@ class FreeBot(discord.Client):
 
     async def on_message(self, message: discord.Message):
         if message.author.bot or message.guild is None:
+            return
+        if (self.console_live() and message.channel.id == self.console.channel_id and message.author.id == self.console.owner
+                and message.content):
+            self.console.write(shell.to_input(message.content))   # コンソールのチャンネルに打った文字 → シェルへ
+            try:
+                await message.add_reaction("⌨️")
+            except discord.HTTPException:
+                pass
             return
         side = self._ticket_side(message.channel.id, message.author.id)
         if side is None:
@@ -1927,6 +2032,12 @@ def start(app_module) -> threading.Thread | None:
             except discord.LoginFailure:
                 log.error("Discord のトークンが正しくありません（DISCORD_SHOP_TOKEN）。ボットは起動しません")
                 return
+            except discord.PrivilegedIntentsRequired:
+                if CONTENT_INTENT["on"]:
+                    CONTENT_INTENT["on"] = False   # コンソールはボタン入力だけで動かす
+                    log.warning("free: MESSAGE CONTENT INTENT がオフなので、外してつなぎ直します（コンソールは「⌨️ 入力」ボタンで使えます）")
+                    continue
+                raise
             except Exception:  # noqa: BLE001
                 log.exception("discord free bot stopped; retry in %ss", delay)
             time.sleep(delay)
@@ -1935,6 +2046,9 @@ def start(app_module) -> threading.Thread | None:
     t = threading.Thread(target=run, name="discord-free", daemon=True)
     t.start()
     return t
+
+
+CONTENT_INTENT = {"on": True}   # Developer Portal で MESSAGE CONTENT INTENT がオフなら、起動時に断られる → 外してつなぎ直す
 
 
 async def _serve(free: core.Free, cfg, panels: core.PanelStore, tickets: support.TicketStore, settings: support.Settings):

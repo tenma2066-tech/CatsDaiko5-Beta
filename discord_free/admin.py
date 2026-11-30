@@ -50,12 +50,6 @@ def section_text(kind: str, bot) -> str:
         return head + paypay_summary()
     if kind == "admin_emergency":
         return head + EMERGENCY_TEXT
-    if kind == "admin_console":
-        from discord_free import console
-        pin = "✅ 決めてあります" if console.pin_set(bot.settings) else "⚠️ **まだです。先に「🔑 暗証番号を決める」を押してください**"
-        return (head + "Mac をここから操作します（画面は押した本人にしか見えません）。\n"
-                "・上の2段：見るだけ・軽い操作（すぐ動く）\n・下の段：再起動・自由なコマンド（毎回、暗証番号と確認が要る。sudo は使えない・60秒で打ち切り）\n"
-                f"暗証番号：{pin}　／　実行したものは全部記録し、通知チャンネルにも流します。")
     if kind == "admin_prices":
         return head + "料金・セール・最低購入額・割引・無料のルールを変える（変えたらパネルの表示も自動で変わる）。\n" + money_summary()
     key, ts = bot.support_status()
@@ -1159,18 +1153,34 @@ ACTIONS.update({"emg_status": _emg_status, "emg_notice": _news_add, "emg_red": _
 from discord_free import console  # noqa: E402
 
 
+def console_panel_text(bot) -> str:
+    pin = "✅ 決めてあります" if console.pin_set(bot.settings) else "⚠️ **まだです。先に「🔑 暗証番号を決める」を押してください**"
+    live = "🟢 **開いています**" if bot.console_live() else "⚪ 閉じています"
+    typing = ("このチャンネルに**そのまま打てます**" if bot.content_intent
+              else "「⌨️ 入力」ボタンから入れます（Developer Portal で MESSAGE CONTENT INTENT をオンにすると、チャンネルにそのまま打てます）")
+    return ("## 🖥 Mac の遠隔操作（管理者だけ）\n"
+            f"コンソール：{live}\n"
+            "・「▶️ コンソールを開く」→ 暗証番号 → 本物のシェルが開きます。開いているあいだは" + typing + "。\n"
+            "　python や、質問してくるプログラムにもそのまま答えられます。`^C` で中断・`^D` で入力終わり。15分さわらないと自動で閉じます。\n"
+            "・下の段：ログ・ディスク・重いプログラム・Tor・ログの整理（すぐ動く）／再起動（暗証番号と確認が要る）\n"
+            f"暗証番号：{pin}　／　操作は全部記録し、通知チャンネルにも流します。sudo は使えません。")
+
+
 class ConsoleView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
-        _btn(self, "📜 ログ", "free:adm:con:log", "con_log", discord.ButtonStyle.primary, row=0)
-        _btn(self, "💾 ディスク", "free:adm:con:disk", "con_disk", discord.ButtonStyle.primary, row=0)
-        _btn(self, "⚙️ 重いプログラム", "free:adm:con:procs", "con_procs", discord.ButtonStyle.primary, row=0)
-        _btn(self, "🧅 Tor を再起動", "free:adm:con:tor", "con_tor", row=1)
-        _btn(self, "🧹 ログを小さく", "free:adm:con:trim", "con_trim", row=1)
-        _btn(self, "🔄 ボットを再起動", "free:adm:con:restart_bot", "con_restart_bot", discord.ButtonStyle.danger, row=2)
-        _btn(self, "🔁 Mac を再起動", "free:adm:con:reboot", "con_reboot", discord.ButtonStyle.danger, row=2)
-        _btn(self, "⌨️ コマンドを実行", "free:adm:con:cmd", "con_cmd", discord.ButtonStyle.success, row=2)
-        _btn(self, "🔑 暗証番号を決める・変える", "free:adm:con:pin", "con_pin", row=3)
+        _btn(self, "▶️ コンソールを開く", "free:adm:con:open", "con_open", discord.ButtonStyle.success, row=0)
+        _btn(self, "⌨️ 入力", "free:adm:con:input", "con_input", discord.ButtonStyle.primary, row=0)
+        _btn(self, "⛔ Ctrl+C", "free:adm:con:ctrlc", "con_ctrlc", row=0)
+        _btn(self, "⏹ 閉じる", "free:adm:con:close", "con_close", discord.ButtonStyle.danger, row=0)
+        _btn(self, "📜 ログ", "free:adm:con:log", "con_log", row=1)
+        _btn(self, "💾 ディスク", "free:adm:con:disk", "con_disk", row=1)
+        _btn(self, "⚙️ 重いプログラム", "free:adm:con:procs", "con_procs", row=1)
+        _btn(self, "🧅 Tor を再起動", "free:adm:con:tor", "con_tor", row=2)
+        _btn(self, "🧹 ログを小さく", "free:adm:con:trim", "con_trim", row=2)
+        _btn(self, "🔄 ボットを再起動", "free:adm:con:restart_bot", "con_restart_bot", discord.ButtonStyle.danger, row=3)
+        _btn(self, "🔁 Mac を再起動", "free:adm:con:reboot", "con_reboot", discord.ButtonStyle.danger, row=3)
+        _btn(self, "🔑 暗証番号を決める・変える", "free:adm:con:pin", "con_pin", row=4)
 
 
 async def _con_record(ia, what: str) -> None:
@@ -1288,7 +1298,7 @@ class SetPinModal(discord.ui.Modal, title="遠隔操作の暗証番号"):
             return await _send(interaction, f"⚠️ {err}")
         console.audit(interaction.user.id, "暗証番号を決めた／変えた")
         await _send(interaction, "🔑 暗証番号を決めました（Mac にはハッシュだけを保存しています）。メモなど安全な場所に控えてください。")
-        await interaction.client.refresh_panels({"admin_console"})
+        await interaction.client.refresh_panels({"console"})
 
 
 async def _con_cmd(ia):
@@ -1301,7 +1311,47 @@ async def _con_pin(ia):
     await ia.response.send_modal(SetPinModal(console.pin_set(ia.client.settings)))
 
 
-TITLES["admin_console"] = "🖥 遠隔操作"
-VIEWS["admin_console"] = ConsoleView
+class OpenModal(discord.ui.Modal, title="コンソールを開く"):
+    pin = discord.ui.TextInput(label="遠隔操作の暗証番号", min_length=console.PIN_MIN, max_length=console.PIN_MAX)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        ok, why = console.check_pin(interaction.client.settings, str(self.pin.value))
+        if not ok:
+            return await _con_fail(interaction, why)
+        await interaction.client.console_open(interaction)
+
+
+class InputModal(discord.ui.Modal, title="コンソールに入力"):
+    text = discord.ui.TextInput(label="入力（複数行は1行ずつ送る。^C・^D も使える）", style=discord.TextStyle.paragraph, max_length=1500)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await interaction.client.console_input(interaction, str(self.text.value))
+
+
+async def _con_open(ia):
+    if not console.pin_set(ia.client.settings):
+        return await _send(ia, "⚠️ 先に「🔑 暗証番号を決める」を押してください。")
+    if ia.client.console_live():
+        return await _send(ia, "🟢 もう開いています。このチャンネルに打つか「⌨️ 入力」からどうぞ。")
+    await ia.response.send_modal(OpenModal())
+
+
+async def _con_input(ia):
+    if not ia.client.console_live():
+        return await _send(ia, "⚪ コンソールは閉じています。「▶️ コンソールを開く」からどうぞ。")
+    await ia.response.send_modal(InputModal())
+
+
+async def _con_ctrlc(ia):
+    await ia.client.console_input(ia, "^C")
+
+
+async def _con_close(ia):
+    await _thinking(ia)
+    await ia.client.console_close("管理者が閉じました")
+    await _send(ia, "⏹ コンソールを閉じました。")
+
+
 ACTIONS.update({f"con_{k}": _fixed(k) for k in console.FIXED})
-ACTIONS.update({"con_cmd": _con_cmd, "con_pin": _con_pin})
+ACTIONS.update({"con_cmd": _con_cmd, "con_pin": _con_pin, "con_open": _con_open, "con_input": _con_input,
+                "con_ctrlc": _con_ctrlc, "con_close": _con_close})
