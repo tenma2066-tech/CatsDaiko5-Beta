@@ -1926,6 +1926,10 @@ class RemoteConsole(unittest.TestCase):
         from discord_free import admin
         self.assertIn("console", core.PANEL_KINDS)                         # 管理パネルとは別のパネル（専用チャンネルに置く）
         self.assertNotIn("admin_console", core.ADMIN_KINDS)
+        ps = core.PanelStore(os.path.join(tempfile.mkdtemp(), "p.json"))
+        ps.put("5#admin_console", 6, "admin_console")                     # 前に管理チャンネルに置いた分は「もう使わない」に入る
+        ps.put("7", 8, "console")
+        self.assertEqual([k for k, *_ in ps.stale()], ["5#admin_console"])
         for b in admin.ConsoleView().children:
             key = b.custom_id.split(":", 3)[-1]
             self.assertIn("con_" + key, admin.ACTIONS, b.custom_id)

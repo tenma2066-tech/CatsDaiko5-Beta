@@ -203,6 +203,17 @@ class PanelStore:
     def all(self) -> list[tuple[int, int, str]]:
         return [(cid, mid, kind) for _k, cid, mid, kind in self.entries()]
 
+    def stale(self) -> list[tuple[str, int, int, str]]:
+        """もう使わない種類のパネル（例：管理チャンネルにあった遠隔操作）。消すために返す。"""
+        with self._lock:
+            out = []
+            for k, v in self._data.items():
+                cid = k.split("#", 1)[0]
+                kind = str(v.get("game"))
+                if kind not in PANEL_KINDS and kind != "admin" and cid.isdigit() and str(v.get("message", "")).isdigit():
+                    out.append((k, int(cid), int(v["message"]), kind))
+            return out
+
 
 # ---------------------------------------------------------------- 注文内容の組み立て（ウェブの /run と同じ形）
 def nyanko_body(items, subs, others, transfer="", confirm="", chars="", cat_settings=None) -> dict:

@@ -1386,19 +1386,19 @@ class FreeBot(discord.Client):
         前の1枚の管理パネル（"admin"）は、その場で消して同じチャンネルに4枚を置き直す。"""
         ready = await asyncio.to_thread(self.free.pay_ready)
         done = 0
+        for key, cid, mid, kind in self.panels.stale():   # もう使わない種類のパネル（例：管理チャンネルの遠隔操作）→ 消す
+            try:
+                ch = self.get_channel(cid) or await self.fetch_channel(cid)
+                await ch.get_partial_message(mid).delete()
+            except discord.HTTPException:
+                pass
+            self.panels.drop(key)
+            log.warning("free: 使わなくなったパネルを消しました（%s）", kind)
         for key, cid, mid, kind in self.panels.entries():
             if kinds and kind not in kinds and not (kind == "admin" and set(kinds) & set(core.ADMIN_KINDS)):
                 continue
             try:
                 ch = self.get_channel(cid) or await self.fetch_channel(cid)
-                if kind not in core.PANEL_KINDS and kind != "admin":   # もう使わない種類（例：管理チャンネルの遠隔操作）→ 消す
-                    try:
-                        await ch.get_partial_message(mid).delete()
-                    except discord.HTTPException:
-                        pass
-                    self.panels.drop(key)
-                    log.warning("free: 使わなくなったパネルを消しました（%s）", kind)
-                    continue
                 if kind == "admin":
                     await self._drop_old_admin(ch)
                     for k in core.ADMIN_KINDS:
