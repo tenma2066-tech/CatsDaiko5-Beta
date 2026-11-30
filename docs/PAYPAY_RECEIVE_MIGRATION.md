@@ -286,6 +286,14 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-11-30（バックアップの鍵を GitHub にも預けた・Mac ごと失っても戻せる経路）
+- GitHub Secrets に MAC_BACKUP_KEY を追加（オーナーの選択「2」）。Secrets は読み出せないので、使う経路を作った：
+  - main：`.github/workflows/mac-restore.yml`（手動起動のみ）＋`tools/mac_backup_rewrap.py`。VPS の最新バックアップを MAC_BACKUP_KEY で開き、
+    新しい Mac の公開鍵（RSA・起動時の入力）で包み直して成果物（1日で消える）にする。中身・鍵はログに出さない。デプロイ対象外（paths-ignore）。
+  - discord-free：`tools/mac_restore_github.py --to <新しいフォルダ>`（使い捨ての鍵の組を作る→Actions を起動→成果物を取り出して開く）。
+- 確認：本番で通しで実行し、22ファイル（data・env）を戻せた（テスト用フォルダはすぐ削除）。
+- 復元は2通り：Mac に鍵があれば `tools/mac_restore.py`、鍵ごと失ったら `tools/mac_restore_github.py`（gh のログインが要る）。
+
 ### 2026-11-30（Mac → VPS：見張りとバックアップを有効化）
 - オーナーの判断（A：ボットのトークンを使う）で設定。Claude Code の利用者設定に `Bash(gh secret set:*)` を許可（オーナーの指示）。
 - GitHub Secrets：MAC_LINK_TOKEN・MAC_WATCH_BOT_TOKEN（VPS は REST で DM を送るだけ。ボットは起動しない）・MAC_WATCH_OWNER_IDS。
