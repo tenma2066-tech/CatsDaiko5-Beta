@@ -51,6 +51,7 @@ import asyncio
 import logging
 import paypay_gateway
 import kyash_gateway
+import mac_watch
 import payments
 import save_audit
 import save_repair
@@ -690,6 +691,7 @@ def _ensure_cleanup() -> None:
         threading.Thread(target=_kyash_keeper, daemon=True).start()
         threading.Thread(target=_egress_pool_keeper, daemon=True).start()
         _start_discord_shop()
+        mac_watch.start()        # 自宅Mac（Discord のお店）の見張り（MAC_LINK_TOKEN があるときだけ）
         _apply_slot_settings()   # 管理画面で変えた実行枠の数（再起動しても続く）
 
 
@@ -2095,6 +2097,48 @@ def _owner() -> str:
 @app.get("/health")
 def health():
     return "ok"
+
+
+# ---------------------------------------------------------------- 自宅Mac（Discord のお店）の見張り・バックアップの受け取り
+# 認証は X-Mac-Token ヘッダー（MAC_LINK_TOKEN）。未設定なら全部 404（mac_watch.py の説明）。
+def _mac_auth():
+    if not mac_watch.enabled() or not mac_watch.token_ok(request.headers.get("X-Mac-Token", "")):
+        return jsonify(error="not found"), 404
+    return None
+
+
+@app.post("/api/mac/heartbeat")
+def mac_heartbeat():
+    bad = _mac_auth()
+    if bad:
+        return bad
+    data = request.get_json(silent=True) or {}
+    return jsonify(mac_watch.heartbeat(data if isinstance(data, dict) else {}))
+
+
+@app.post("/api/mac/backup")
+def mac_backup():
+    bad = _mac_auth()
+    if bad:
+        return bad
+    try:
+        name = mac_watch.save_backup(request.get_data(cache=False))
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    return jsonify(ok=True, name=name)
+
+
+@app.get("/api/mac/backup/latest")
+def mac_backup_latest():
+    bad = _mac_auth()
+    if bad:
+        return bad
+    got = mac_watch.latest_backup()
+    if not got:
+        return jsonify(error="no backup"), 404
+    name, blob = got
+    return Response(blob, mimetype="application/octet-stream",
+                    headers={"Content-Disposition": f"attachment; filename={name}", "Cache-Control": "no-store"})
 
 
 # ---------------------------------------------------------------- 6. 管理画面

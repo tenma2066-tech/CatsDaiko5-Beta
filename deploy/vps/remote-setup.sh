@@ -98,8 +98,14 @@ if [ -n "$DISCORD_FILE" ] && [ -s "$DISCORD_FILE" ]; then
   if printf '%s\n' "$DC_LINES" | grep -q '^DISCORD_OWNER_IDS=' && printf '%s\n' "$DC_LINES" | grep -Eq '^DISCORD_(BOT|SHOP)_TOKEN='; then
     for DC_KEY in $(printf '%s\n' "$DC_LINES" | cut -d= -f1); do sed -i "/^${DC_KEY}=/d" .env; done
     printf '%s\n' "$DC_LINES" >> .env
-  else
+  elif [ -n "$DC_LINES" ]; then
     echo "::warning::Discord ボットの設定の形が正しくない（または管理者IDが無い）ため、.env は変更しませんでした。"
+  fi
+  # 自宅Macの見張り（mac_watch.py）。MAC_WATCH_BOT_TOKEN は REST で DM を送るだけ（ここでボットは起動しない）。
+  MAC_LINES="$(tr -d '\r ' < "$DISCORD_FILE" | grep -E '^MAC_(LINK_TOKEN=[A-Za-z0-9_-]{32,128}|WATCH_BOT_TOKEN=[A-Za-z0-9._-]{20,200}|WATCH_OWNER_IDS=[0-9,]{15,300})$' || true)"
+  if [ -n "$MAC_LINES" ]; then
+    for MK in $(printf '%s\n' "$MAC_LINES" | cut -d= -f1); do sed -i "/^${MK}=/d" .env; done
+    printf '%s\n' "$MAC_LINES" >> .env
   fi
   shred -u "$DISCORD_FILE" 2>/dev/null || rm -f "$DISCORD_FILE"
 fi

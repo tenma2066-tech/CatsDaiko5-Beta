@@ -94,6 +94,9 @@ jobs:
           DISCORD_SHOP_TOKEN: ${{ secrets.DISCORD_SHOP_TOKEN }}
           DISCORD_SHOP_GUILD_ID: ${{ secrets.DISCORD_SHOP_GUILD_ID }}
           DISCORD_STAFF_CHANNEL_ID: ${{ secrets.DISCORD_STAFF_CHANNEL_ID }}
+          MAC_LINK_TOKEN: ${{ secrets.MAC_LINK_TOKEN }}
+          MAC_WATCH_BOT_TOKEN: ${{ secrets.MAC_WATCH_BOT_TOKEN }}
+          MAC_WATCH_OWNER_IDS: ${{ secrets.MAC_WATCH_OWNER_IDS }}
         run: |
           set -eu
           AF="/tmp/.ap-$GITHUB_RUN_ID"
@@ -120,9 +123,12 @@ jobs:
           # Discord ボット（任意）。管理者ID（DISCORD_OWNER_IDS）と、どちらかのトークンがあれば、あるものだけ一時ファイルで渡す（第8引数）。
           #   DISCORD_SHOP_TOKEN … 注文を Discord で受けるボット／DISCORD_BOT_TOKEN … PayPay ログイン用ボット
           DISF=""
-          if [ -n "${DISCORD_OWNER_IDS:-}" ] && { [ -n "${DISCORD_SHOP_TOKEN:-}" ] || [ -n "${DISCORD_BOT_TOKEN:-}" ]; }; then
+          if { [ -n "${DISCORD_OWNER_IDS:-}" ] && { [ -n "${DISCORD_SHOP_TOKEN:-}" ] || [ -n "${DISCORD_BOT_TOKEN:-}" ]; }; } || [ -n "${MAC_LINK_TOKEN:-}" ]; then
             DISF="/tmp/.dc-$GITHUB_RUN_ID"
-            { printf 'DISCORD_OWNER_IDS=%s\n' "$DISCORD_OWNER_IDS"
+            { [ -z "${DISCORD_OWNER_IDS:-}" ] || printf 'DISCORD_OWNER_IDS=%s\n' "$DISCORD_OWNER_IDS"
+              [ -z "${MAC_LINK_TOKEN:-}" ] || printf 'MAC_LINK_TOKEN=%s\n' "$MAC_LINK_TOKEN"
+              [ -z "${MAC_WATCH_BOT_TOKEN:-}" ] || printf 'MAC_WATCH_BOT_TOKEN=%s\n' "$MAC_WATCH_BOT_TOKEN"
+              [ -z "${MAC_WATCH_OWNER_IDS:-}" ] || printf 'MAC_WATCH_OWNER_IDS=%s\n' "$MAC_WATCH_OWNER_IDS"
               [ -z "${DISCORD_SHOP_TOKEN:-}" ] || printf 'DISCORD_SHOP_TOKEN=%s\n' "$DISCORD_SHOP_TOKEN"
               [ -z "${DISCORD_SHOP_GUILD_ID:-}" ] || printf 'DISCORD_SHOP_GUILD_ID=%s\n' "$DISCORD_SHOP_GUILD_ID"
               [ -z "${DISCORD_STAFF_CHANNEL_ID:-}" ] || printf 'DISCORD_STAFF_CHANNEL_ID=%s\n' "$DISCORD_STAFF_CHANNEL_ID"
