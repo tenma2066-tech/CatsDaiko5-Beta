@@ -1103,6 +1103,9 @@ class AdminPanels(unittest.TestCase):
         from discord_free import admin
         from discord_free import bot as B
         self.bot.is_blocked = lambda uid: B.FreeBot.is_blocked(self.bot, uid)
+        from discord_free import watch
+        self.bot.login_guard = watch.LoginGuard()
+        self.bot.login_wait_text = lambda uid: B.FreeBot.login_wait_text(self.bot, uid)
 
         def ia(uid):
             return SimpleNamespace(user=SimpleNamespace(id=uid), response=SimpleNamespace(send_message=AsyncMock()))
@@ -1116,6 +1119,12 @@ class AdminPanels(unittest.TestCase):
             y = ia(U2)
             await B.FreeBot.begin(self.bot, y, "tsum")
             self.assertIn("一時停止", y.response.send_message.await_args.args[0])
+            admin_ops.set_paused([], [], "", known_menus=[])
+            self.bot.login_guard.record(U2, now=time.time())                 # ログインの失敗が続いた人は、しばらくツム・ぷにを止める
+            self.bot.login_guard.record(U2, now=time.time())
+            z = ia(U2)
+            await B.FreeBot.begin(self.bot, z, "tsum")
+            self.assertIn("お待ちください", z.response.send_message.await_args.args[0])
         asyncio.run(run())
 
 
@@ -1673,6 +1682,57 @@ class TicketReadMarks(unittest.TestCase):
             await B.FreeBot.on_message(fake, msg(4, 999))                       # 関係ない人・ほかのチャンネルは何もしない
             self.assertNotIn(4, marks)
         asyncio.run(run())
+
+
+class Watcher(unittest.TestCase):
+    """見張り：注文の変化の見分け方・ログイン失敗の数え方・再起動の中断の見分け方。"""
+
+    def test_changes(self):
+        from discord_free import watch as W
+        rows = [{"order": "A", "state": "done"}, {"order": "B", "state": "paid", "diag": "失敗→再実行可: x"},
+                {"order": "C", "state": "started", "amount": 300}, {"order": "D", "state": "started", "amount": 0},
+                {"order": "E", "state": "done"}]
+        before = {"A": "started", "B": "started", "C": "unpaid", "D": "unpaid"}        # E は初めて見る → 何も知らせない
+        got = [(k, r["order"]) for k, r in W.changes(before, rows)]
+        self.assertEqual(got, [("done", "A"), ("failed", "B"), ("started", "C"), ("paid_new", "C"), ("started", "D")])
+        self.assertEqual(W.changes({r["order"]: r["state"] for r in rows}, rows), [])     # 変わっていなければ何もしない
+
+    def test_login_guard(self):
+        from discord_free import watch as W
+        g = W.LoginGuard()
+        t = 1_000_000.0
+        self.assertFalse(g.record(1, t))
+        self.assertEqual(g.wait_minutes(1, t), 0)
+        self.assertTrue(g.record(1, t + 60))                                     # 15分で2回 → 止める
+        self.assertEqual(g.wait_minutes(1, t + 60), 15)
+        self.assertEqual(g.wait_minutes(1, t + 60 + W.LOGIN_COOLDOWN), 0)        # 時間がたてば戻る
+        self.assertFalse(g.record(2, t))
+        self.assertFalse(g.record(2, t + W.LOGIN_FAIL_WINDOW + 1))              # 間があいていれば止めない
+        self.assertTrue(g.many_recent(t + 70))                                   # 30分で3件 → 管理者に知らせる
+        self.assertTrue(W.is_login_failure("失敗→再実行可: LINEの画像認証が繰り返し出て"))
+        self.assertFalse(W.is_login_failure("ステージ ID が違います"))
+
+    def test_restart_interrupt_and_texts(self):
+        from discord_free import watch as W
+        r = {"order": "X", "state": "paid", "diag": "中断（サーバー再起動など） 11/30 22:00", "summary": "ツム"}
+        self.assertTrue(W.is_restart_interrupt(r))
+        self.assertFalse(W.is_restart_interrupt({**r, "state": "done"}))
+        self.assertIn("払い直しは不要", W.restart_text(r))
+        self.assertIn("自分の状況", W.done_text(r))
+        self.assertEqual(W.kyash_days_left({"expires_at": 1_000_000 + 3 * 86400 + 5}, 1_000_000), 3)
+        self.assertIsNone(W.kyash_days_left({}))
+
+    def test_retry_button_survives_restart(self):
+        import asyncio
+        import re
+        from types import SimpleNamespace
+
+        from discord_free import bot as B
+        b = B.RetryButton("ORD-12_ab")
+        m = re.fullmatch(B.RetryButton.__discord_ui_compiled_template__, b.item.custom_id)
+        self.assertEqual(asyncio.run(B.RetryButton.from_custom_id(None, SimpleNamespace(), m)).order_id, "ORD-12_ab")
+        self.assertEqual(B.status_button().custom_id, "free:mystatus")           # パネルの常駐ボタンと同じ＝再起動後も動く
+        self.assertEqual([c.custom_id for c in B.StatusView(None).children], ["free:mystatus"])
 
 
 if __name__ == "__main__":

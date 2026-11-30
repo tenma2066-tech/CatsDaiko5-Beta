@@ -24,7 +24,7 @@ from discord import app_commands
 import puni_service
 import tsum_service
 import admin_ops
-from discord_free import admin, core, qa, records, support, terms
+from discord_free import admin, core, qa, records, support, terms, watch
 from discord_shop.bot import load_config
 
 log = logging.getLogger("discord_free")
@@ -763,14 +763,30 @@ ORDER_STATE_JA = {"unpaid": "💳 お支払い待ち", "paying": "⏳ 確認中"
                   "starting": "⚙️ 開始中", "started": "⚙️ 実行中", "done": "✅ 完了", "dead": "⚠️ 要確認"}
 
 
-def retry_view(bot: "FreeBot", order_id: str) -> discord.ui.View:
-    v = discord.ui.View(timeout=3600)
-    b = discord.ui.Button(label="🔁 もう一度実行する（お支払いは不要）", style=discord.ButtonStyle.success)
+class RetryButton(discord.ui.DynamicItem[discord.ui.Button], template=r"free:rt:(?P<oid>[A-Za-z0-9_-]{1,80})"):
+    """「🔁 もう一度実行する」。注文番号をボタンに持つので、Bot の再起動・Mac の停止の後でも押せる（DM からも）。"""
 
-    async def cb(ia: discord.Interaction):
-        await bot.retry_order(ia, order_id)
-    b.callback = cb
-    v.add_item(b)
+    def __init__(self, order_id: str):
+        self.order_id = order_id
+        super().__init__(discord.ui.Button(label="🔁 もう一度実行する（お支払いは不要）", style=discord.ButtonStyle.success,
+                                           custom_id=f"free:rt:{order_id}"))
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(match["oid"])
+
+    async def callback(self, interaction: discord.Interaction):
+        await interaction.client.retry_order(interaction, self.order_id)
+
+
+def status_button() -> discord.ui.Button:
+    """「🔄 自分の状況」。パネルと同じ custom_id なので、再起動の後も押せる（パネルの常駐ビューが受ける）。"""
+    return discord.ui.Button(label="🔄 自分の状況", style=discord.ButtonStyle.secondary, custom_id="free:mystatus")
+
+
+def retry_view(bot: "FreeBot", order_id: str) -> discord.ui.View:
+    v = discord.ui.View(timeout=None)
+    v.add_item(RetryButton(order_id))
     return v
 
 
@@ -796,11 +812,13 @@ class MyOrdersView(discord.ui.View):
 
 # ---- 状況（押して引き出す。job でも order でも見られる）
 class StatusView(discord.ui.View):
+    """「🔄 状況を見る」。custom_id はパネルの「🔄 自分の状況」と同じなので、Bot が再起動した後に押しても動く。"""
+
     def __init__(self, bot: "FreeBot"):
-        super().__init__(timeout=3600)
+        super().__init__(timeout=None)
         self.bot = bot
 
-    @discord.ui.button(label="🔄 状況を見る", style=discord.ButtonStyle.primary)
+    @discord.ui.button(label="🔄 状況を見る", style=discord.ButtonStyle.primary, custom_id="free:mystatus")
     async def refresh(self, interaction: discord.Interaction, _b):
         await self.bot.show_my_status(interaction)
 
@@ -822,6 +840,10 @@ class FreeBot(discord.Client):
         self._qa_hits: dict[int, list[float]] = {}
         self._review_fails: dict[str, int] = {}
         self._review_rejects: dict[str, int] = {}
+        self.login_guard = watch.LoginGuard()
+        self._seen: dict[str, str] | None = None     # 見張り：注文 → 前に見た状態（None＝まだ一度も見ていない）
+        self._alerted: dict[str, float] = {}          # 同じ異常を何度も知らせない（種類 → 最後に知らせた時刻）
+        self._watch_task = None
 
     async def setup_hook(self):
         self.add_view(PersistentPanel())
@@ -833,7 +855,7 @@ class FreeBot(discord.Client):
         self.add_view(RecordPanel())
         self.add_view(support.VerifyPanel())
         self.add_view(QAPanel())
-        self.add_dynamic_items(ReviewButton)   # 感想ボタン（再起動後・時間がたっても押せる）
+        self.add_dynamic_items(ReviewButton, RetryButton)   # 感想・やり直しのボタン（再起動後・時間がたっても押せる）
 
         @self.tree.command(name="free-setup", description="無料代行パネルを、いまのチャンネルに置く（管理者だけ）")
         @app_commands.describe(game="このチャンネルで受け付けるゲーム")
@@ -926,6 +948,193 @@ class FreeBot(discord.Client):
         if not self._refreshed:
             self._refreshed = True
             await self.refresh_panels()
+            await self.after_restart()
+            self._watch_task = asyncio.create_task(self.watch_loop())
+
+    # ---- 再起動・Mac の停止への備え
+    EXPIRED = ("⚠️ この画面は、お店のサーバーが再起動したため使えなくなりました。\n"
+               "お手数ですが、パネルからもう一度操作してください。お支払い済みの注文は、下の「🔄 自分の状況」から続けられます。")
+
+    def _handled(self, interaction: discord.Interaction) -> bool:
+        """このボタン・フォームを受ける処理が、いまの Bot にあるか（再起動の前に出した画面は、もう無い）。"""
+        store = self._connection._view_store
+        data = interaction.data or {}
+        cid = str(data.get("custom_id") or "")
+        if interaction.type == discord.InteractionType.modal_submit:
+            return cid in store._modals
+        if interaction.type != discord.InteractionType.component:
+            return True
+        if any(p.fullmatch(cid) for p in store._dynamic_items):
+            return True
+        key = (int(data.get("component_type") or 0), cid)
+        mid = interaction.message.id if interaction.message else None
+        return key in store._views.get(mid, {}) or key in store._views.get(None, {})
+
+    async def on_interaction(self, interaction: discord.Interaction):
+        """古い画面（再起動の前に出したもの）を押されたら、「応答しませんでした」で終わらせずに案内する。"""
+        if interaction.type not in (discord.InteractionType.component, discord.InteractionType.modal_submit):
+            return
+        if self._handled(interaction):
+            return
+        try:
+            v = discord.ui.View(timeout=None)
+            v.add_item(status_button())
+            await interaction.response.send_message(self.EXPIRED, ephemeral=True, view=v)
+        except discord.HTTPException:
+            pass
+
+    async def dm(self, uid: int, text: str, view: discord.ui.View | None = None) -> bool:
+        """お客さんに DM を送る（DM を閉じている人には送れない。そのときは何もしない）。"""
+        try:
+            user = self.get_user(uid) or await self.fetch_user(uid)
+            await user.send(text, view=view) if view else await user.send(text)
+            return True
+        except discord.HTTPException:
+            return False
+
+    async def after_restart(self) -> None:
+        """起動したとき：再起動・Mac の停止で中断された注文のお客さんに知らせる（1注文1回だけ）。管理者にも起動を知らせる。"""
+        rows = await asyncio.to_thread(self._rows)
+        told = set(self.settings.get("restart_notified") or [])
+        now, sent = time.time(), 0
+        for r in rows:
+            if not r.get("user") or r["order"] in told or now - float(r.get("created") or 0) > 2 * 86400:
+                continue
+            if watch.is_restart_interrupt(r):
+                v = retry_view(self, r["order"])
+                v.add_item(status_button())
+                if await self.dm(int(r["user"]), watch.restart_text(r), v):
+                    sent += 1
+                told.add(r["order"])
+        self.settings.set("restart_notified", sorted(told)[-500:])
+        await self.alert("restart", f"🔁 ボットが起動しました。中断された注文のお客さん {sent}人に、続きから実行できることを DM で知らせました。",
+                         every=0)
+
+    def _rows(self) -> list[dict]:
+        try:
+            self.free.A._reconcile_orders()   # 実行の結末を注文に反映してから読む（お店の画面と同じ）
+        except Exception:  # noqa: BLE001
+            log.exception("free: reconcile failed")
+        return self.free.recent_orders(None, 300)
+
+    WATCH_EVERY = 20         # 注文の変化を見る間隔（秒）
+    HEALTH_EVERY = 1800      # 接続の健康診断の間隔（秒）
+
+    async def watch_loop(self) -> None:
+        last_health = 0.0
+        while not self.is_closed():
+            try:
+                await self.watch_once()
+                if time.time() - last_health > self.HEALTH_EVERY:
+                    last_health = time.time()
+                    await self.health_check()
+            except Exception:  # noqa: BLE001  見張りが落ちてもお店は止めない
+                log.exception("free: watch failed")
+            await asyncio.sleep(self.WATCH_EVERY)
+
+    async def watch_once(self) -> None:
+        rows = await asyncio.to_thread(self._rows)
+        if self._seen is None:           # 起動して最初の1回は、いまの状態を覚えるだけ
+            self._seen = {r["order"]: r.get("state") for r in rows}
+            return
+        for kind, r in watch.changes(self._seen, rows):
+            await self.on_order_change(kind, r)
+        self._seen = {r["order"]: r.get("state") for r in rows}
+
+    async def on_order_change(self, kind: str, r: dict) -> None:
+        uid = int(r["user"]) if r.get("user") else None
+        if kind == "done":
+            if uid:
+                v = discord.ui.View(timeout=None)
+                v.add_item(status_button())
+                await self.dm(uid, watch.done_text(r), v)
+                await self.give_customer_role(uid)
+        elif kind == "failed":
+            if uid:
+                v = retry_view(self, r["order"])
+                v.add_item(status_button())
+                await self.dm(uid, watch.failed_text(r), v)
+            if watch.is_login_failure(r.get("diag", "")):
+                if uid and self.login_guard.record(uid):
+                    log.warning("free: ログインの失敗が続いたので、しばらく止めます（%s）", uid)
+                if self.login_guard.many_recent():
+                    await self.alert("login", "🚨 **ツムツム・ぷにぷにのログイン失敗が続いています**（30分で3件以上）。"
+                                              "LINE やゲーム側にアクセスを警戒されている可能性があります。ツム・ぷにの受付の一時停止をご検討ください。")
+            await self.notify(f"⚠️ 失敗：{r.get('summary', '')[:80]}（{r.get('amount', 0):,}円）\n理由：{str(r.get('diag') or '')[:200]}")
+        elif kind == "started":
+            if uid:
+                v = discord.ui.View(timeout=None)
+                v.add_item(status_button())
+                await self.dm(uid, watch.started_text(r), v)
+        elif kind == "paid_new":
+            who = f"<@{uid}>" if uid else "（Discord 以外）"
+            await self.notify(f"💰 **有料の注文**：{r.get('amount', 0):,}円（{r.get('pay') or '—'}）\n{r.get('summary', '')[:120]}\nお客さん：{who}")
+
+    async def notify(self, text: str) -> bool:
+        """管理者の通知チャンネルに送る（決めていなければ何もしない）。"""
+        cid = int(self.settings.get("notify_channel") or 0)
+        if not cid:
+            return False
+        try:
+            ch = self.get_channel(cid) or await self.fetch_channel(cid)
+            await ch.send(text[:1900], allowed_mentions=discord.AllowedMentions.none())
+            return True
+        except discord.HTTPException:
+            log.exception("free: notify failed")
+            return False
+
+    async def alert(self, key: str, text: str, every: float = 6 * 3600) -> None:
+        """異常を知らせる（通知チャンネル。無ければ管理者に DM）。同じ種類は every 秒に1回まで。"""
+        now = time.time()
+        if every and now - self._alerted.get(key, 0) < every:
+            return
+        self._alerted[key] = now
+        if await self.notify(text):
+            return
+        for o in self.cfg.owners:
+            await self.dm(int(o), text)
+
+    async def health_check(self) -> None:
+        """30分ごと：PayPay の接続・Kyash の期限・ほかの異常を見て、管理者に知らせる。"""
+        import kyash_gateway
+        import paypay_gateway
+        try:
+            ky = await asyncio.to_thread(kyash_gateway.status)
+            days = watch.kyash_days_left(ky)
+            if not ky.get("connected") or ky.get("needs_admin"):
+                await self.alert("kyash", "🚨 **Kyash の接続が切れています**。Kyash でのお支払いが受けられません。")
+            elif days is not None and days <= 14:
+                await self.alert("kyash_exp", f"⏰ **Kyash の接続の期限まで、あと {days}日**です。期限が来る前に、つなぎ直してください。",
+                                 every=24 * 3600)
+        except Exception:  # noqa: BLE001
+            log.exception("free: kyash health failed")
+        try:
+            import payments
+            if payments.paypay_billing() and payments.switches().get("paypay"):   # 受付オンのときだけ見る
+                res = await paypay_gateway.mobile_verify()
+                if not res.get("ok"):
+                    await self.alert("paypay", f"🚨 **PayPay の接続が切れています**（{str(res.get('reason'))[:120]}）。"
+                                               "管理パネル「🟥 PayPay」→「🔑 PayPayに接続」でつなぎ直してください。")
+        except Exception:  # noqa: BLE001
+            log.exception("free: paypay health failed")
+
+    CUSTOMER_ROLE = "お客さん"
+
+    async def give_customer_role(self, uid: int) -> None:
+        """代行を1回でも完了した人に「お客さん」ロールを付ける（無ければ作る。権限は何も付けない）。"""
+        if not self.cfg.guild_id or self.free.unlimited(uid):
+            return
+        try:
+            guild = self.get_guild(int(self.cfg.guild_id)) or await self.fetch_guild(int(self.cfg.guild_id))
+            role = discord.utils.get(guild.roles, name=self.CUSTOMER_ROLE)
+            if role is None:
+                role = await guild.create_role(name=self.CUSTOMER_ROLE, permissions=discord.Permissions.none(),
+                                               colour=discord.Colour.gold(), reason="TN SHOP: 代行を利用した人")
+            member = guild.get_member(uid) or await guild.fetch_member(uid)
+            if role not in member.roles:
+                await member.add_roles(role, reason="TN SHOP: 代行が完了した")
+        except discord.HTTPException:
+            log.exception("free: customer role failed")
 
     # ---- パネル（ゲーム・お問い合わせ・管理・対応状況）。置く・書き換えるの中身はここ1か所
     def support_status(self) -> tuple[str, float | None]:
@@ -1159,6 +1368,7 @@ class FreeBot(discord.Client):
                       f"-# メッセージの印：{support.UNREAD}＝相手はまだ見ていません／{support.READ}＝相手が見ました",
                       embed=embed, view=support.TicketControls())
         await interaction.followup.send(f"チケットを作りました → {ch.mention}", ephemeral=True)
+        await self.notify(f"🎫 **チケットが作られました**：{ch.mention}（{subject[:80]}）")
 
     async def ticket_close(self, interaction: discord.Interaction):
         owner = self.tickets.owner_of(interaction.channel_id)
@@ -1434,10 +1644,18 @@ class FreeBot(discord.Client):
     def is_blocked(self, uid: int) -> bool:
         return uid in admin.blocked_ids(self)
 
+    def login_wait_text(self, uid: int) -> str:
+        mins = self.login_guard.wait_minutes(uid)
+        return (f"⏳ ログインの失敗が続いたため、ツムツム・ぷにぷにのご注文は **あと約{mins}分** お待ちください。\n"
+                "短い時間に何度もログインすると、LINE やゲーム側にアクセスを止められ、さらにログインしにくくなるためです。"
+                "メールアドレス・パスワードをもう一度ご確認のうえ、時間をおいてお試しください。") if mins else ""
+
     async def begin(self, interaction: discord.Interaction, game: str):
         uid = interaction.user.id
         if self.is_blocked(uid):
             return await interaction.response.send_message(BLOCKED_MSG, ephemeral=True)
+        if game in ("tsum", "puni") and not self.free.unlimited(uid) and self.login_wait_text(uid):
+            return await interaction.response.send_message(self.login_wait_text(uid), ephemeral=True)
         if admin_ops.paused_shop(game) and not self.free.unlimited(uid):
             return await interaction.response.send_message(
                 "⏸ " + (admin_ops.paused_message() or f"{core.GAME_LABELS[game]}は、ただいま受付を一時停止しています。再開までお待ちください。"),
@@ -1499,6 +1717,9 @@ class FreeBot(discord.Client):
         """支払い済み（または無料）で、前回止まった注文を、払い直さずにもう一度実行する。"""
         await interaction.response.defer(ephemeral=True, thinking=True)
         uid = interaction.user.id
+        o = await asyncio.to_thread(self.free.order, order_id)
+        if o and o.get("shop") in ("tsum", "puni") and not self.free.unlimited(uid) and self.login_wait_text(uid):
+            return await interaction.followup.send(self.login_wait_text(uid), ephemeral=True)
         kind, job, msg, _data = await asyncio.to_thread(self.free.retry, uid, order_id)
         if kind == "done" and job:
             self.active[uid] = ("job", job)

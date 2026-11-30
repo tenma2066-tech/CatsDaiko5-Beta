@@ -43,8 +43,9 @@ def section_text(kind: str, bot) -> str:
         on = [label for flag, label in (("lock_public", "🔒 書き込み禁止"), ("verify_gate", "🔐 未認証の人に隠す"))
               if bot.settings.get(flag)]
         mode = "ベッドロック" if bot.settings.get("verify_external", False) else "このBotの4桁の数字"
+        nc = bot.settings.get("notify_channel")
         return (head + "チャンネルの書き込み・見え方と、パネルの更新。\nいま：" + ("・".join(on) if on else "どちらもオフ")
-                + f"\n認証の方式：**{mode}**")
+                + f"\n認証の方式：**{mode}**" + (f"\n通知チャンネル：<#{nc}>" if nc else "\n通知チャンネル：なし（異常は DM）"))
     if kind == "admin_paypay":
         return head + paypay_summary()
     if kind == "admin_prices":
@@ -98,6 +99,7 @@ class ServerView(discord.ui.View):
         _btn(self, "🔄 全パネルを今すぐ最新に", "free:adm:refresh", "refresh", discord.ButtonStyle.primary, row=2)
         _btn(self, "🔁 認証の方式（ベッドロック／このBot）", "free:adm:verifymode", "verify_mode", row=3)
         _btn(self, "🧹 管理パネルを並べ直す", "free:adm:tidy", "tidy", row=3)
+        _btn(self, "📣 ここを通知チャンネルにする", "free:adm:notify", "notify_here", discord.ButtonStyle.success, row=4)
 
 
 class InfoView(discord.ui.View):
@@ -1085,3 +1087,20 @@ async def _pp_min(ia):
 
 
 ACTIONS["pp_min"] = _pp_min
+
+
+# ---- 📣 管理者の通知チャンネル（有料の注文・失敗・チケット・異常が流れる）
+async def _notify_here(ia):
+    await _thinking(ia)
+    bot = ia.client
+    if bot.settings.get("notify_channel") == ia.channel_id:
+        bot.settings.set("notify_channel", 0)
+        return await _send(ia, "📣 通知チャンネルをやめました（異常は管理者への DM で知らせます）。")
+    bot.settings.set("notify_channel", ia.channel_id)
+    await _send(ia, "📣 このチャンネルを通知チャンネルにしました。有料の注文・失敗・チケット・異常（接続切れ・ログイン失敗の連続など）が流れます。\n"
+                    "※ お客さんに見えないチャンネルにしてください。もう一度押すとやめます。")
+    await bot.notify("📣 通知のテストです。ここに届いていれば設定できています。")
+    await bot.refresh_panels({"admin_server"})
+
+
+ACTIONS["notify_here"] = _notify_here
