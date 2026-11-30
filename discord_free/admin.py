@@ -424,7 +424,9 @@ async def _verify_mode(ia):
 
 async def _state(ia):
     await _thinking(ia)
-    await _send(ia, await asyncio.to_thread(state_text, ia.client), title="🩺 Kyash・AI・Bot の状態")
+    from discord_free import maclink
+    text = await asyncio.to_thread(state_text, ia.client)
+    await _send(ia, text + "\n" + maclink.status_text(), title="🩺 Kyash・AI・Bot の状態")
 
 
 ACTIONS = {"jobs": _jobs, "recent": _recent, "sales": _sales, "pause": _pause, "today": _today, "lookup": _lookup,

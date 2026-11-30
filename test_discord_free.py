@@ -1735,5 +1735,48 @@ class Watcher(unittest.TestCase):
         self.assertEqual([c.custom_id for c in B.StatusView(None).children], ["free:mystatus"])
 
 
+class MacLinkBackup(unittest.TestCase):
+    """VPS に預けるバックアップ：作り直せないものだけ入れて、暗号化して、戻せる。"""
+
+    def test_archive_encrypt_restore(self):
+        import io
+        import tarfile
+        from pathlib import Path
+
+        from cryptography.fernet import Fernet
+
+        from discord_free import maclink as M
+        root = Path(tempfile.mkdtemp())
+        for rel, body in (("paypay/payments.sqlite3", b"LEDGER"), ("paypay/orders.enc", b"ORD"),
+                          ("puni/engine/udkeys.json", b"{}"), ("puni/engine/data/ywp_mst_youkai.txt", b"BIG"),
+                          ("tsum/engine/tsum_debug.log", b"LOG"), ("tsum/engine/__pycache__/x.pyc", b"C"),
+                          ("tsum/engine/tsum_guest_transfers.json", b"[]")):
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_bytes(body)
+        env = root / "x.env"
+        env.write_text("A=1\n")
+        raw = M.build_archive(root, env)
+        names = tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz").getnames()
+        for want in ("data/paypay/payments.sqlite3", "data/paypay/orders.enc", "data/puni/engine/udkeys.json",
+                     "data/tsum/engine/tsum_guest_transfers.json", "catsdaiko5.env", "backup.json"):
+            self.assertIn(want, names)
+        for skip in ("ywp_mst_youkai.txt", "tsum_debug.log", ".pyc"):
+            self.assertFalse(any(skip in n for n in names), skip)
+        key = Fernet.generate_key().decode()
+        blob = M.encrypt(raw, key)
+        self.assertTrue(blob.startswith(b"gAAAA"))                     # VPS は暗号化したものしか受け取らない
+        self.assertNotIn(b"LEDGER", blob)
+        self.assertEqual(M.decrypt(blob, key), raw)
+        with self.assertRaises(Exception):
+            M.decrypt(blob, Fernet.generate_key().decode())            # 鍵が違えば開けない
+
+    def test_not_ready_without_settings(self):
+        from discord_free import maclink as M
+        with patch.dict(os.environ, {"MAC_WATCH_URL": "", "MAC_LINK_TOKEN": ""}):
+            self.assertFalse(M.ready())
+            self.assertIn("未設定", M.status_text())
+            self.assertIn("設定がありません", M.send_backup())
+
+
 if __name__ == "__main__":
     unittest.main()

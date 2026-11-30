@@ -1,0 +1,142 @@
+"""自宅Mac → VPS：「生きています」（1分ごと）と、暗号化したバックアップ（1日1回）を送る。
+
+- VPS 側は main ブランチの mac_watch.py（/api/mac/heartbeat・/api/mac/backup）。届かなくなると VPS がオーナーに DM する。
+- 設定（~/.catsdaiko5.env）：MAC_WATCH_URL（VPS の URL）・MAC_LINK_TOKEN（合言葉）・MAC_BACKUP_KEY（暗号化の鍵。Mac とオーナーだけが持つ）。
+  どれかが無ければ、その機能だけ動かない（お店は普通に動く）。
+- バックアップの中身：データのうち作り直せないもの（台帳・注文・接続・設定・引き継ぎの控え）と ~/.catsdaiko5.env。
+  ゲームのマスタ・ログ・キャッシュは入れない（作り直せる・大きい）。VPS には暗号化したまま置く（VPS では開けない）。
+- 復元は tools/mac_restore.py。
+"""
+from __future__ import annotations
+
+import io
+import json
+import logging
+import os
+import tarfile
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+log = logging.getLogger("discord_free.maclink")
+HEARTBEAT_EVERY = 60
+BACKUP_EVERY = 24 * 3600
+BACKUP_MAX = 1_900_000
+ENV_FILE = Path.home() / ".catsdaiko5.env"
+SKIP_NAMES = ("__pycache__", ".prepare.lock")
+
+
+def _data_root() -> Path:
+    # PAYPAY_DATA_DIR は …/data/paypay。その親が data（paypay・tsum・puni が並ぶ）
+    return Path(os.environ.get("PAYPAY_DATA_DIR", "instance/paypay")).resolve().parent
+
+
+def _keep(path: Path) -> bool:
+    """バックアップに入れるか（作り直せる大きいもの・ログ・プログラムは入れない）。"""
+    name = path.name
+    if any(s in path.parts for s in SKIP_NAMES) or name in SKIP_NAMES:
+        return False
+    if name.startswith("ywp_mst_") or name.endswith((".py", ".pyc", ".log", ".png", ".tmp")):
+        return False
+    return True
+
+
+def build_archive(root: Path | None = None, env_file: Path | None = None) -> bytes:
+    """データ（作り直せないもの）と設定ファイルを tar.gz にまとめる。"""
+    root = root or _data_root()
+    env_file = env_file or ENV_FILE
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for sub in ("paypay", "tsum", "puni"):
+            base = root / sub
+            if not base.exists():
+                continue
+            for p in sorted(base.rglob("*")):
+                if p.is_file() and _keep(p.relative_to(root)):
+                    tar.add(p, arcname=f"data/{p.relative_to(root)}")
+        if env_file.exists():
+            tar.add(env_file, arcname="catsdaiko5.env")
+        meta = json.dumps({"made_at": time.time(), "host": os.uname().nodename}).encode()
+        info = tarfile.TarInfo("backup.json")
+        info.size, info.mtime = len(meta), int(time.time())
+        tar.addfile(info, io.BytesIO(meta))
+    return buf.getvalue()
+
+
+def encrypt(raw: bytes, key: str) -> bytes:
+    from cryptography.fernet import Fernet
+    return Fernet(key.encode()).encrypt(raw)
+
+
+def decrypt(blob: bytes, key: str) -> bytes:
+    from cryptography.fernet import Fernet
+    return Fernet(key.encode()).decrypt(blob)
+
+
+def _post(path: str, body: bytes, ctype: str) -> dict:
+    url = os.environ["MAC_WATCH_URL"].rstrip("/") + path
+    req = urllib.request.Request(url, data=body, method="POST",
+                                 headers={"X-Mac-Token": os.environ["MAC_LINK_TOKEN"], "Content-Type": ctype,
+                                          "User-Agent": "tnshop-mac/1"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return json.loads(r.read() or b"{}")
+
+
+def ready() -> bool:
+    return bool(os.environ.get("MAC_WATCH_URL") and len(os.environ.get("MAC_LINK_TOKEN", "")) >= 32)
+
+
+def send_heartbeat(info: dict) -> bool:
+    try:
+        _post("/api/mac/heartbeat", json.dumps(info).encode(), "application/json")
+        return True
+    except Exception as exc:  # noqa: BLE001  VPS に届かなくても Mac のお店は止めない
+        log.warning("maclink: heartbeat failed (%s)", type(exc).__name__)
+        return False
+
+
+def send_backup() -> str:
+    """バックアップを作って送る。戻り値は結果の一文（管理パネル・ログ用）。"""
+    key = os.environ.get("MAC_BACKUP_KEY", "")
+    if not ready() or not key:
+        return "バックアップの設定がありません（MAC_WATCH_URL・MAC_LINK_TOKEN・MAC_BACKUP_KEY）。"
+    blob = encrypt(build_archive(), key)
+    if len(blob) > BACKUP_MAX:
+        return f"バックアップが大きすぎて送れません（{len(blob):,}バイト）。"
+    res = _post("/api/mac/backup", blob, "application/octet-stream")
+    return f"バックアップを送りました（{len(blob):,}バイト・{res.get('name', '')}）。"
+
+
+_state = {"last_backup": 0.0, "last_result": "", "started": False}
+
+
+def start(info_fn) -> None:
+    """見張りへの送信を、別スレッドで動かす（設定が無ければ何もしない）。info_fn は heartbeat に添える状態（dict）。"""
+    if _state["started"] or not ready():
+        return
+    _state["started"] = True
+
+    def loop():
+        while True:
+            try:
+                info = info_fn() if info_fn else {}
+            except Exception:  # noqa: BLE001
+                info = {}
+            send_heartbeat(info)
+            if time.time() - _state["last_backup"] > BACKUP_EVERY:
+                _state["last_backup"] = time.time()
+                try:
+                    _state["last_result"] = send_backup()
+                except Exception as exc:  # noqa: BLE001
+                    _state["last_result"] = f"バックアップに失敗しました（{type(exc).__name__}）。"
+                log.warning("maclink: %s", _state["last_result"])
+            time.sleep(HEARTBEAT_EVERY)
+    threading.Thread(target=loop, daemon=True, name="maclink").start()
+
+
+def status_text() -> str:
+    if not ready():
+        return "🔗 VPS の見張り・バックアップ：**未設定**"
+    when = time.strftime("%m/%d %H:%M", time.localtime(_state["last_backup"])) if _state["last_backup"] else "まだ"
+    return f"🔗 VPS の見張り：送信中（1分ごと）\n💾 最後のバックアップ：{when}　{_state['last_result']}"

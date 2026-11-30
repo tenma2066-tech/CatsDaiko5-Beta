@@ -286,6 +286,14 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-11-30（Mac → VPS：見張りの送信と暗号化バックアップ（設定待ち））
+- `discord_free/maclink.py`：1分ごとに VPS へ heartbeat、1日1回 暗号化バックアップ（Fernet・鍵は MAC_BACKUP_KEY＝Mac とオーナーだけ）。
+  中身：data（paypay・tsum・puni の作り直せないもの）と ~/.catsdaiko5.env。ゲームのマスタ・ログ・キャッシュは入れない（約130KB）。
+  復元は `tools/mac_restore.py --to <新しいフォルダ>`。管理パネル「🩺 状態」に送信状況を出す。
+- 設定（MAC_WATCH_URL・MAC_LINK_TOKEN・MAC_BACKUP_KEY）がまだ無いので、いまは何もしない。VPS 側（main の mac_watch.py）も未反映。
+  VPS からオーナーへの DM に使う資格情報（ボットのトークンを GitHub Secrets に置くか、Webhook にするか）はオーナーの判断待ち。
+- テスト2件追加（133件通過）。
+
 ### 2026-11-30（Discord：再起動・Mac 停止への備え／完了の DM／ログイン失敗の待ち／通知チャンネル／お客さんロール）
 - 見張り `discord_free/watch.py`＋`FreeBot.watch_loop`（20秒ごと。お店の `_reconcile_orders` を通してから注文を見る）。
   - お客さんへ DM：完了（「🔄 自分の状況」から受け取り）・途中で止まった（🔁 やり直しボタン）・入金を確認して開始。

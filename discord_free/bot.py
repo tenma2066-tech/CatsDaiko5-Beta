@@ -24,7 +24,7 @@ from discord import app_commands
 import puni_service
 import tsum_service
 import admin_ops
-from discord_free import admin, core, qa, records, support, terms, watch
+from discord_free import admin, core, maclink, qa, records, support, terms, watch
 from discord_shop.bot import load_config
 
 log = logging.getLogger("discord_free")
@@ -950,6 +950,7 @@ class FreeBot(discord.Client):
             await self.refresh_panels()
             await self.after_restart()
             self._watch_task = asyncio.create_task(self.watch_loop())
+            maclink.start(lambda: {"bot": "ok", "guilds": len(self.guilds), "started": int(self._started)})   # VPS の見張り・バックアップ
 
     # ---- 再起動・Mac の停止への備え
     EXPIRED = ("⚠️ この画面は、お店のサーバーが再起動したため使えなくなりました。\n"
