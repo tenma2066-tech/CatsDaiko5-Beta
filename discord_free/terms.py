@@ -21,7 +21,7 @@ _TEMPLATE = """TN SHOP（以下「当店」）が Discord で提供する代行�
 4. 無料枠の内容は、当店の判断で変更・停止することがあります。
 
 **第3条（料金と支払い）**
-1. 有料の注文は Kyash の送金リンクでお支払いいただきます。表示された金額ちょうどのリンクを作成してください。
+1. {pay_rule}
 2. 金額が違う・期限が切れた・受け取れないリンクでは実行できません。
 3. 送金のし直しやリンクの作り直しは、二重払いの原因になるためおやめください。
 4. 注文は作成から30分を過ぎると取り消されます。
@@ -77,7 +77,13 @@ def body() -> str:
     else:
         line = "現在、無料枠はお休みしています。"
         paid = "すべての注文が有料です。"
-    return _TEMPLATE.replace("{free_line}", line).replace("{paid_rule}", paid)
+    ways = []
+    if core.PAYPAY_ON:
+        ways.append("PayPay（当店が出すお支払い用リンクに支払い、取引番号を入力）")
+    if core.KYASH_ON or not ways:
+        ways.append("Kyash（表示された金額ちょうどの送金リンクを作成して貼り付け）")
+    pay = "有料の注文は、" + "、または ".join(ways) + " でお支払いいただきます。"
+    return _TEMPLATE.replace("{free_line}", line).replace("{paid_rule}", paid).replace("{pay_rule}", pay)
 
 
 def chunks(limit: int = 4000) -> list[str]:

@@ -38,7 +38,7 @@ GAME_LABELS = {"nyanko": "🐱 にゃんこ大戦争", "tsum": "🟢 ツムツ�
 def free_rule() -> str:
     """無料のルールの一文（パネル・規約・AI の説明で使う）。"""
     if FREE_MAX <= 0:
-        return "いまは無料枠はお休みしています（すべて Kyash でのお支払い）"
+        return "いまは無料枠はお休みしています（すべて有料）"
     return f"合計{FREE_MAX:,}円以内の注文は、1人1日1回まで無料"
 
 
@@ -48,6 +48,13 @@ def today() -> str:
 
 # ---------------------------------------------------------------- 1日1回の記録
 PAYPAY_ON = False   # 最後に見た「PayPay で受け付けられるか」（パネルの文に使う）
+KYASH_ON = True     # 同じく Kyash
+
+
+def pay_label() -> str:
+    """いま使える支払い方法の名前（「PayPay・Kyash」「PayPay」「Kyash」）。パネル・規約・AI の説明で使う。"""
+    names = [n for n, on in (("PayPay", PAYPAY_ON), ("Kyash", KYASH_ON)) if on]
+    return "・".join(names) or "Kyash"
 
 class DailyStore:
     """「その人が最後に無料を使った日」だけを持つ。ファイルは権限600。"""
@@ -96,7 +103,7 @@ class DailyStore:
 
 
 ADMIN_KINDS = ("admin_orders", "admin_users", "admin_server", "admin_info", "admin_prices", "admin_paypay")   # 管理パネル（同じチャンネルに4枚まとめて置く）
-PANEL_KINDS = GAMES + ("ticket", "admin", "status", "shop", "record", "verify", "qa") + ADMIN_KINDS   # "admin" は前の1枚（起動時に4枚へ置き換える）
+PANEL_KINDS = GAMES + ("ticket", "admin", "status", "shop", "record", "verify", "qa", "news") + ADMIN_KINDS   # "admin" は前の1枚（起動時に4枚へ置き換える）
 
 
 class UserIndex:
@@ -458,10 +465,12 @@ class Free:
 
     # ---- Kyash 支払い（100円超・2回目以降）
     def kyash_ready(self) -> bool:
+        global KYASH_ON
         try:
-            return bool(self.A.payments.available().get("kyash"))
+            KYASH_ON = bool(self.A.payments.available().get("kyash"))
         except Exception:  # noqa: BLE001
-            return False
+            KYASH_ON = False
+        return KYASH_ON
 
     def paypay_ready(self) -> bool:
         """PayPay（請求リンク方式）で受け付けられるか：管理パネルで受付オン・Mac で接続済み。"""
@@ -474,8 +483,8 @@ class Free:
         return PAYPAY_ON
 
     def pay_ready(self) -> bool:
-        pp = self.paypay_ready()   # 先に PayPay を見る（パネルの文に使う PAYPAY_ON を新しくする）
-        return self.kyash_ready() or pp
+        pp, ky = self.paypay_ready(), self.kyash_ready()   # 両方見る（パネルの文に使う PAYPAY_ON・KYASH_ON を新しくする）
+        return pp or ky
 
     def billing_link(self, user_id: int, order: str) -> tuple[str, str]:
         """この注文の金額ぶんの PayPay 請求リンクを作る。戻り値 (リンク, エラーの文)。"""

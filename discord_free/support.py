@@ -377,3 +377,31 @@ async def ungate_all(guild, role) -> int:
             except discord.HTTPException:
                 pass
     return n
+
+
+# ---------------------------------------------------------------- お知らせ（管理パネルから書く。新しい順に NEWS_KEEP 件）
+NEWS_KEEP = 5
+NEWS_COLOR = 0x5865F2
+
+
+def news_add(items, title: str, body: str, now: float | None = None) -> list:
+    """お知らせを先頭に足す（古いものは NEWS_KEEP 件を超えたら落とす）。"""
+    import time
+    item = {"at": float(now if now is not None else time.time()), "title": str(title).strip()[:80], "body": str(body).strip()[:1000]}
+    return [item, *[x for x in (items or []) if isinstance(x, dict)]][:NEWS_KEEP]
+
+
+def news_embed(items) -> discord.Embed:
+    import datetime
+    from zoneinfo import ZoneInfo
+    e = discord.Embed(title="📢 お知らせ", color=NEWS_COLOR)
+    rows = [x for x in (items or []) if isinstance(x, dict)][:NEWS_KEEP]
+    if not rows:
+        e.description = "いまお知らせはありません。"
+        return e
+    for i, x in enumerate(rows):
+        when = datetime.datetime.fromtimestamp(float(x.get("at") or 0), ZoneInfo("Asia/Tokyo")).strftime("%Y/%m/%d %H:%M")
+        mark = "🆕 " if i == 0 else ""
+        e.add_field(name=f"{mark}{x.get('title') or 'お知らせ'}（{when}）"[:256], value=(x.get("body") or "—")[:1024], inline=False)
+    e.set_footer(text="新しい順に表示しています")
+    return e

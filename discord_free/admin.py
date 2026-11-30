@@ -97,6 +97,7 @@ class ServerView(discord.ui.View):
         _btn(self, "🔓 隠すのをやめる", "free:admin:ungate", "ungate", row=1)
         _btn(self, "🔄 全パネルを今すぐ最新に", "free:adm:refresh", "refresh", discord.ButtonStyle.primary, row=2)
         _btn(self, "🔁 認証の方式（ベッドロック／このBot）", "free:adm:verifymode", "verify_mode", row=3)
+        _btn(self, "🧹 管理パネルを並べ直す", "free:adm:tidy", "tidy", row=3)
 
 
 class InfoView(discord.ui.View):
@@ -106,6 +107,8 @@ class InfoView(discord.ui.View):
         _btn(self, "🟡 遅れます", "free:admin:st:slow", "st_slow", row=0)
         _btn(self, "🔴 対応不可", "free:admin:st:closed", "st_closed", discord.ButtonStyle.danger, row=0)
         _btn(self, "🩺 Kyash・AI・Bot の状態", "free:adm:state", "state", discord.ButtonStyle.primary, row=1)
+        _btn(self, "📢 お知らせを書く", "free:adm:news:add", "news_add", discord.ButtonStyle.success, row=2)
+        _btn(self, "🗑 お知らせを消す", "free:adm:news:del", "news_del", row=2)
 
 
 VIEWS = {"admin_orders": OrdersView, "admin_users": UsersView, "admin_server": ServerView, "admin_info": InfoView}
@@ -802,6 +805,7 @@ class PayPayView(discord.ui.View):
         _btn(self, "🔌 接続を確かめる", "free:adm:pp:check", "pp_check", row=0)
         _btn(self, "🔎 取引番号で照合", "free:adm:pp:find", "pp_find", row=1)
         _btn(self, "🔑 PayPayに接続（ログイン）", "free:adm:pp:login", "pp_login", discord.ButtonStyle.primary, row=1)
+        _btn(self, "🧪 請求リンクを作ってみる", "free:adm:pp:try", "pp_try", row=1)
         _btn(self, "✅ 受付をオン", "free:adm:pp:on", "pp_on", discord.ButtonStyle.success, row=2)
         _btn(self, "⛔ 受付をオフ", "free:adm:pp:off", "pp_off", discord.ButtonStyle.danger, row=2)
 
@@ -954,3 +958,82 @@ TITLES["admin_paypay"] = "🟥 PayPay"
 VIEWS["admin_paypay"] = PayPayView
 ACTIONS.update({"pp_bal": _pp_bal, "pp_hist": _pp_hist, "pp_check": _pp_check, "pp_on": _pp_on, "pp_off": _pp_off,
                 "pp_find": _pp_find})
+
+
+# ---- 🧪 請求リンクを作ってみる（お客さんに出るのと同じリンク。だれも払わなければお金は動かない）
+class TryLinkModal(discord.ui.Modal, title="請求リンクを作ってみる"):
+    yen = discord.ui.TextInput(label="金額（円・1〜100,000）", max_length=7, default="1")
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        n, err = core.parse_value(str(self.yen.value), 1, 100000)
+        if err:
+            return await _send(interaction, f"⚠️ 金額は {err}")
+        try:
+            res = await paypay_gateway.create_billing_link(n)
+        except paypay_gateway.PayPayError as exc:
+            return await _send(interaction, f"⚠️ 作れませんでした：{exc.message[:500]}")
+        await _send(interaction, f"🧪 **{n:,}円**の請求リンクを作りました（お客さんに出るものと同じ形です）。\n{res['link']}\n"
+                                 "開くと PayPay の支払い画面になります。払うと、本当にお店に入金されます（「📜 最近の取引」に出ます）。\n"
+                                 "試すだけなら、払わずに閉じてください（お金は動きません）。")
+
+
+async def _pp_try(ia):
+    await ia.response.send_modal(TryLinkModal())
+
+
+# ---- 🧹 管理パネルを並べ直す
+async def _tidy(ia):
+    await _thinking(ia)
+    n = await ia.client.tidy_admin(ia.channel)
+    await _send(ia, f"🧹 管理パネル {n}枚を、決まった順番で並べ直しました（"
+                    + "／".join(TITLES[k] for k in core.ADMIN_KINDS) + "）。")
+
+
+# ---- 📢 お知らせ
+class NewsModal(discord.ui.Modal, title="お知らせを書く"):
+    head = discord.ui.TextInput(label="見出し（例：年末年始の対応について）", max_length=80)
+    text = discord.ui.TextInput(label="本文", style=discord.TextStyle.paragraph, max_length=1000)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        bot = interaction.client
+        bot.settings.set("news", support.news_add(bot.settings.get("news") or [], str(self.head.value), str(self.text.value)))
+        n = await bot.refresh_panels({"news"})
+        await _send(interaction, "📢 お知らせを載せました。" if n else
+                    "📢 お知らせを保存しました。まだお知らせパネルがありません。載せたいチャンネルで `/news-setup` を1回だけ実行してください。")
+
+
+class NewsDeleteView(discord.ui.View):
+    def __init__(self, items):
+        super().__init__(timeout=600)
+        sel = discord.ui.Select(placeholder="消すお知らせを選ぶ", options=[
+            discord.SelectOption(label=(x.get("title") or "お知らせ")[:100], description=(x.get("body") or "")[:100], value=str(i))
+            for i, x in enumerate(items[:25])])
+
+        async def cb(ia: discord.Interaction):
+            await ia.response.defer(ephemeral=True, thinking=True)
+            cur = list(ia.client.settings.get("news") or [])
+            idx = int(sel.values[0])
+            if idx < len(cur) and cur[idx].get("at") == items[idx].get("at"):   # 開いた後に並びが変わっていたら消さない
+                gone = cur.pop(idx)
+                ia.client.settings.set("news", cur)
+                await ia.client.refresh_panels({"news"})
+                return await _send(ia, f"🗑 「{gone.get('title')}」を消しました。")
+            await _send(ia, "⚠️ お知らせが変わっていました。もう一度「🗑 お知らせを消す」から選んでください。")
+        sel.callback = cb
+        self.add_item(sel)
+
+
+async def _news_add(ia):
+    await ia.response.send_modal(NewsModal())
+
+
+async def _news_del(ia):
+    items = list(ia.client.settings.get("news") or [])
+    if not items:
+        return await _send(ia, "いま載せているお知らせはありません。")
+    await _send(ia, "どのお知らせを消しますか？", view=NewsDeleteView(items))
+
+
+ACTIONS.update({"pp_try": _pp_try, "tidy": _tidy, "news_add": _news_add, "news_del": _news_del})

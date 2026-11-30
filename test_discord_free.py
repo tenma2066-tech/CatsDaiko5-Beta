@@ -1523,5 +1523,65 @@ class PayPayLoginFlow(unittest.TestCase):
         self.assertTrue(L.link_ok("https://www.paypay.ne.jp/portal/oauth2/l?id=AbCd1234efgh"))
 
 
+class PayWordingNewsTidy(unittest.TestCase):
+    """支払い方法の表示（PayPay・Kyash の使える方）・お知らせパネル・管理パネルの並べ直し。"""
+
+    def test_pay_label_follows_what_is_usable(self):
+        from discord_free import bot as B
+        from discord_free import terms
+        with patch.object(core, "PAYPAY_ON", True), patch.object(core, "KYASH_ON", True):
+            self.assertEqual(core.pay_label(), "PayPay・Kyash")
+            self.assertIn("PayPay・Kyash で支払い", B.panel_text("nyanko", True))
+            self.assertIn("PayPay・Kyash でお支払い", B.buy_text(A))
+            self.assertIn("PayPay（", terms.body())
+            self.assertIn("Kyash（", terms.body())
+        with patch.object(core, "PAYPAY_ON", True), patch.object(core, "KYASH_ON", False):
+            self.assertEqual(core.pay_label(), "PayPay")
+            self.assertNotIn("Kyash（", terms.body())
+        with patch.object(core, "PAYPAY_ON", False), patch.object(core, "KYASH_ON", True):
+            self.assertEqual(core.pay_label(), "Kyash")
+            self.assertNotIn("PayPay", B.panel_text("nyanko", True))
+        self.assertNotIn("{pay_rule}", terms.body())
+
+    def test_news_keeps_latest_and_fits_embed(self):
+        from discord_free import support
+        items = []
+        for i in range(7):
+            items = support.news_add(items, f"件名{i}", "本文" * 600, now=1764500000 + i)
+        self.assertEqual([x["title"] for x in items], ["件名6", "件名5", "件名4", "件名3", "件名2"])   # 新しい順に5件
+        e = support.news_embed(items)
+        self.assertEqual(len(e.fields), 5)
+        self.assertTrue(e.fields[0].name.startswith("🆕"))
+        self.assertLessEqual(len(e), 6000)                                                    # 埋め込みの上限
+        self.assertIn("ありません", support.news_embed([]).description)
+        self.assertIn("news", core.PANEL_KINDS)
+
+    def test_tidy_replaces_admin_panels_in_order(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from discord_free import bot as B
+        tmp = tempfile.mkdtemp()
+        panels = core.PanelStore(os.path.join(tmp, "p.json"))
+        deleted, placed = [], []
+        ch = SimpleNamespace(id=55, get_partial_message=lambda mid: SimpleNamespace(delete=AsyncMock(side_effect=lambda: deleted.append(mid))))
+        for i, kind in enumerate(reversed(core.ADMIN_KINDS)):          # わざと逆順に置いてある状態
+            panels.put(panels.key_for(55, kind), 100 + i, kind)
+
+        async def place(c, kind, ready=None):
+            placed.append(kind)
+            panels.put(panels.key_for(c.id, kind), 900 + len(placed), kind)
+        fake = SimpleNamespace(panels=panels, _place=place, _drop_old_admin=AsyncMock())
+        n = asyncio.run(B.FreeBot.tidy_admin(fake, ch))
+        self.assertEqual((n, placed), (len(core.ADMIN_KINDS), list(core.ADMIN_KINDS)))
+        self.assertEqual(len(deleted), len(core.ADMIN_KINDS))
+
+    def test_new_admin_buttons_have_actions(self):
+        from discord_free import admin
+        for key in ("pp_try", "tidy", "news_add", "news_del"):
+            self.assertIn(key, admin.ACTIONS)
+
+
 if __name__ == "__main__":
     unittest.main()

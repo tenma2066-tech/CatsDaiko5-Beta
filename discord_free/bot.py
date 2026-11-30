@@ -32,7 +32,7 @@ log = logging.getLogger("discord_free")
 VIEW_TIMEOUT = 900
 DENIED = "この操作は管理者だけができます。"
 BLOCKED_MSG = "現在ご利用いただけません。ご不明な点は「🎫 チケット」から管理者にお問い合わせください。"
-PAID_SOON = "💳 この注文は **{amount:,}円** です。Kyash での支払いは**準備中**です（もうすぐ対応します）。\n100円以内の注文なら、1日1回まで無料で試せます。"
+PAID_SOON = "💳 この注文は **{amount:,}円** です。有料のお支払いは**準備中**です（もうすぐ対応します）。\n100円以内の注文なら、1日1回まで無料で試せます。"
 
 
 def _options(keys, label_of, limit=25):
@@ -46,7 +46,7 @@ def panel_text(game: str, kyash_ready: bool) -> str:
         return (f"## {core.GAME_LABELS[game]}｜代行\n"
                 "# ⏸ ただいま受付を一時停止しています\n"
                 + (admin_ops.paused_message() or "再開までお待ちください。再開したら、このパネルでお知らせします。"))
-    paid = ("・それを超える注文・2回目以降は **Kyash" + ("・PayPay" if core.PAYPAY_ON else "") + " で支払い**" if kyash_ready
+    paid = (f"・それを超える注文・2回目以降は **{core.pay_label()} で支払い**" if kyash_ready
             else "・それを超える注文・2回目以降は有料（お支払いは準備中）")
     return (f"## {core.GAME_LABELS[game]}｜代行\n"
             "「🎮 注文する」を押すと、**あなたにしか見えない画面**でメニューを選べます（スレッドは作りません）。\n"
@@ -223,7 +223,7 @@ BUY_ITEMS = (("once", "🎫 1回無料チケット"), ("period", "📅 期間チ
 def buy_text(A) -> str:
     from pricing import SUPPORT_COUPON_PCT, SUPPORT_MAX, SUPPORT_MIN, TICKET_MAX_DAYS, TICKET_ONCE_DAYS, ticket_period_price
     P = A.PRICES
-    return ("## 🛒 チケット・支援の購入（Kyash でお支払い）\n"
+    return (f"## 🛒 チケット・支援の購入（{core.pay_label()} でお支払い）\n"
             f"・🎫 **1回無料チケット**：{P['ticket_once']:,}円（どのメニューでも1回0円・{TICKET_ONCE_DAYS}日有効）\n"
             f"・📅 **期間チケット**：1日 {ticket_period_price(1):,}円〜（{TICKET_MAX_DAYS}日まで）・無制限 {ticket_period_price(0):,}円"
             "（期間中は何度でも0円）\n"
@@ -887,6 +887,13 @@ class FreeBot(discord.Client):
                 return await interaction.response.send_message(DENIED, ephemeral=True)
             await self.place_panel(interaction, "shop", "購入パネル")
 
+        @self.tree.command(name="news-setup", description="お知らせパネルを、いまのチャンネルに置く（管理者だけ）")
+        async def news_setup(interaction: discord.Interaction):
+            if interaction.user.id not in self.cfg.owners:
+                return await interaction.response.send_message(DENIED, ephemeral=True)
+            await self.place_panel(interaction, "news", "お知らせパネル",
+                                   note="\n書く・消すは、管理パネル「📡 対応状況・システム」の「📢 お知らせ」からできます。")
+
         @self.tree.command(name="status-setup", description="対応状況の表示を、いまのチャンネルに置く（管理者だけ）")
         async def status_setup(interaction: discord.Interaction):
             if interaction.user.id not in self.cfg.owners:
@@ -932,6 +939,8 @@ class FreeBot(discord.Client):
             return QA_PANEL_TEXT, QAPanel()
         if kind == "record":
             return "", RecordPanel()   # 中身は埋め込み（panel_embed）
+        if kind == "news":
+            return "", None            # 中身は埋め込み（panel_embed）
         if kind == "verify":
             if self.settings.get("verify_external", False):   # 認証はベッドロック → こちらは案内と利用規約だけ
                 return support.VERIFY_TEXT_EXTERNAL, support.TermsOnlyPanel()
@@ -946,6 +955,8 @@ class FreeBot(discord.Client):
         """埋め込みで見せるパネル（いまは実績パネルだけ）。それ以外は None。"""
         if kind == "record":
             return await asyncio.to_thread(record_embed)
+        if kind == "news":
+            return support.news_embed(self.settings.get("news") or [])
         return None
 
     async def _place(self, ch, kind: str, ready: bool | None = None) -> str:
@@ -964,6 +975,22 @@ class FreeBot(discord.Client):
         msg = await ch.send(text or None, embed=embed, view=view)
         self.panels.put(key, msg.id, kind)
         return "placed"
+
+    async def tidy_admin(self, ch) -> int:
+        """管理パネルを、決まった順番で並べ直す（古いものを消して、上から順に置き直す）。戻り値は置いた枚数。"""
+        await self._drop_old_admin(ch)
+        for kind in core.ADMIN_KINDS:
+            key = self.panels.key_for(ch.id, kind)
+            old = self.panels.get(key)
+            if old:
+                try:
+                    await ch.get_partial_message(old["message"]).delete()
+                except discord.HTTPException:
+                    pass
+                self.panels.drop(key)
+        for kind in core.ADMIN_KINDS:
+            await self._place(ch, kind)
+        return len(core.ADMIN_KINDS)
 
     async def _drop_old_admin(self, ch) -> bool:
         """前の1枚の管理パネル（種類 "admin"）があれば消して忘れる。"""
@@ -1427,7 +1454,7 @@ class FreeBot(discord.Client):
         if state == "unpaid":
             amount = int(o.get("amount") or 0)
             return await self._reply(interaction, 
-                f"まだお支払いが確認できていません（{amount:,}円）。Kyashのリンクを貼ってください。",
+                f"まだお支払いが確認できていません（{amount:,}円）。下のボタンからお支払いください。",
                 ephemeral=True, view=PayView(self, order_id, amount))
         if state == "dead":
             self.active.pop(interaction.user.id, None)
