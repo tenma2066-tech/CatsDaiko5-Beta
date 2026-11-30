@@ -642,6 +642,41 @@ class KyashLinkModal(discord.ui.Modal, title="Kyash の送金リンク"):
                                             ephemeral=True, view=PayView(self.bot, self.order, self.amount, self.body))
 
 
+ORDER_STATE_JA = {"unpaid": "💳 お支払い待ち", "paying": "⏳ 確認中", "hold": "⏳ 保留中", "paid": "🔁 実行待ち・やり直し可",
+                  "starting": "⚙️ 開始中", "started": "⚙️ 実行中", "done": "✅ 完了", "dead": "⚠️ 要確認"}
+
+
+def retry_view(bot: "FreeBot", order_id: str) -> discord.ui.View:
+    v = discord.ui.View(timeout=3600)
+    b = discord.ui.Button(label="🔁 もう一度実行する（お支払いは不要）", style=discord.ButtonStyle.success)
+
+    async def cb(ia: discord.Interaction):
+        await bot.retry_order(ia, order_id)
+    b.callback = cb
+    v.add_item(b)
+    return v
+
+
+class MyOrdersView(discord.ui.View):
+    """自分の最近の注文（新しい順）。選ぶと、その注文の状況・結果を見せる。"""
+
+    def __init__(self, bot: "FreeBot", rows: list[dict]):
+        super().__init__(timeout=900)
+        opts = []
+        for r in rows[:25]:
+            when = time.strftime("%m/%d %H:%M", time.localtime(r["created"]))
+            pay = "無料" if not r["amount"] else f"{r['amount']:,}円"
+            opts.append(discord.SelectOption(label=f"{when}｜{ORDER_STATE_JA.get(r['state'], r['state'])}｜{pay}"[:100],
+                                             description=(r["summary"] or "（内容なし）")[:100], value=r["order"]))
+        sel = discord.ui.Select(placeholder="見たい注文を選ぶ", options=opts)
+
+        async def cb(ia: discord.Interaction):
+            bot.active[ia.user.id] = ("order", sel.values[0])
+            await bot.render_order(ia, sel.values[0])
+        sel.callback = cb
+        self.add_item(sel)
+
+
 # ---- 状況（押して引き出す。job でも order でも見られる）
 class StatusView(discord.ui.View):
     def __init__(self, bot: "FreeBot"):
@@ -904,6 +939,7 @@ class FreeBot(discord.Client):
         if not await asyncio.to_thread(self.free.kyash_ready):
             return await interaction.followup.send("いまは Kyash でのお支払いを受け付けていません。少し時間をおいてお試しください。", ephemeral=True)
         uid, shop = interaction.user.id, self.free.shop
+        self.free.remember(uid)
         make = {"once": lambda: shop.ticket_once(uid), "period": lambda: shop.ticket_period(uid, value),
                 "support": lambda: shop.support(uid, value), "source": lambda: shop.source(uid)}[key]
         created = await asyncio.to_thread(make)
@@ -1191,13 +1227,34 @@ class FreeBot(discord.Client):
 
     # ---- 状況の表示（本人だけ・押して引き出す）
     async def show_my_status(self, interaction: discord.Interaction):
-        active = self.active.get(interaction.user.id)
-        if not active:
-            return await interaction.response.send_message("いま進行中の注文はありません。", ephemeral=True)
-        kind, ident = active
-        if kind == "order":
-            return await self.render_order(interaction, ident)
-        await self.render_job(interaction, ident)
+        uid = interaction.user.id
+        active = self.active.get(uid)
+        if active:
+            kind, ident = active
+            if kind == "order":
+                return await self.render_order(interaction, ident)
+            return await self.render_job(interaction, ident)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        rows = [r for r in await asyncio.to_thread(self.free.recent_orders, uid, 10) if r["state"] in ORDER_STATE_JA]
+        if not rows:
+            return await interaction.followup.send("いま進行中・最近の注文はありません（完了から日数がたった注文は表示されません）。",
+                                                   ephemeral=True)
+        await interaction.followup.send("📜 **あなたの最近の注文**です。選ぶと、状況や結果をもう一度表示します。", ephemeral=True,
+                                        view=MyOrdersView(self, rows))
+
+    async def retry_order(self, interaction: discord.Interaction, order_id: str):
+        """支払い済み（または無料）で、前回止まった注文を、払い直さずにもう一度実行する。"""
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        uid = interaction.user.id
+        kind, job, msg, _data = await asyncio.to_thread(self.free.retry, uid, order_id)
+        if kind == "done" and job:
+            self.active[uid] = ("job", job)
+            return await interaction.followup.send("🔁 もう一度実行を始めました（お支払いはそのままです）。「🔄 状況を見る」で確認してください。",
+                                                   ephemeral=True, view=StatusView(self))
+        if kind == "done":
+            self.active[uid] = ("order", order_id)
+            return await interaction.followup.send("🔁 受け付けました。「🔄 状況を見る」で確認してください。", ephemeral=True, view=StatusView(self))
+        await interaction.followup.send(f"⚠️ {msg}\n少し待ってからもう一度押すか、「🎫 チケット」で管理者にご相談ください。", ephemeral=True)
 
     async def _reply(self, interaction: discord.Interaction, content: str, **kw):
         """先に defer していれば followup、まだなら普通の返事（どちらも本人だけに見える）。"""
@@ -1220,10 +1277,14 @@ class FreeBot(discord.Client):
         if state == "done" and isinstance(o.get("result"), dict) and (o["result"].get("coupon") or o["result"].get("product")):
             self.active.pop(interaction.user.id, None)
             return await self.send_product(interaction, order_id, o["result"])
+        if state == "paid":
+            return await self._reply(interaction,
+                "💡 この注文は、お支払い済み（または無料）で、まだ実行していないか、前回うまくいかなかった注文です。\n"
+                "払い直しは不要です。下のボタンで、同じ内容でもう一度実行できます。", ephemeral=True, view=retry_view(self, order_id))
         if state == "done":
             self.active.pop(interaction.user.id, None)
             res = o.get("result") or {}
-            secret = core.result_text({"result": res}) if res else "完了しました。"
+            secret = (core.result_text({"result": res}) if res else "完了しました。") + core.coupon_line(o)
             shop = "tsum" if o.get("tsum") else "puni" if o.get("puni") else "nyanko"
             head, v = await self.result_view(interaction.user.id, "dc:" + order_id, shop, secret, must_review=bool(res))
             return await self._reply(interaction, head, ephemeral=True, view=v)
@@ -1245,9 +1306,13 @@ class FreeBot(discord.Client):
             await interaction.response.defer(ephemeral=True, thinking=True)   # 3秒以内に返事
         st = await asyncio.to_thread(self.free.status, interaction.user.id, job_id)
         if st is None:
+            o = await asyncio.to_thread(self.free.order_of_job, job_id)
+            if o:   # 実行の記録は消えたが、注文は残っている（再起動など）→ 注文から見せる
+                self.active[interaction.user.id] = ("order", o["order"])
+                return await self.render_order(interaction, o["order"])
             self.active.pop(interaction.user.id, None)
-            return await self._reply(interaction, 
-                "見つかりませんでした（終了したか、サーバーが再起動した可能性）。パネルからやり直してください。", ephemeral=True)
+            return await self._reply(interaction,
+                "見つかりませんでした（終了したか、サーバーが再起動した可能性）。「🔄 自分の状況」から最近の注文を選んでください。", ephemeral=True)
         status = st.get("status")
         cap = st.get("captcha") or {}
         if status in ("running", "queued") and cap.get("id"):
@@ -1264,10 +1329,11 @@ class FreeBot(discord.Client):
         if status in ("done", "cancelled", "error") or core.has_delivery(st):
             self.active.pop(interaction.user.id, None)
             owner = self.free_jobs.pop(job_id, None)
+            o = await asyncio.to_thread(self.free.order_of_job, job_id)
             if status == "done" or core.has_delivery(st):
                 shop = st.get("mode") if st.get("mode") in ("tsum", "puni") else "nyanko"
-                head, v = await self.result_view(interaction.user.id, "dc:" + job_id, shop, core.result_text(st),
-                                                 must_review=status == "done")
+                head, v = await self.result_view(interaction.user.id, "dc:" + job_id, shop,
+                                                 core.result_text(st) + core.coupon_line(o), must_review=status == "done")
                 if status != "done":
                     head = "⚠️ 途中で止まりましたが、受け取れる情報があります。"
                 return await self._reply(interaction, head, ephemeral=True, view=v)
@@ -1275,7 +1341,12 @@ class FreeBot(discord.Client):
             if owner is not None and not self.free.unlimited(owner):   # 無料で始めて何も渡せなかった → 今日の1回を戻す
                 self.free.store.give_back(owner)
                 note = "\n今回は回数に数えていません。もう一度お試しいただけます。"
-            return await self._reply(interaction, f"❌ 実行できませんでした。\n理由：{str(st.get('error') or '不明')[:400]}{note}", ephemeral=True)
+            kw = {}
+            if o and o["state"] in ("paid", "started", "starting") and int(o["amount"]) > 0:   # 払ってもらった注文はやり直せる
+                kw["view"] = retry_view(self, o["order"])
+                note += "\nお支払いはそのまま有効です。下のボタンで、払い直さずにもう一度実行できます。"
+            return await self._reply(interaction, f"❌ 実行できませんでした。\n理由：{str(st.get('error') or '不明')[:400]}{note}",
+                                     ephemeral=True, **kw)
         # まだ実行中
         step, total = int(st.get("step") or 0), int(st.get("total") or 1)
         fill = round(10 * step / max(total, 1))
@@ -1293,7 +1364,8 @@ def start(app_module) -> threading.Thread | None:
     if not cfg:
         return None
     base = os.environ.get("PAYPAY_DATA_DIR", "instance/paypay")
-    free = core.Free(app_module, core.DailyStore(os.path.join(base, "discord_free.json")), cfg.owners)
+    free = core.Free(app_module, core.DailyStore(os.path.join(base, "discord_free.json")), cfg.owners,
+                     core.UserIndex(os.path.join(base, "discord_free_users.json")))
     panels = core.PanelStore(os.path.join(base, "discord_free_panels.json"))
     tickets = support.TicketStore(os.path.join(base, "discord_free_tickets.json"))
     settings = support.Settings(os.path.join(base, "discord_free_settings.json"))

@@ -72,6 +72,7 @@ class OrdersView(discord.ui.View):
         _btn(self, "🧾 最近の注文", "free:adm:recent", "recent", discord.ButtonStyle.primary)
         _btn(self, "💰 売上", "free:adm:sales", "sales", discord.ButtonStyle.success)
         _btn(self, "⏸ 受付の停止・再開", "free:adm:pause", "pause", discord.ButtonStyle.danger)
+        _btn(self, "🛠 注文を操作", "free:adm:order", "order", discord.ButtonStyle.success)
 
 
 class UsersView(discord.ui.View):
@@ -615,3 +616,121 @@ TITLES["admin_prices"] = "💴 料金・割引"
 VIEWS["admin_prices"] = PricesView
 ACTIONS.update({"price_list": _price_list, "price_edit": _price_edit, "price_sale": _price_sale, "price_min": _price_min,
                 "price_off": _price_off, "price_free": _price_free})
+
+
+# ================================================================ 🛠 注文を操作（🧾 注文・売上の中）
+ORDER_STATES = {"unpaid": "💳 お支払い待ち", "paying": "⏳ 確認中", "hold": "⏳ 保留中", "paid": "🔁 支払い済み・実行待ち",
+                "starting": "⚙️ 開始中", "started": "⚙️ 実行中", "done": "✅ 完了", "dead": "⚠️ 要確認（停止）"}
+
+
+def order_detail(bot, oid: str) -> str:
+    o = bot.free.order(oid)
+    if not o:
+        return "注文が見つかりません（期限切れで消えた可能性）。"
+    when = datetime.datetime.fromtimestamp(o["created"], core.JST).strftime("%Y/%m/%d %H:%M")
+    shop = {"tsum": "🟢 ツムツム", "puni": "👻 ぷにぷに"}.get(o["shop"], "🐱 にゃんこ" if not o["product"] else SHOP_JA.get(o["product"], o["product"]))
+    lines = [f"**注文番号**：`{oid}`",
+             f"**状態**：{ORDER_STATES.get(o['state'], o['state'])}" + ("（前回止まった・やり直し可）" if o["retry"] else ""),
+             f"**日時**：{when}", f"**部門**：{shop}",
+             "**金額**：" + ("🎁 無料" if not o["amount"] else f"{o['amount']:,}円") + (f"（{o['pay']}）" if o["pay"] else ""),
+             "**お客さん**：" + (f"<@{o['user']}>" if o["user"] else "不明（この仕組みを入れる前の注文など）"),
+             f"**内容**：{o['summary'][:300] or '（なし）'}"]
+    if o["diag"]:
+        lines.append(f"**メモ**：{o['diag'][:200]}")
+    if o["coupon_issued"]:
+        lines.append(f"**発行したクーポン**：`{o['coupon_issued']}`")
+    return "\n".join(lines)
+
+
+def _do_order(bot, action: str, oid: str) -> str:
+    """お店の本体の処理（Web の管理画面と同じ）を呼ぶ。返り値は結果の一言。"""
+    A = bot.free.A
+    with A.app.test_request_context("/"):   # 本体の処理は Flask の応答（jsonify）を使うので、その文脈を用意する
+        if action == "start":
+            with A._orders_lock:
+                o = A._orders.get(oid)
+            if not o or o["state"] != "paid":
+                return "この注文は支払い済みではありません。"
+            resp = A._start_paid_order(o)
+            rc = resp[1] if isinstance(resp, tuple) else 200
+            A._persist_orders()
+            return "▶️ 実行を開始しました。" if rc == 200 else "いま待機枠がいっぱいです。少し待ってからもう一度押してください。"
+        if action == "recheck":
+            r = A._recheck_and_start(oid, "admin")
+            return {"started": "🔁 入金を確認できたので、実行を開始しました。",
+                    "paid": "🔁 入金を確認しました（支払い済み）。待機枠がいっぱいのため、あとで「▶️ 実行を開始」を押してください。",
+                    "skip": "この注文は確認し直せません（送金リンクがない、または開始済み）。"}.get(
+                r, f"まだ入金を確認できません（{r}）。Kyash アプリで着金を確認できたときだけ「✅ 入金済みにして開始」を押してください。")
+        return A._admin_change_order({"paid": "order_paid", "hold": "order_hold", "dead": "order_dead"}[action], oid)
+
+
+class OrderPickView(discord.ui.View):
+    """最近の注文（全員分・新しい順）から1件選ぶ。"""
+
+    def __init__(self, bot):
+        super().__init__(timeout=900)
+        rows = bot.free.recent_orders(None, 25)
+        opts = []
+        for r in rows:
+            when = datetime.datetime.fromtimestamp(r["created"], core.JST).strftime("%m/%d %H:%M")
+            pay = "無料" if not r["amount"] else f"{r['amount']:,}円"
+            opts.append(discord.SelectOption(label=f"{when}｜{ORDER_STATES.get(r['state'], r['state'])}｜{pay}"[:100],
+                                             description=(r["summary"] or "（内容なし）")[:100], value=r["order"]))
+        if not opts:
+            opts = [discord.SelectOption(label="注文はまだありません", value="-")]
+        sel = discord.ui.Select(placeholder="操作する注文を選ぶ（新しい順に25件）", options=opts)
+
+        async def cb(ia: discord.Interaction):
+            if not _guard(ia):
+                return await ia.response.send_message(DENIED, ephemeral=True)
+            if sel.values[0] == "-":
+                return await ia.response.send_message("注文はまだありません。", ephemeral=True)
+            await ia.response.send_message(embed=_order_embed(ia.client, sel.values[0]), view=OrderActionsView(ia.client, sel.values[0]),
+                                           ephemeral=True)
+        sel.callback = cb
+        self.add_item(sel)
+
+
+def _order_embed(bot, oid: str) -> discord.Embed:
+    return discord.Embed(title="🛠 注文の詳細", description=order_detail(bot, oid), color=0x5865F2)
+
+
+ORDER_BUTTONS = (("paid", "✅ 入金済みにして開始", discord.ButtonStyle.success, ("unpaid", "hold", "dead", "paying")),
+                 ("recheck", "🔁 入金を確認し直す", discord.ButtonStyle.primary, ("unpaid", "hold", "dead")),
+                 ("start", "▶️ 実行を開始", discord.ButtonStyle.success, ("paid",)),
+                 ("hold", "⏸ 保留に戻す", discord.ButtonStyle.secondary, ("dead", "paid", "unpaid")),
+                 ("dead", "🛑 停止（要確認にする）", discord.ButtonStyle.danger, ("unpaid", "hold", "paid")))
+
+
+class OrderActionsView(discord.ui.View):
+    """その注文の状態でできる操作だけを出す。"""
+
+    def __init__(self, bot, oid: str):
+        super().__init__(timeout=900)
+        o = bot.free.order(oid) or {}
+        for action, label, style, states in ORDER_BUTTONS:
+            if o.get("state") not in states:
+                continue
+            if action == "recheck" and not o.get("pay"):
+                continue   # 送金リンクがない注文は確認し直せない
+            b = discord.ui.Button(label=label, style=style)
+            b.callback = self._mk(action, oid)
+            self.add_item(b)
+
+    @staticmethod
+    def _mk(action, oid):
+        async def cb(ia: discord.Interaction):
+            if not _guard(ia):
+                return await ia.response.send_message(DENIED, ephemeral=True)
+            await ia.response.defer(ephemeral=True, thinking=True)
+            msg = await asyncio.to_thread(_do_order, ia.client, action, oid)
+            await ia.followup.send(msg, embed=_order_embed(ia.client, oid), view=OrderActionsView(ia.client, oid), ephemeral=True)
+            await ia.client.refresh_panels({"admin_orders"})
+        return cb
+
+
+async def _order(ia):
+    await _send(ia, "操作する注文を選んでください。", view=OrderPickView(ia.client))
+
+
+ACTIONS["order"] = _order

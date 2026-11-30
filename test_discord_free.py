@@ -1164,5 +1164,93 @@ class PricesPanel(unittest.TestCase):
         asyncio.run(run())
 
 
+class OrdersRecallRetryAdmin(ThroughApp):
+    """やり直し・クーポンの案内・最近の注文・管理者の注文操作（お店の /run・台帳を本物で通す）。"""
+
+    def setUp(self):
+        super().setUp()
+        self.fail_next = False
+        orig = A._launch_job
+
+        def launch(job_id, job, arguments, slot, transfer_key):
+            orig(job_id, job, arguments, slot, transfer_key)
+            if self.fail_next:
+                job.update(status="error", result=None, error="ログインできませんでした")
+        self.p2 = patch.object(A, "_launch_job", launch)
+        self.p2.start()
+        self.free.users = core.UserIndex(os.path.join(self.tmp.name, "users.json"))
+
+    def tearDown(self):
+        self.p2.stop()
+        super().tearDown()
+
+    def _paid_order(self, uid, email):
+        q = self.free.quote(uid, core.tsum_body("line", ["tsum_all_lv"], email, "pw"))   # 300円の未払い注文
+        self.assertTrue(q.ok, q.error)
+        with A._orders_lock:
+            A._orders[q.order]["state"] = "paid"                                     # Kyash で払った扱い
+        return q.order
+
+    def test_retry_failed_paid_order_without_paying_again(self):
+        oid = self._paid_order(U1, "a@example.com")
+        self.fail_next = True
+        kind, job, msg, _ = self.free.retry(U1, oid)                                  # 1回目：実行に入るが失敗
+        self.assertEqual(kind, "done", msg)
+        A._active_transfers.clear()                                                  # 本物の実行は終わると「実行中」の印を外す
+        A._reconcile_orders()
+        o = self.free.order(oid)
+        self.assertEqual((o["state"], o["runnable"]), ("paid", True))                 # 支払いは有効のまま・やり直し可
+        self.assertIsNone(A._orders[oid].get("job_id"))                              # お店は注文からジョブの番号を消す…
+        self.assertEqual(self.free.order_of_job(job)["order"], oid)                   # …それでも、始めた時の控えから注文を探せる
+        self.fail_next = False
+        kind, job2, msg, _ = self.free.retry(U1, oid)                                 # 払い直さずにもう一度
+        self.assertEqual(kind, "done", msg)
+        self.assertTrue(job2 and job2 != job)
+        self.assertEqual(self.free.retry(U2, oid)[0], "error")                         # ほかの人はやり直せない
+
+    def test_recent_orders_are_per_user_and_users_are_remembered(self):
+        self._paid_order(U1, "a@example.com")
+        self._paid_order(U2, "b@example.com")
+        mine = self.free.recent_orders(U1)
+        self.assertEqual(len(mine), 1)
+        self.assertEqual(mine[0]["user"], U1)
+        self.assertEqual(len(self.free.recent_orders(None)), 2)                       # 管理者用：全員分
+        again = core.UserIndex(self.free.users.path)                                 # 再起動しても、だれの注文か分かる
+        self.assertEqual(again.get(self.free.shop.owner_of(U2)), U2)
+
+    def test_coupon_line(self):
+        self.assertEqual(core.coupon_line(None), "")
+        self.assertEqual(core.coupon_line({"coupon_issued": None}), "")
+        line = core.coupon_line({"coupon_issued": "NK-AAAA-BBBB"})
+        self.assertIn("NK-AAAA-BBBB", line)
+        self.assertIn("10%引き", line)
+
+    def test_admin_order_actions(self):
+        from types import SimpleNamespace
+
+        from discord_free import admin
+        bot = SimpleNamespace(free=self.free)
+        q = self.free.quote(U1, core.tsum_body("line", ["tsum_all_lv"], "a@example.com", "pw"))
+        detail = admin.order_detail(bot, q.order)
+        self.assertIn(f"<@{U1}>", detail)                                              # だれの注文か
+        self.assertIn("お支払い待ち", detail)
+        msg = admin._do_order(bot, "paid", q.order)                                      # 着金を確認できた → 入金済みにして開始
+        self.assertIn("実行を開始", msg)
+        self.assertEqual(self.launched[-1][0], "tsum")
+        q2 = self.free.quote(U2, core.tsum_body("line", ["tsum_all_lv"], "b@example.com", "pw"))
+        self.assertIn("更新", admin._do_order(bot, "dead", q2.order))                    # 停止（要確認）
+        self.assertEqual(self.free.order(q2.order)["state"], "dead")
+        self.assertIn("支払い済みではありません", admin._do_order(bot, "start", q2.order))
+        self.assertIn("確認し直せません", admin._do_order(bot, "recheck", q2.order))      # 送金リンクがない注文
+        import asyncio
+
+        async def views():
+            labels = [b.label for b in admin.OrderActionsView(bot, q2.order).children]
+            self.assertIn("✅ 入金済みにして開始", labels)
+            self.assertNotIn("🔁 入金を確認し直す", labels)                               # 送金リンクがないので出さない
+            self.assertTrue(admin.OrderPickView(bot).children[0].options)
+        asyncio.run(views())
+
+
 if __name__ == "__main__":
     unittest.main()

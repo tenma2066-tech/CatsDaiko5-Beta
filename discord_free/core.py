@@ -96,6 +96,41 @@ ADMIN_KINDS = ("admin_orders", "admin_users", "admin_server", "admin_info", "adm
 PANEL_KINDS = GAMES + ("ticket", "admin", "status", "shop", "record", "verify", "qa") + ADMIN_KINDS   # "admin" は前の1枚（起動時に4枚へ置き換える）
 
 
+class UserIndex:
+    """お店の「利用者」（Discord ID から作った記号）→ Discord のユーザーID。管理者が注文を見たとき、だれの注文か分かるように。
+    path が None なら覚えるだけ（保存しない）。ファイルは権限600。"""
+
+    def __init__(self, path: str | None = None):
+        self.path = path
+        self._lock = threading.Lock()
+        self._data: dict[str, int] = {}
+        if path:
+            try:
+                with open(path, encoding="utf-8") as f:
+                    raw = json.load(f)
+                if isinstance(raw, dict):
+                    self._data = {str(k): int(v) for k, v in raw.items() if str(v).isdigit()}
+            except (OSError, ValueError):
+                pass
+
+    def put(self, owner: str, uid: int) -> None:
+        with self._lock:
+            if self._data.get(owner) == int(uid):
+                return
+            self._data[owner] = int(uid)
+            if self.path:
+                os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+                tmp = self.path + ".tmp"
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump(self._data, f)
+                os.replace(tmp, self.path)
+
+    def get(self, owner: str) -> int | None:
+        with self._lock:
+            return self._data.get(str(owner))
+
+
 class PanelStore:
     """置いたパネル（キー → メッセージID・種類）。再起動のたびに最新の文章へ書き換えるために覚えておく。
     キーはチャンネルID（1チャンネル1枚）。管理パネルだけは「チャンネルID#種類」で、同じチャンネルに複数枚置ける。"""
@@ -266,11 +301,57 @@ class Quote:
 
 
 class Free:
-    def __init__(self, app_module, store: DailyStore, owners=()):
+    def __init__(self, app_module, store: DailyStore, owners=(), users: UserIndex | None = None):
         self.A = app_module
         self.shop = Shop(app_module)     # 利用者の同一性・セッションの作り方はお店の Discord と共通
         self.store = store
         self.owners = set(owners)
+        self.users = users or UserIndex()
+        self._job_order: dict[str, str] = {}   # ジョブ → 注文。失敗すると、お店は注文からジョブの番号を消すので、始めた時に控える
+
+    def remember(self, user_id: int) -> None:
+        self.users.put(self.shop.owner_of(user_id), user_id)
+
+    # ---- 注文を見る・やり直す（同じプロセスなので、お店の注文の一覧を直接読む）
+    def _public(self, oid: str, o: dict) -> dict:
+        lc = str(o.get("link_code") or "")
+        return {"order": oid, "state": o.get("state"), "amount": int(o.get("amount") or 0), "created": float(o.get("created") or 0),
+                "summary": str(o.get("summary") or ""), "diag": str(o.get("diag") or ""), "retry": bool(o.get("retry")),
+                "coupon_issued": o.get("coupon_issued"), "job_id": o.get("job_id"), "result": o.get("result"),
+                "pay": "Kyash" if lc.startswith("ky:") else ("PayPay" if lc else ""), "product": (o.get("product") or {}).get("type"),
+                "runnable": o.get("state") == "paid" and o.get("arguments") is not None,
+                "user": self.users.get(o.get("owner", "")), "shop": (o.get("job") or {}).get("mode")}
+
+    def order(self, oid: str) -> dict | None:
+        with self.A._orders_lock:
+            o = self.A._orders.get(oid)
+            return self._public(oid, dict(o)) if o else None
+
+    def order_of_job(self, job_id: str) -> dict | None:
+        with self.A._orders_lock:
+            hit = next(((k, dict(v)) for k, v in self.A._orders.items() if v.get("job_id") == job_id), None)
+        if hit:
+            self._job_order[job_id] = hit[0]
+            return self._public(*hit)
+        oid = self._job_order.get(job_id)   # 失敗して注文からジョブの番号が消えた後でも、控えから探す
+        return self.order(oid) if oid else None
+
+    def _track(self, job_id: str) -> None:
+        if job_id:
+            self.order_of_job(job_id)
+
+    def recent_orders(self, user_id: int | None = None, limit: int = 10) -> list[dict]:
+        """新しい順。user_id を渡すとその人の注文だけ（自分で消したもの・期限切れは除く）。"""
+        owner = self.shop.owner_of(user_id) if user_id is not None else None
+        with self.A._orders_lock:
+            rows = [(k, dict(v)) for k, v in self.A._orders.items()
+                    if (owner is None or v.get("owner") == owner) and not v.get("hidden_by_owner")]
+        rows.sort(key=lambda kv: -float(kv[1].get("created") or 0))
+        return [self._public(k, v) for k, v in rows[:limit]]
+
+    def retry(self, user_id: int, oid: str) -> tuple[str, str, str, dict]:
+        """支払い済み（または無料）でまだ実行していない・前回止まった注文を、払い直さずにもう一度実行する（ウェブと同じ）。"""
+        return self.pay(user_id, oid, "")
 
     def unlimited(self, user_id: int) -> bool:
         return user_id in self.owners
@@ -294,6 +375,7 @@ class Free:
 
     # 未払い注文を作って金額をもらう（Kyash 支払い＝第2段で使う。検査もここで通る）。
     def quote(self, user_id: int, body: dict) -> Quote:
+        self.remember(user_id)
         s, d, _ = self.shop._call(user_id, "post", "/run", body)
         if s != 200:
             return Quote(False, error=str(d.get("error") or "注文を受け付けられませんでした。"))
@@ -325,6 +407,7 @@ class Free:
             return None, "無料クーポンを発行できませんでした。少し待ってからお試しください。"
         q = self.quote(user_id, with_coupon(body, code))
         if q.ok and q.job:
+            self._track(q.job)
             return q.job, ""
         if limited:
             self.store.give_back(user_id)      # 実行に入れなかった回は数えない
@@ -348,9 +431,11 @@ class Free:
     def pay(self, user_id: int, order: str, link: str) -> tuple[str, str, str, dict]:
         """Kyash の送金リンクで支払う。戻り値 (kind, job, message, data)。kind: done/waiting/error。
         代行は data に job、チケット・支援・ソースは data に result（クーポンコード・ダウンロード可）が入る。"""
+        self.remember(user_id)
         r = self.shop.submit_link(user_id, order, link)
         data = dict(r.data or {})
         if r.kind == "done":
+            self._track(str(data.get("job") or ""))
             return "done", str(data.get("job") or ""), "", data
         if r.kind == "waiting":
             return "waiting", "", r.message or "入金を確認しています。", data
@@ -405,6 +490,15 @@ def result_text(st: dict) -> str:
         if lines:
             parts.append("**結果**\n" + "\n".join(f"・{x}" for x in list(lines)[:20]))
     return "\n\n".join(parts) or "完了しました（お渡しする情報はありません）。"
+
+
+def coupon_line(o: dict | None) -> str:
+    """完了した注文で発行された「次回10%引き」のクーポン（200円以上の購入。お店の本体が完了時に発行する）。"""
+    code = (o or {}).get("coupon_issued")
+    if not code:
+        return ""
+    return (f"\n\n🎟 **次回使える10%引きクーポン**：`{code}`\n"
+            "（200円以上の注文で1回・30日。支払い画面の「🎟 クーポンを使う」で使えます）")
 
 
 def has_delivery(st: dict) -> bool:
