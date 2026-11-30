@@ -131,6 +131,18 @@ def send_backup() -> str:
 _state = {"last_backup": 0.0, "last_result": "", "started": False}
 
 
+def _stamp() -> Path:
+    return Path(os.environ.get("PAYPAY_DATA_DIR", "instance/paypay")) / ".maclink_last_backup"
+
+
+def _load_last() -> float:
+    """前回バックアップを送った時刻（再起動しても覚えておく。再起動のたびに送ると、古いバックアップが押し出されるため）。"""
+    try:
+        return float(_stamp().read_text().strip() or 0)
+    except (OSError, ValueError):
+        return 0.0
+
+
 def start(info_fn, handoff_fn=None) -> None:
     """見張りへの送信を、別スレッドで動かす（設定が無ければ何もしない）。info_fn は heartbeat に添える状態（dict）。"""
     global _handoff_fn
@@ -147,8 +159,14 @@ def start(info_fn, handoff_fn=None) -> None:
             except Exception:  # noqa: BLE001
                 info = {}
             send_heartbeat(info)
+            if not _state["last_backup"]:
+                _state["last_backup"] = _load_last()
             if time.time() - _state["last_backup"] > BACKUP_EVERY:
                 _state["last_backup"] = time.time()
+                try:
+                    _stamp().write_text(str(_state["last_backup"]))
+                except OSError:
+                    pass
                 try:
                     _state["last_result"] = send_backup()
                 except Exception as exc:  # noqa: BLE001
