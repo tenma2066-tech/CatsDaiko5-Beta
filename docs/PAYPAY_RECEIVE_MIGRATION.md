@@ -286,6 +286,10 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-12-01（PayPay の残高の内訳）
+- 「💴 残高」を内訳つきに：合計（ポイント込み）・送金できる額・出金できる額・PayPay マネー・マネーライト・ポイント・期間限定ポイント・付与待ち
+  （`mobile_balance_detail`。getBalanceInfo の walletSummary／walletDetail。本物で8項目とも読めた）。
+
 ### 2026-12-01（PayPay の操作を Mac で：送金リンク・送金・出金・受け取り・明細）
 - 理由：iPhone で PayPay にログインするとセッションが競合して Mac 側が切れる（オーナー）。ふだんの操作を Mac（Discord の管理パネル）でできるように。
 - `discord_free/ppops.py`＋管理パネル「🟥 PayPay」→「💸 送金・出金・受け取り・明細」。エンドポイントは PayPaython-mobile の実装に合わせた：

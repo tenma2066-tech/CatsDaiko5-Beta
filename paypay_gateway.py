@@ -932,6 +932,35 @@ def _history_item_date(item: dict) -> str:
     return ""
 
 
+BALANCE_LABELS = (("walletSummary", "allTotalBalanceInfo", "合計（ポイント込み）"),
+                  ("walletSummary", "transferableBalanceInfo", "送金できる額"),
+                  ("walletSummary", "payoutableBalanceInfo", "出金できる額"),
+                  ("walletDetail", "emoneyBalanceInfo", "PayPay マネー"),
+                  ("walletDetail", "prepaidBalanceInfo", "PayPay マネーライト"),
+                  ("walletDetail", "totalPayPayPointsInfo", "PayPay ポイント"),
+                  ("walletDetail", "limitedPointBalanceInfo", "期間限定ポイント"),
+                  ("walletDetail", "cashBackBalanceInfo", "付与待ちのポイント"))
+
+
+async def mobile_balance_detail() -> dict:
+    """残高の内訳（マネー・マネーライト・ポイントなど）。本物の形：payload.walletSummary／walletDetail の *Info.balance。
+    戻り値 {ok, rows:[(名前, 円)], reason}。"""
+    try:
+        _status, body = await _mobile_get(MOBILE_BALANCE, {"payPayLang": "ja"})
+    except PayPayError as exc:
+        return {"ok": False, "reason": exc.message, "rows": []}
+    header = body.get("header") if isinstance(body, dict) else None
+    if not isinstance(header, dict) or header.get("resultCode") != "S0000":
+        return {"ok": False, "reason": f"残高を確認できません（{header.get('resultCode') if isinstance(header, dict) else '?'}）", "rows": []}
+    p = body.get("payload") or {}
+    rows = []
+    for group, key, label in BALANCE_LABELS:
+        v = ((p.get(group) or {}).get(key) or {}).get("balance")
+        if type(v) in (int, float):
+            rows.append((label, int(v)))
+    return {"ok": True, "reason": "", "rows": rows}
+
+
 async def mobile_balance() -> dict:
     """お店のPayPay残高を見る（受け取りはしない）。戻り値 {ok, balance, reason}。"""
     try:

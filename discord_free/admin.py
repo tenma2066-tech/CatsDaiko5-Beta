@@ -827,10 +827,12 @@ class PayPayView(discord.ui.View):
 
 async def _pp_bal(ia):
     await _thinking(ia)
-    r = await paypay_gateway.mobile_balance()
-    text = (f"💴 PayPay 残高：**{r['balance']:,}円**" if r.get("ok") and r.get("balance") is not None
-            else f"⚠️ 残高を読めませんでした：{r.get('reason') or '項目が見つかりません'}")
-    await _send(ia, text)
+    r = await paypay_gateway.mobile_balance_detail()
+    if not r.get("ok") or not r["rows"]:
+        return await _send(ia, f"⚠️ 残高を読めませんでした：{r.get('reason') or '項目が見つかりません'}")
+    head, *rest = r["rows"]
+    lines = [f"💴 **{head[0]}：{head[1]:,}円**"] + [f"・{name}：{yen:,}円" for name, yen in rest]
+    await _send(ia, "\n".join(lines), title="💴 PayPay の残高")
 
 
 async def _pp_hist(ia):
