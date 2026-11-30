@@ -1155,7 +1155,9 @@ from discord_free import console  # noqa: E402
 
 
 def console_panel_text(bot) -> str:
-    pin = "✅ 決めてあります" if console.pin_set(bot.settings) else "⚠️ まだ（先に「🔑 暗証番号」）"
+    pin = ("✅ 暗証番号＋📱 iPhone の6桁（二段構え）" if console.totp_on(bot.settings)
+           else "✅ 暗証番号だけ（「🔑」から iPhone の6桁を足せます）" if console.pin_set(bot.settings)
+           else "⚠️ まだ（先に「🔑 暗証番号」）")
     live = bot.console_live()
     typing = "このチャンネルにそのまま打つ" if bot.content_intent else "画面の「⌨️ 入力」から入れる"
     return ("## 🖥 Mac の遠隔操作\n"
@@ -1165,7 +1167,7 @@ def console_panel_text(bot) -> str:
             f"2️⃣ {typing}（python や質問してくるプログラムにも答えられます）\n"
             "3️⃣ 画面の下のボタン：⛔ 止める（Ctrl+C）・↩️ Enter・📄 全部の出力・⏹ 閉じる\n"
             "よく使う操作（ログ・ディスク・再起動など）は「🧰 操作メニュー」から選ぶだけ。\n"
-            f"-# 暗証番号：{pin}・15分さわらないと自動で閉じる・sudo も使える（パスワードを聞かれたら、打った1行はすぐ消して記録しない）・操作は全部記録"
+            f"-# 守り：{pin}・15分さわらないと自動で閉じる・sudo も使える（パスワードを聞かれたら、打った1行はすぐ消して記録しない）・操作は全部記録"
             "・iPhone の自動変換（“ ” や — など）は自動で戻します")
 
 
@@ -1231,21 +1233,35 @@ def _fixed(key: str):
 
     async def run(ia):
         if guarded:
-            return await ia.response.send_modal(PinModal(key))
+            return await ia.response.send_modal(PinModal(key, ia.client.settings))
         await _thinking(ia)
         await _con_run(ia, label, cmd)
     return run
 
 
-class PinModal(discord.ui.Modal, title="暗証番号"):
-    pin = discord.ui.TextInput(label="遠隔操作の暗証番号", min_length=console.PIN_MIN, max_length=console.PIN_MAX)
+class AuthModal(discord.ui.Modal):
+    """1段目：暗証番号・2段目：iPhone の認証コード（登録しているときだけ欄が出る）。"""
 
-    def __init__(self, key: str):
-        super().__init__()
+    def __init__(self, title: str, settings):
+        super().__init__(title=title)
+        self.pin = discord.ui.TextInput(label="① 遠隔操作の暗証番号", min_length=console.PIN_MIN, max_length=console.PIN_MAX)
+        self.add_item(self.pin)
+        self.code = None
+        if console.totp_on(settings):
+            self.code = discord.ui.TextInput(label="② iPhone の認証コード（6桁）", min_length=6, max_length=7)
+            self.add_item(self.code)
+
+    def auth(self, interaction) -> tuple[bool, str]:
+        return console.check_auth(interaction.client.settings, str(self.pin.value), str(self.code.value) if self.code else "")
+
+
+class PinModal(AuthModal):
+    def __init__(self, key: str, settings=None):
+        super().__init__("確認", settings or {})
         self.key = key
 
     async def on_submit(self, interaction: discord.Interaction):
-        ok, why = console.check_pin(interaction.client.settings, str(self.pin.value))
+        ok, why = self.auth(interaction)
         if not ok:
             await _con_fail(interaction, why)
             return
@@ -1303,12 +1319,15 @@ class ConfirmRun(discord.ui.View):
 
 
 class SetPinModal(discord.ui.Modal, title="遠隔操作の暗証番号"):
-    def __init__(self, has_old: bool):
+    def __init__(self, has_old: bool, totp_settings=None):
         super().__init__()
-        self.old = None
+        self.old = self.code = None
         if has_old:
             self.old = discord.ui.TextInput(label="いまの暗証番号", min_length=console.PIN_MIN, max_length=console.PIN_MAX)
             self.add_item(self.old)
+            if totp_settings is not None and console.totp_on(totp_settings):
+                self.code = discord.ui.TextInput(label="iPhone の認証コード（6桁）", min_length=6, max_length=7)
+                self.add_item(self.code)
         self.new = discord.ui.TextInput(label=f"新しい暗証番号（{console.PIN_MIN}〜{console.PIN_MAX}文字）",
                                         min_length=console.PIN_MIN, max_length=console.PIN_MAX)
         self.again = discord.ui.TextInput(label="もう一度", min_length=console.PIN_MIN, max_length=console.PIN_MAX)
@@ -1318,7 +1337,7 @@ class SetPinModal(discord.ui.Modal, title="遠隔操作の暗証番号"):
     async def on_submit(self, interaction: discord.Interaction):
         st = interaction.client.settings
         if self.old is not None:
-            ok, why = console.check_pin(st, str(self.old.value))
+            ok, why = console.check_auth(st, str(self.old.value), str(self.code.value) if self.code else "")
             if not ok:
                 return await _con_fail(interaction, why)
         if str(self.new.value) != str(self.again.value):
@@ -1337,15 +1356,108 @@ async def _con_cmd(ia):
     await ia.response.send_modal(CmdModal())
 
 
-async def _con_pin(ia):
-    await ia.response.send_modal(SetPinModal(console.pin_set(ia.client.settings)))
+class SecurityMenu(discord.ui.View):
+    """🔑：暗証番号（1段目）と iPhone の認証コード（2段目）の設定。"""
+
+    def __init__(self, settings):
+        super().__init__(timeout=600)
+        self.settings = settings
+        b1 = discord.ui.Button(label="🔑 暗証番号を決める・変える", style=discord.ButtonStyle.primary)
+        b1.callback = self._pin
+        self.add_item(b1)
+        if console.totp_on(settings):
+            b2 = discord.ui.Button(label="📱 2段階目を解除する", style=discord.ButtonStyle.danger)
+            b2.callback = self._off
+        else:
+            b2 = discord.ui.Button(label="📱 2段階目（iPhone の認証コード）を設定", style=discord.ButtonStyle.success)
+            b2.callback = self._on
+        self.add_item(b2)
+
+    async def _pin(self, ia):
+        if not _guard(ia):
+            return await ia.response.send_message(DENIED, ephemeral=True)
+        await ia.response.send_modal(SetPinModal(console.pin_set(self.settings), self.settings))
+
+    async def _on(self, ia):
+        if not _guard(ia):
+            return await ia.response.send_message(DENIED, ephemeral=True)
+        if not console.pin_set(self.settings):
+            return await _send(ia, "⚠️ 先に暗証番号（1段目）を決めてください。")
+        await ia.response.send_modal(TotpStartModal(self.settings))
+
+    async def _off(self, ia):
+        if not _guard(ia):
+            return await ia.response.send_message(DENIED, ephemeral=True)
+        await ia.response.send_modal(TotpOffModal(self.settings))
 
 
-class OpenModal(discord.ui.Modal, title="コンソールを開く"):
-    pin = discord.ui.TextInput(label="遠隔操作の暗証番号", min_length=console.PIN_MIN, max_length=console.PIN_MAX)
+class TotpStartModal(AuthModal):
+    def __init__(self, settings):
+        super().__init__("2段階目を設定（まず暗証番号）", settings)
 
     async def on_submit(self, interaction: discord.Interaction):
-        ok, why = console.check_pin(interaction.client.settings, str(self.pin.value))
+        ok, why = self.auth(interaction)
+        if not ok:
+            return await _con_fail(interaction, why)
+        secret = console.totp_begin(interaction.client.settings)
+        png = console.totp_qr_png(secret)
+        key = " ".join(secret[i:i + 4] for i in range(0, len(secret), 4))
+        v = discord.ui.View(timeout=900)
+        b = discord.ui.Button(label="✅ 登録した（コードを入れて確認）", style=discord.ButtonStyle.success)
+
+        async def done(ia):
+            await ia.response.send_modal(TotpConfirmModal())
+        b.callback = done
+        v.add_item(b)
+        text = ("📱 **iPhone に登録してください**（15分以内）\n"
+                "・iPhone の「パスワード」アプリ → ＋ →「設定キーを入力」、または Google Authenticator などで、"
+                + ("下の QR コードを読み取る（長押しで「QR コードを読み取る」も可）か、" if png else "")
+                + f"この設定キーを入れます：\n`{key}`\n"
+                "・登録できたら、表示された6桁を「✅ 登録した」から入れてください。それで2段階目がオンになります。\n"
+                "-# この画面はあなたにしか見えません。設定キーは人に見せないでください。")
+        kw = {"file": discord.File(io.BytesIO(png), "totp.png")} if png else {}
+        await _send(interaction, text, view=v, **kw)
+
+
+class TotpConfirmModal(discord.ui.Modal, title="iPhone の認証コード"):
+    code = discord.ui.TextInput(label="いま表示されている6桁", min_length=6, max_length=7)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if not console.totp_activate(interaction.client.settings, str(self.code.value)):
+            return await _send(interaction, "⚠️ コードが合いません（時間切れの可能性も）。もう一度「🔑」→「📱 設定」からやり直してください。")
+        console.audit(interaction.user.id, "2段階目（iPhone の認証コード）をオンにした")
+        await interaction.client.notify(f"🔐 **遠隔操作の2段階目（iPhone の認証コード）がオンになりました**（<@{interaction.user.id}>）")
+        await _send(interaction, "✅ 2段階目をオンにしました。これからは、コンソールを開く・再起動・暗証番号の変更のたびに、"
+                                 "暗証番号と iPhone の6桁の両方が要ります。")
+        await interaction.client.refresh_panels({"console"})
+
+
+class TotpOffModal(AuthModal):
+    def __init__(self, settings):
+        super().__init__("2段階目を解除（暗証番号と6桁）", settings)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        ok, why = self.auth(interaction)
+        if not ok:
+            return await _con_fail(interaction, why)
+        console.totp_off(interaction.client.settings)
+        console.audit(interaction.user.id, "2段階目を解除した")
+        await interaction.client.notify(f"⚠️ **遠隔操作の2段階目が解除されました**（<@{interaction.user.id}>）")
+        await _send(interaction, "2段階目を解除しました（暗証番号だけになります）。")
+        await interaction.client.refresh_panels({"console"})
+
+
+async def _con_pin(ia):
+    await _send(ia, "🔑 **暗証番号と2段階認証**\n① 暗証番号（あなたが覚える）＋② iPhone の6桁（30秒ごとに変わる）の二段構えにできます。",
+                view=SecurityMenu(ia.client.settings))
+
+
+class OpenModal(AuthModal):
+    def __init__(self, settings):
+        super().__init__("コンソールを開く", settings)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        ok, why = self.auth(interaction)
         if not ok:
             return await _con_fail(interaction, why)
         await interaction.client.console_open(interaction)
@@ -1363,7 +1475,7 @@ async def _con_open(ia):
         return await _send(ia, "⚠️ 先に「🔑 暗証番号を決める」を押してください。")
     if ia.client.console_live():
         return await _send(ia, "🟢 もう開いています。このチャンネルに打つか「⌨️ 入力」からどうぞ。")
-    await ia.response.send_modal(OpenModal())
+    await ia.response.send_modal(OpenModal(ia.client.settings))
 
 
 async def _con_input(ia):

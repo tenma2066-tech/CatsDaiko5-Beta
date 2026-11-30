@@ -2052,5 +2052,43 @@ class ConsoleSudo(unittest.TestCase):
         self.assertFalse(screen.pushed_down)
 
 
+class ConsoleTwoStep(unittest.TestCase):
+    """遠隔操作の二段構え：暗証番号＋iPhone の6桁（TOTP）。"""
+
+    def setUp(self):
+        from discord_free import support as S
+        self.st = S.Settings(os.path.join(tempfile.mkdtemp(), "s.json"))
+
+    def test_rfc6238_vector(self):
+        from discord_free import console as C
+        secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"                      # RFC 6238 の SHA1 の例
+        self.assertEqual(C.totp_code(secret, 59 // 30), "287082")
+        self.assertEqual(C.totp_code(secret, 1111111109 // 30), "081804")
+
+    def test_two_step_flow(self):
+        from discord_free import console as C
+        C.set_pin(self.st, "tn-shop-2026")
+        self.assertTrue(C.check_auth(self.st, "tn-shop-2026")[0])           # 2段目を付ける前は暗証番号だけ
+        secret = C.totp_begin(self.st)
+        self.assertFalse(C.totp_on(self.st))                                # 確認するまで有効にしない
+        t = float(int(time.time() // 30) * 30)                               # 登録は始めてから15分以内
+        self.assertFalse(C.totp_activate(self.st, "000000", now=t))
+        self.assertTrue(C.totp_activate(self.st, C.totp_code(secret, int(t // 30)), now=t))
+        self.assertTrue(C.totp_on(self.st))
+        self.assertFalse(C.check_auth(self.st, "tn-shop-2026", "", now=t + 60)[0])   # 6桁が無いと通さない
+        good = C.totp_code(secret, int((t + 60) // 30))
+        self.assertFalse(C.check_auth(self.st, "wrong-pin-x", good, now=t + 60)[0])   # 暗証番号がちがえば通さない
+        self.assertTrue(C.check_auth(self.st, "tn-shop-2026", good, now=t + 60)[0])
+        self.assertFalse(C.check_auth(self.st, "tn-shop-2026", good, now=t + 61)[0])  # 同じコードの使い回しは不可
+        self.assertTrue(C.check_auth(self.st, "tn-shop-2026", C.totp_code(secret, int((t + 120) // 30)), now=t + 120)[0])
+        for i in range(3):                                                  # 6桁のまちがいもロックに数える
+            C.check_auth(self.st, "tn-shop-2026", "123456", now=t + 200 + i)
+        self.assertGreater(C.locked_minutes(self.st, now=t + 210), 0)
+        self.assertNotIn("tn-shop-2026", json.dumps(self.st.get("console_pin")))
+        self.assertTrue(C.totp_uri(secret).startswith("otpauth://totp/"))
+        png = C.totp_qr_png(secret)
+        self.assertTrue(png is None or png[:4] == b"\x89PNG")
+
+
 if __name__ == "__main__":
     unittest.main()

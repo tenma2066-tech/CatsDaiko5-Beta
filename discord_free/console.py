@@ -56,7 +56,7 @@ def locked_minutes(settings, now: float | None = None) -> int:
     return max(1, int((fails[-LOCK_AFTER] + LOCK_FOR - now) // 60) + 1)
 
 
-def check_pin(settings, pin: str, now: float | None = None) -> tuple[bool, str]:
+def check_pin(settings, pin: str, now: float | None = None, reset: bool = True) -> tuple[bool, str]:
     """戻り値 (合っているか, まちがえたときの文)。ロック中は合っていても通さない。"""
     now = time.time() if now is None else now
     mins = locked_minutes(settings, now)
@@ -66,12 +66,105 @@ def check_pin(settings, pin: str, now: float | None = None) -> tuple[bool, str]:
     if not rec.get("hash"):
         return False, "先に暗証番号を決めてください（「🔑 暗証番号を決める」）。"
     if hmac.compare_digest(_hash(str(pin or "").strip(), rec["salt"]), rec["hash"]):
-        settings.set("console_fails", [])
+        if reset:   # 2段目があるときは、2段目まで通ってから数え直す（暗証番号だけ合っても、6桁のまちがいは消さない）
+            settings.set("console_fails", [])
         return True, ""
     fails = [t for t in settings.get("console_fails") or [] if now - t < LOCK_FOR] + [now]
     settings.set("console_fails", fails)
     left = LOCK_AFTER - len(fails)
     return False, ("暗証番号がちがいます。" + (f"あと{left}回まちがえると1時間ロックします。" if left > 0 else "1時間ロックしました。"))
+
+
+# ---------------------------------------------------------------- 2段階目：iPhone の認証コード（TOTP・30秒ごとに変わる6桁）
+# iPhone の「パスワード」アプリ（認証コード）や Google Authenticator に登録して使う。秘密の鍵は Mac の設定にだけ置く。
+import base64  # noqa: E402
+import struct  # noqa: E402
+
+TOTP_STEP, TOTP_DIGITS, TOTP_WINDOW = 30, 6, 1
+
+
+def totp_code(secret: str, counter: int) -> str:
+    key = base64.b32decode(secret.upper() + "=" * (-len(secret) % 8))
+    h = hmac.new(key, struct.pack(">Q", counter), hashlib.sha1).digest()
+    o = h[-1] & 0x0F
+    return str((struct.unpack(">I", h[o:o + 4])[0] & 0x7FFFFFFF) % 10 ** TOTP_DIGITS).zfill(TOTP_DIGITS)
+
+
+def totp_on(settings) -> bool:
+    return bool((settings.get("console_totp") or {}).get("secret"))
+
+
+def totp_begin(settings) -> str:
+    """登録を始める（まだ有効にしない）。戻り値は新しい鍵（iPhone に登録してもらう）。"""
+    secret = base64.b32encode(secrets.token_bytes(20)).decode().rstrip("=")
+    settings.set("console_totp_pending", {"secret": secret, "at": time.time()})
+    return secret
+
+
+def totp_uri(secret: str) -> str:
+    from urllib.parse import quote
+    return f"otpauth://totp/{quote('TN SHOP:Mac遠隔操作')}?secret={secret}&issuer={quote('TN SHOP')}&digits=6&period=30"
+
+
+def totp_qr_png(secret: str) -> bytes | None:
+    try:
+        import io
+
+        import segno
+    except ImportError:
+        return None
+    buf = io.BytesIO()
+    segno.make(totp_uri(secret), error="m").save(buf, kind="png", scale=8, border=3)
+    return buf.getvalue()
+
+
+def _match(secret: str, code: str, now: float, last: int) -> int | None:
+    """合っていればその時刻の番号（同じコードの使い回しは不可＝last 以下は通さない）。"""
+    code = "".join(ch for ch in str(code or "") if ch.isdigit())
+    if len(code) != TOTP_DIGITS:
+        return None
+    c0 = int(now // TOTP_STEP)
+    for c in range(c0 - TOTP_WINDOW, c0 + TOTP_WINDOW + 1):
+        if c > last and hmac.compare_digest(totp_code(secret, c), code):
+            return c
+    return None
+
+
+def totp_activate(settings, code: str, now: float | None = None) -> bool:
+    now = time.time() if now is None else now
+    pend = settings.get("console_totp_pending") or {}
+    if not pend.get("secret") or now - float(pend.get("at") or 0) > 900:
+        return False
+    c = _match(pend["secret"], code, now, -1)
+    if c is None:
+        return False
+    settings.set("console_totp", {"secret": pend["secret"], "at": now, "last": c})
+    settings.set("console_totp_pending", {})
+    return True
+
+
+def totp_off(settings) -> None:
+    settings.set("console_totp", {})
+
+
+def check_auth(settings, pin: str, code: str = "", now: float | None = None) -> tuple[bool, str]:
+    """暗証番号（1段目）＋認証コード（2段目。登録しているときだけ）。どちらのまちがいもロックの回数に数える。"""
+    now = time.time() if now is None else now
+    two = totp_on(settings)
+    ok, why = check_pin(settings, pin, now, reset=not two)
+    if not ok or not two:
+        return ok, why
+    rec = settings.get("console_totp") or {}
+    c = _match(rec["secret"], code, now, int(rec.get("last", -1)))
+    if c is None:
+        fails = [t for t in settings.get("console_fails") or [] if now - t < LOCK_FOR] + [now]
+        settings.set("console_fails", fails)
+        left = LOCK_AFTER - len(fails)
+        return False, ("認証コード（iPhone の6桁）がちがうか、もう使ったコードです。"
+                       + (f"あと{left}回まちがえると1時間ロックします。" if left > 0 else "1時間ロックしました。"))
+    settings.set("console_totp", {**rec, "last": c})   # 同じコードはもう使えない
+    settings.set("console_fails", [])
+    return True, ""
 
 
 # ---------------------------------------------------------------- 実行
