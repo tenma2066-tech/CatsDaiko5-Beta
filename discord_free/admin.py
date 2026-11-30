@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import io
 import datetime
 import time
@@ -818,6 +819,7 @@ class PayPayView(discord.ui.View):
         _btn(self, "🔎 取引番号で照合", "free:adm:pp:find", "pp_find", row=1)
         _btn(self, "🔑 PayPayに接続（ログイン）", "free:adm:pp:login", "pp_login", discord.ButtonStyle.primary, row=1)
         _btn(self, "🧪 請求リンクを作ってみる", "free:adm:pp:try", "pp_try", row=1)
+        _btn(self, "💸 送金・出金・受け取り・明細", "free:adm:pp:ops", "pp_ops", discord.ButtonStyle.success, row=3)
         _btn(self, "🔻 PayPayの最低額", "free:adm:pp:min", "pp_min", row=2)
         _btn(self, "✅ 受付をオン", "free:adm:pp:on", "pp_on", discord.ButtonStyle.success, row=2)
         _btn(self, "⛔ 受付をオフ", "free:adm:pp:off", "pp_off", discord.ButtonStyle.danger, row=2)
@@ -1531,3 +1533,282 @@ ACTIONS.update({f"con_{k}": _fixed(k) for k in console.FIXED})
 ACTIONS.update({"con_cmd": _con_cmd, "con_pin": _con_pin, "con_open": _con_open, "con_input": _con_input,
                 "con_ctrlc": _con_ctrlc, "con_close": _con_close, "con_enter": _con_enter, "con_menu": _con_menu,
                 "con_full": _con_full, "con_pw": _con_pw})
+
+
+# ================================================================ 💸 PayPay の操作（iPhone でログインせずに済むように。ppops.py）
+from discord_free import ppops  # noqa: E402
+
+
+async def _pp_tell(ia, text: str) -> None:
+    """お金が動いた・動かそうとしたことを、監査ログ・通知チャンネル・管理者の DM に残す。"""
+    console.audit(ia.user.id, "PayPay：" + text[:200])
+    await ia.client.notify(f"💸 **PayPay の操作**（<@{ia.user.id}>）：{text[:300]}")
+    for o in ia.client.cfg.owners:
+        await ia.client.dm(int(o), f"💸 **PayPay の操作**：{text[:300]}")
+
+
+def _ops_ready(settings) -> str:
+    if not console.pin_set(settings) or not console.totp_on(settings):
+        return ("お金が動く操作には、二段構え（暗証番号＋iPhone の6桁）が要ります。"
+                "遠隔操作パネルの「🔑 暗証番号」で、暗証番号と「📱 2段階目」を設定してください。")
+    return ""
+
+
+class PPOpsView(discord.ui.View):
+    def __init__(self, settings):
+        super().__init__(timeout=900)
+        self.settings = settings
+        lim = ppops.limits(settings)
+        for label, fn, style, row in (("💸 送金リンクを作る（返金など）", self._link, discord.ButtonStyle.primary, 0),
+                                      ("👤 PayPay ID に送金", self._send, discord.ButtonStyle.primary, 0),
+                                      ("🏦 出金（PayPay銀行）", self._payout, discord.ButtonStyle.primary, 1),
+                                      ("↩️ 送金リンクを取り消す", self._cancel, discord.ButtonStyle.secondary, 1),
+                                      ("📥 もらったリンクを受け取る", self._accept, discord.ButtonStyle.success, 2),
+                                      ("🧾 明細", self._history, discord.ButtonStyle.secondary, 2),
+                                      (f"⚙️ 上限（1回{lim['once']:,}円・1日{lim['day']:,}円）", self._limits, discord.ButtonStyle.secondary, 3)):
+            b = discord.ui.Button(label=label, style=style, row=row)
+            b.callback = self._wrap(fn)
+            self.add_item(b)
+
+    def _wrap(self, fn):
+        async def cb(ia):
+            if not _guard(ia):
+                return await ia.response.send_message(DENIED, ephemeral=True)
+            await fn(ia)
+        return cb
+
+    async def _money(self, ia, modal):
+        why = _ops_ready(self.settings)
+        if why:
+            return await _send(ia, "⚠️ " + why)
+        await ia.response.send_modal(modal)
+
+    async def _link(self, ia):
+        await self._money(ia, MoneyModal("link", self.settings))
+
+    async def _send(self, ia):
+        await self._money(ia, MoneyModal("send", self.settings))
+
+    async def _payout(self, ia):
+        await self._money(ia, MoneyModal("payout", self.settings))
+
+    async def _cancel(self, ia):
+        await ia.response.send_modal(LinkModal("cancel"))
+
+    async def _accept(self, ia):
+        await ia.response.send_modal(LinkModal("accept"))
+
+    async def _history(self, ia):
+        await _thinking(ia)
+        try:
+            rows = await ppops.history(3)
+        except ppops.OpError as exc:
+            return await _send(ia, f"⚠️ {exc.message}")
+        v = discord.ui.View(timeout=900)
+        b = discord.ui.Button(label="🔎 取引番号で詳しく見る", style=discord.ButtonStyle.primary)
+
+        async def detail(i2):
+            await i2.response.send_modal(DetailModal(rows))
+        b.callback = detail
+        v.add_item(b)
+        await _send(ia, ppops.history_text(rows, 15) + f"\n\n（最近の{len(rows)}件。全部は添付の CSV）", title="🧾 PayPay の明細",
+                    view=v, file=discord.File(io.BytesIO(ppops.history_csv(rows)), "paypay_meisai.csv"))
+
+    async def _limits(self, ia):
+        await self._money(ia, LimitModal(self.settings))
+
+
+class MoneyModal(AuthModal):
+    """金額（＋相手）と二段構え。kind：link（送金リンク）・send（直接送金）・payout（出金）。"""
+    TITLES = {"link": "送金リンクを作る", "send": "PayPay ID に送金", "payout": "出金（PayPay銀行）"}
+
+    def __init__(self, kind: str, settings):
+        super().__init__(self.TITLES[kind], settings)
+        self.kind = kind
+        self.yen = discord.ui.TextInput(label="金額（円）", max_length=7)
+        self.add_item(self.yen)
+        self.extra = None
+        if kind == "link":
+            self.extra = discord.ui.TextInput(label="パスコード（4桁・なしで空）", required=False, max_length=4)
+        elif kind == "send":
+            self.extra = discord.ui.TextInput(label="相手の PayPay ID", max_length=40)
+        if self.extra is not None:
+            self.add_item(self.extra)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        st = interaction.client.settings
+        n, err = core.parse_value(str(self.yen.value), 1, 1_000_000)
+        if err:
+            return await _send(interaction, f"⚠️ 金額は {err}")
+        over = ppops.check_limit(st, n)
+        if over:
+            return await _send(interaction, f"⛔ {over}（上限は「⚙️ 上限」で変えられます）")
+        ok, why = self.auth(interaction)
+        if not ok:
+            return await _con_fail(interaction, why)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        extra = str(self.extra.value).strip() if self.extra is not None else ""
+        try:
+            if self.kind == "link":
+                if extra and not re.fullmatch(r"\d{4}", extra):
+                    return await _send(interaction, "⚠️ パスコードは数字4桁にしてください。")
+                text = f"**{n:,}円**の送金リンクを作ります" + ("（パスコードつき）" if extra else "") + "。相手が受け取るまでお金は保留され、取り消せます。"
+                target = {"passcode": extra}
+            elif self.kind == "send":
+                u = await ppops.search_user(extra)
+                text = f"**{u['name'] or '（名前なし）'}**（PayPay ID：{u['term']}）に **{n:,}円** を送金します。**すぐに相手に届き、取り消せません。**"
+                target = u
+            else:
+                banks = [b for b in await ppops.payout_targets() if "PayPay銀行" in b["bank"]]
+                if not banks:
+                    return await _send(interaction, "⚠️ 出金先に PayPay銀行が登録されていません（ほかの銀行への出金は未対応）。")
+                b = banks[0]
+                fee = f"・手数料 {b['fee']:,}円" if isinstance(b.get("fee"), int) else ""
+                text = f"**{b['bank']}**（口座 末尾{b['tail'] or '?'}・{b['name'] or ''}{fee}）に **{n:,}円** を出金します。"
+                target = b
+        except ppops.OpError as exc:
+            return await _send(interaction, f"⚠️ {exc.message}")
+        await _send(interaction, "⚠️ " + text + "\nよろしいですか？", view=MoneyConfirm(self.kind, n, target))
+
+
+class MoneyConfirm(discord.ui.View):
+    def __init__(self, kind: str, yen: int, target: dict):
+        super().__init__(timeout=180)
+        self.kind, self.yen, self.target = kind, yen, target
+
+    @discord.ui.button(label="実行する", style=discord.ButtonStyle.danger)
+    async def go(self, ia: discord.Interaction, _b):
+        if not _guard(ia):
+            return await ia.response.send_message(DENIED, ephemeral=True)
+        self.stop()
+        await ia.response.edit_message(content="▶️ 実行しています…", view=None)
+        st = ia.client.settings
+        over = ppops.check_limit(st, self.yen)          # 確認のあいだに別の操作があった場合に備えて、もう一度
+        if over:
+            return await ia.followup.send(f"⛔ {over}", ephemeral=True)
+        try:
+            if self.kind == "link":
+                r = await ppops.link_create(self.yen, self.target.get("passcode", ""))
+                ppops.record_spend(st, "link", self.yen)
+                await ia.followup.send(f"✅ **{self.yen:,}円**の送金リンクを作りました。相手に送ってください：\n{r['link']}"
+                                       + ("\n（パスコードは別に伝えてください）" if self.target.get("passcode") else "")
+                                       + "\n受け取られなければ、「↩️ 送金リンクを取り消す」で戻せます。", ephemeral=True)
+                await _pp_tell(ia, f"送金リンクを作成 {self.yen:,}円")
+            elif self.kind == "send":
+                await ppops.send_money(self.target["external_id"], self.yen)
+                ppops.record_spend(st, "send", self.yen)
+                await ia.followup.send(f"✅ {self.target['name']} に **{self.yen:,}円** を送金しました。", ephemeral=True)
+                await _pp_tell(ia, f"{self.target['name']}（{self.target['term']}）に送金 {self.yen:,}円")
+            else:
+                await ppops.payout(self.target["id"], self.yen)
+                ppops.record_spend(st, "payout", self.yen)
+                await ia.followup.send(f"✅ {self.target['bank']} に **{self.yen:,}円** を出金しました（反映まで時間がかかることがあります）。",
+                                       ephemeral=True)
+                await _pp_tell(ia, f"{self.target['bank']} に出金 {self.yen:,}円")
+        except ppops.OpError as exc:
+            await ia.followup.send(f"⚠️ {exc.message}", ephemeral=True)
+            await _pp_tell(ia, f"失敗（{self.kind} {self.yen:,}円）：{exc.message[:120]}")
+
+    @discord.ui.button(label="やめる", style=discord.ButtonStyle.secondary)
+    async def no(self, ia: discord.Interaction, _b):
+        self.stop()
+        await ia.response.edit_message(content="やめました。", view=None)
+
+
+class LinkModal(discord.ui.Modal):
+    def __init__(self, kind: str):
+        super().__init__(title="送金リンクを取り消す" if kind == "cancel" else "もらった送金リンクを受け取る")
+        self.kind = kind
+        self.url = discord.ui.TextInput(label="送金リンク（https://pay.paypay.ne.jp/…）", max_length=200)
+        self.add_item(self.url)
+        self.pc = None
+        if kind == "accept":
+            self.pc = discord.ui.TextInput(label="パスコード（付いていれば）", required=False, max_length=4)
+            self.add_item(self.pc)
+
+    async def on_submit(self, ia: discord.Interaction):
+        await ia.response.defer(ephemeral=True, thinking=True)
+        try:
+            info = await ppops.link_info(str(self.url.value))
+        except ppops.OpError as exc:
+            return await _send(ia, f"⚠️ {exc.message}")
+        amt = f"{info['amount']:,}円" if isinstance(info["amount"], int) else "金額不明"
+        if self.kind == "cancel":
+            text = f"この送金リンク（{amt}・状態 {info['status'] or '不明'}）を**取り消し**ます。お金はお店の残高に戻ります。"
+        else:
+            text = f"**{info['sender'] or '（名前なし）'}** からの **{amt}** を受け取ります。"
+        await _send(ia, "⚠️ " + text + "\nよろしいですか？",
+                    view=LinkConfirm(self.kind, str(self.url.value), str(self.pc.value) if self.pc else "", info))
+
+
+class LinkConfirm(discord.ui.View):
+    def __init__(self, kind: str, url: str, passcode: str, info: dict):
+        super().__init__(timeout=180)
+        self.kind, self.url, self.passcode, self.info = kind, url, passcode, info
+
+    @discord.ui.button(label="実行する", style=discord.ButtonStyle.danger)
+    async def go(self, ia: discord.Interaction, _b):
+        if not _guard(ia):
+            return await ia.response.send_message(DENIED, ephemeral=True)
+        self.stop()
+        await ia.response.edit_message(content="▶️ 実行しています…", view=None)
+        try:
+            if self.kind == "cancel":
+                info = await ppops.link_cancel(self.url)
+                if isinstance(info["amount"], int):
+                    ppops.undo_spend(ia.client.settings, "link", info["amount"])
+                await ia.followup.send("✅ 送金リンクを取り消しました（お金はお店の残高に戻ります）。", ephemeral=True)
+                await _pp_tell(ia, f"送金リンクを取り消し {info['amount']}円")
+            else:
+                r = await ppops.link_accept(self.url, self.passcode)
+                await ia.followup.send(f"✅ {r['sender'] or '相手'} からの **{r['amount']:,}円** を受け取りました。", ephemeral=True)
+                await _pp_tell(ia, f"送金リンクを受け取り {r['amount']:,}円（{r['sender']}）")
+        except ppops.OpError as exc:
+            await ia.followup.send(f"⚠️ {exc.message}", ephemeral=True)
+
+    @discord.ui.button(label="やめる", style=discord.ButtonStyle.secondary)
+    async def no(self, ia: discord.Interaction, _b):
+        self.stop()
+        await ia.response.edit_message(content="やめました。", view=None)
+
+
+class DetailModal(discord.ui.Modal, title="取引の詳細"):
+    txn = discord.ui.TextInput(label="取引番号", max_length=40)
+
+    def __init__(self, rows):
+        super().__init__()
+        self.rows = rows
+
+    async def on_submit(self, ia: discord.Interaction):
+        await _send(ia, ppops.detail_text(self.rows, str(self.txn.value)))
+
+
+class LimitModal(AuthModal):
+    def __init__(self, settings):
+        super().__init__("上限を変える", settings)
+        lim = ppops.limits(settings)
+        self.once = discord.ui.TextInput(label="1回の上限（円）", max_length=7, default=str(lim["once"]))
+        self.day = discord.ui.TextInput(label="1日の上限（円）", max_length=7, default=str(lim["day"]))
+        self.add_item(self.once)
+        self.add_item(self.day)
+
+    async def on_submit(self, ia: discord.Interaction):
+        a, e1 = core.parse_value(str(self.once.value), 1, 1_000_000)
+        b, e2 = core.parse_value(str(self.day.value), 1, 1_000_000)
+        if e1 or e2 or a > b:
+            return await _send(ia, "⚠️ 1〜1,000,000 の数字で、1回の上限は1日の上限以下にしてください。")
+        ok, why = self.auth(ia)
+        if not ok:
+            return await _con_fail(ia, why)
+        ia.client.settings.set("pp_limits", {"once": a, "day": b})
+        await _send(ia, f"⚙️ 上限を 1回 {a:,}円・1日 {b:,}円 にしました。")
+        await _pp_tell(ia, f"上限を変更（1回 {a:,}円・1日 {b:,}円）")
+
+
+async def _pp_ops(ia):
+    await _send(ia, "💸 **PayPay の操作**（iPhone でログインせずに済むように）\n"
+                    "お金が出ていく操作（送金リンク・送金・出金）は、毎回 暗証番号＋iPhone の6桁 と確認が要ります。上限つき。",
+                view=PPOpsView(ia.client.settings))
+
+
+ACTIONS["pp_ops"] = _pp_ops

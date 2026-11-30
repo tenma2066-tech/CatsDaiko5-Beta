@@ -286,6 +286,19 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-12-01（PayPay の操作を Mac で：送金リンク・送金・出金・受け取り・明細）
+- 理由：iPhone で PayPay にログインするとセッションが競合して Mac 側が切れる（オーナー）。ふだんの操作を Mac（Discord の管理パネル）でできるように。
+- `discord_free/ppops.py`＋管理パネル「🟥 PayPay」→「💸 送金・出金・受け取り・明細」。エンドポイントは PayPaython-mobile の実装に合わせた：
+  送金リンク作成 `bff/v2/executeP2PSendMoneyLink`・取り消し `p2p/v1/cancelP2PSendMoneyLink`・送金 `p2p/v3/executeP2PSendMoney`
+  （相手は `p2p/v3/searchP2PUser` の GLOBAL_SEARCH で探して表示名を見せる）・出金 `bff/v2/getPayoutDisplayInfo`→`bff/v2/executePayout`
+  （PayPay銀行だけ）・受け取りは既存の `_verify_link`（自分宛て・期限切れ・requestId の確認）を通してから `acceptP2PSendMoneyLink`。
+- 守り：お金が出ていく3つは二段構え（暗証番号＋iPhone の6桁）が設定済みでないと使えない・毎回 二段構え＋確認・上限（既定 1回5,000円・1日10,000円。
+  設定 `pp_limits`／使った額 `pp_spent`。送金リンクを取り消すと戻る）・監査ログ／通知チャンネル／管理者 DM に残す・PayPay の S4002（詐欺の疑い）は
+  自動で押し切らない（ライブラリは ackRiskError=True で送り直すが、しない）。
+- 明細：最近の約60件（相手の表示名・題名つき）・取引番号で詳しく・CSV（BOM 付き）。
+- 本物で確認（読むだけ）：明細20件（相手の名前あり）・出金先（PayPay銀行・手数料0円）。出金先の本物の形がライブラリの説明と違ったので合わせた
+  （`selfPayoutMethodInfoList[].payoutBankInfo`）。**送金リンク・送金・出金・受け取りは本物では未実施**（お金が動くため）。テスト6件追加（156件通過）。
+
 ### 2026-11-30（GitHub の鍵をファイルへ・Wi-Fi テストの準備・運用手順書）
 - 切り替え後、無人起動の Claude から git push・gh が失敗（鍵がログインキーチェーンにあるため）。`unattended/github-auth.sh` をオーナーが実行し、
   `~/.config/gh/hosts.yml`（600）に写して `gh auth setup-git`。push できることを確認。

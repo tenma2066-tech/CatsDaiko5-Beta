@@ -2090,5 +2090,87 @@ class ConsoleTwoStep(unittest.TestCase):
         self.assertTrue(png is None or png[:4] == b"\x89PNG")
 
 
+class PayPayOps(unittest.TestCase):
+    """PayPay の操作（送金リンク・送金・出金・受け取り・明細）の守り。お金を動かす呼び出しは偽物で確かめる。"""
+
+    def setUp(self):
+        from discord_free import support as S
+        self.st = S.Settings(os.path.join(tempfile.mkdtemp(), "s.json"))
+
+    def test_limits(self):
+        from discord_free import ppops as O
+        t = time.time()
+        self.assertEqual(O.check_limit(self.st, 3000, t), "")
+        self.assertIn("1回の上限", O.check_limit(self.st, O.LIMIT_ONCE + 1, t))
+        O.record_spend(self.st, "send", 5000, t)
+        O.record_spend(self.st, "link", 4000, t)
+        self.assertIn("今日の上限", O.check_limit(self.st, 2000, t))
+        self.assertEqual(O.spent_today(self.st, t), 9000)
+        O.undo_spend(self.st, "link", 4000)                                # 取り消した送金リンクの分は戻す
+        self.assertEqual(O.check_limit(self.st, 2000, t), "")
+        self.assertEqual(O.spent_today(self.st, t + 86400), 0)            # 日が変われば0から
+        self.assertIn("1円以上", O.check_limit(self.st, 0, t))
+
+    def test_link_code(self):
+        from discord_free import ppops as O
+        self.assertEqual(O.link_code("受け取って https://pay.paypay.ne.jp/AbCd1234EfGh5678 よろしく"), "AbCd1234EfGh5678")
+        self.assertEqual(O.link_code("AbCd1234EfGh"), "AbCd1234EfGh")
+        self.assertEqual(O.link_code("https://example.com/x"), "")
+
+    def test_risk_stop_is_not_forced(self):
+        import asyncio
+
+        from discord_free import ppops as O
+        calls = []
+
+        async def post(url, params, body):
+            calls.append(body)
+            return 200, {"header": {"resultCode": "S4002", "resultMessage": "詐欺の可能性"}}
+        with patch.object(O.G, "_mobile_post", side_effect=post):
+            with self.assertRaises(O.OpError) as e:
+                asyncio.run(O.send_money("ext-1", 100))
+        self.assertIn("安全のため止めました", e.exception.message)
+        self.assertEqual(len(calls), 1)                                    # 自動で押し切って送り直さない
+        self.assertFalse(calls[0]["ackRiskError"])
+
+    def test_link_create_and_login_errors(self):
+        import asyncio
+
+        from discord_free import ppops as O
+
+        async def ok(url, params, body):
+            assert body["amount"] == 300 and body["passcode"] == "1234"
+            return 200, {"header": {"resultCode": "S0000"}, "payload": {"link": "https://pay.paypay.ne.jp/Xyz123456", "orderId": "O1"}}
+        with patch.object(O.G, "_mobile_post", side_effect=ok):
+            self.assertEqual(asyncio.run(O.link_create(300, "1234"))["link"], "https://pay.paypay.ne.jp/Xyz123456")
+
+        async def gone(url, params, body):
+            return 401, {"header": {"resultCode": "S0001"}}
+        with patch.object(O.G, "_mobile_post", side_effect=gone):
+            with self.assertRaises(O.OpError) as e:
+                asyncio.run(O.link_create(300))
+        self.assertIn("接続が切れて", e.exception.message)
+
+    def test_history_csv(self):
+        from discord_free import ppops as O
+        rows = [{"id": "0493", "amount": 300, "status": "SUCCESS", "kind": "P2PRECEIVE", "when": "12/01 10:00", "who": "たなか", "title": "x"}]
+        data = O.history_csv(rows).decode("utf-8")
+        self.assertTrue(data.startswith("\ufeff日時"))
+        self.assertIn("受け取り", data)
+        self.assertIn("たなか", O.history_text(rows))
+        self.assertIn("取引の詳細", O.detail_text(rows, "0493"))
+
+    def test_money_needs_two_step(self):
+        from discord_free import admin
+        from discord_free import console as C
+        self.assertIn("二段構え", admin._ops_ready(self.st))
+        C.set_pin(self.st, "tn-shop-2026")
+        self.assertIn("二段構え", admin._ops_ready(self.st))              # 暗証番号だけでは不可
+        secret = C.totp_begin(self.st)
+        C.totp_activate(self.st, C.totp_code(secret, int(time.time() // 30)))
+        self.assertEqual(admin._ops_ready(self.st), "")
+        self.assertIn("pp_ops", admin.ACTIONS)
+
+
 if __name__ == "__main__":
     unittest.main()
