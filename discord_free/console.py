@@ -1,0 +1,121 @@
+"""Mac の遠隔操作（管理パネル「🖥 遠隔操作」）：決まった操作のボタンと、自由なコマンドのコンソール。
+
+安全のための決まり（オーナーが「ボタン＋自由なコマンド」を選んだ。Discord のアカウントが乗っ取られても被害を抑える）：
+- 押せるのは管理者だけ（DISCORD_OWNER_IDS）。画面は押した本人にしか見えない。
+- 自由なコマンドと Mac の再起動は、毎回「暗証番号」＋「本当に実行しますか？」の確認。暗証番号は Mac 側にハッシュだけを保存
+  （最初の1回だけ、Discord から決める。変えるときは今の番号が要る）。
+- 暗証番号を3回まちがえると1時間ロックし、管理者に知らせる。
+- 実行したものは全部、記録（ログファイル）と通知チャンネルに残す。
+- コマンドは Mac のふつうのユーザーとして動く（管理者権限 sudo は使えない）。60秒で打ち切る。
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import secrets
+import time
+from pathlib import Path
+
+PIN_MIN, PIN_MAX = 6, 32
+LOCK_AFTER, LOCK_FOR = 3, 3600
+CMD_TIMEOUT = 60
+OUT_MAX = 1800
+HOST_DIR = Path.home() / "catsdaiko-host"
+LOG_FILE = HOST_DIR / "logs" / "app.log"
+AUDIT_FILE = HOST_DIR / "logs" / "console_audit.log"
+
+
+# ---------------------------------------------------------------- 暗証番号（ハッシュだけ保存）
+def _hash(pin: str, salt: str) -> str:
+    return hashlib.pbkdf2_hmac("sha256", pin.encode(), salt.encode(), 200_000).hex()
+
+
+def pin_set(settings) -> bool:
+    return bool((settings.get("console_pin") or {}).get("hash"))
+
+
+def set_pin(settings, pin: str) -> str:
+    pin = str(pin or "").strip()
+    if not (PIN_MIN <= len(pin) <= PIN_MAX):
+        return f"暗証番号は {PIN_MIN}〜{PIN_MAX} 文字にしてください。"
+    if pin.isdigit() and len(set(pin)) == 1:
+        return "同じ数字だけの番号は使えません。"
+    salt = secrets.token_hex(16)
+    settings.set("console_pin", {"salt": salt, "hash": _hash(pin, salt), "at": time.time()})
+    settings.set("console_fails", [])
+    return ""
+
+
+def locked_minutes(settings, now: float | None = None) -> int:
+    now = time.time() if now is None else now
+    fails = [t for t in settings.get("console_fails") or [] if now - t < LOCK_FOR]
+    if len(fails) < LOCK_AFTER:
+        return 0
+    return max(1, int((fails[-LOCK_AFTER] + LOCK_FOR - now) // 60) + 1)
+
+
+def check_pin(settings, pin: str, now: float | None = None) -> tuple[bool, str]:
+    """戻り値 (合っているか, まちがえたときの文)。ロック中は合っていても通さない。"""
+    now = time.time() if now is None else now
+    mins = locked_minutes(settings, now)
+    if mins:
+        return False, f"暗証番号を続けてまちがえたため、あと約{mins}分は使えません。"
+    rec = settings.get("console_pin") or {}
+    if not rec.get("hash"):
+        return False, "先に暗証番号を決めてください（「🔑 暗証番号を決める」）。"
+    if hmac.compare_digest(_hash(str(pin or "").strip(), rec["salt"]), rec["hash"]):
+        settings.set("console_fails", [])
+        return True, ""
+    fails = [t for t in settings.get("console_fails") or [] if now - t < LOCK_FOR] + [now]
+    settings.set("console_fails", fails)
+    left = LOCK_AFTER - len(fails)
+    return False, ("暗証番号がちがいます。" + (f"あと{left}回まちがえると1時間ロックします。" if left > 0 else "1時間ロックしました。"))
+
+
+# ---------------------------------------------------------------- 実行
+def audit(who: int, what: str) -> None:
+    try:
+        AUDIT_FILE.parent.mkdir(parents=True, exist_ok=True)
+        with open(AUDIT_FILE, "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}\t{who}\t{what}\n")
+    except OSError:
+        pass
+
+
+async def run_shell(cmd: str, timeout: int = CMD_TIMEOUT) -> tuple[int | None, str]:
+    """コマンドを動かして (終了コード, 出力) を返す。時間切れなら打ち切って None。"""
+    proc = await asyncio.create_subprocess_shell(cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+                                                 cwd=str(Path.home()), stdin=asyncio.subprocess.DEVNULL)
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except asyncio.TimeoutError:
+        proc.kill()
+        return None, f"（{timeout}秒で打ち切りました）"
+    return proc.returncode, out.decode("utf-8", "replace")
+
+
+def clip(text: str, limit: int = OUT_MAX) -> str:
+    text = text.strip() or "（出力なし）"
+    return text if len(text) <= limit else "…（前を省略）\n" + text[-limit:]
+
+
+# 決まった操作（ボタン）。値は (説明, コマンド, 確認・暗証番号が要るか)
+FIXED = {
+    "log": ("📜 ログの最後40行", f"tail -n 40 '{LOG_FILE}'", False),
+    "disk": ("💾 ディスクの内訳", f"df -h ~ | tail -1; du -sh '{HOST_DIR}'/data/* '{HOST_DIR}'/logs ~/Library/Caches 2>/dev/null", False),
+    "procs": ("⚙️ 重いプログラム上位10", "ps -Ao pid,pcpu,pmem,comm -r | head -11", False),
+    "tor": ("🧅 Tor を再起動", "brew services restart tor", False),
+    "trim": ("🧹 ログを小さくする（最後の5000行だけ残す）",
+             f"tail -n 5000 '{LOG_FILE}' > '{LOG_FILE}.tmp' && cat '{LOG_FILE}.tmp' > '{LOG_FILE}' && rm '{LOG_FILE}.tmp' && echo 完了", False),
+    "restart_bot": ("🔄 お店のボットを再起動", "launchctl kickstart -k gui/$(id -u)/com.tnshop.discordfree", True),
+    "reboot": ("🔁 Mac を再起動", "osascript -e 'tell application \"System Events\" to restart'", True),
+}
+DETACHED = ("restart_bot", "reboot")   # 自分（ボット）も止まる操作：返事をしてから、少し待って別のプロセスで動かす
+
+
+def detach(cmd: str, delay: int = 3) -> None:
+    """返事を送り終えてから動くように、切り離して実行する（ボット自身が止まっても続く）。"""
+    import subprocess
+    subprocess.Popen(["/bin/sh", "-c", f"sleep {int(delay)}; {cmd}"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True)

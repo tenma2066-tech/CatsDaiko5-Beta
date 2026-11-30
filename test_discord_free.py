@@ -1,4 +1,5 @@
 """Discord の無料代行（discord_free.core）のテスト。お店のアプリの /run・/status を本物で通し、実行（別プロセス）だけ偽物にする。"""
+import json
 import os
 import time
 import stat
@@ -1884,6 +1885,48 @@ class MacHealth(unittest.TestCase):
             asyncio.run(run())
         finally:
             admin_ops.set_paused([], [], "", known_menus=[])
+
+
+class RemoteConsole(unittest.TestCase):
+    """遠隔操作：暗証番号（ハッシュだけ保存・3回でロック）・コマンドの実行と打ち切り・ボタンに処理がある。"""
+
+    def setUp(self):
+        from discord_free import support as S
+        self.st = S.Settings(os.path.join(tempfile.mkdtemp(), "s.json"))
+
+    def test_pin(self):
+        from discord_free import console as C
+        self.assertFalse(C.pin_set(self.st))
+        self.assertTrue(C.set_pin(self.st, "12345"))                       # 短すぎ
+        self.assertTrue(C.set_pin(self.st, "111111"))                      # 同じ数字だけ
+        self.assertEqual(C.set_pin(self.st, "tn-shop-2026"), "")
+        self.assertNotIn("tn-shop-2026", json.dumps(self.st.get("console_pin")))    # 番号そのものは保存しない
+        self.assertTrue(C.check_pin(self.st, "tn-shop-2026")[0])
+        t = time.time()
+        for i in range(3):
+            self.assertFalse(C.check_pin(self.st, "wrong-pin", now=t + i)[0])
+        ok, why = C.check_pin(self.st, "tn-shop-2026", now=t + 10)
+        self.assertFalse(ok)                                                # ロック中は正しくても通さない
+        self.assertIn("分", why)
+        self.assertTrue(C.check_pin(self.st, "tn-shop-2026", now=t + C.LOCK_FOR + 5)[0])
+
+    def test_run_and_timeout(self):
+        import asyncio
+
+        from discord_free import console as C
+        code, out = asyncio.run(C.run_shell("echo hello"))
+        self.assertEqual((code, out.strip()), (0, "hello"))
+        code, out = asyncio.run(C.run_shell("sleep 5", timeout=1))
+        self.assertIsNone(code)
+        self.assertIn("打ち切り", out)
+        self.assertTrue(C.clip("x" * 5000).startswith("…"))
+
+    def test_panel_buttons_have_actions(self):
+        from discord_free import admin
+        self.assertIn("admin_console", core.ADMIN_KINDS)
+        for b in admin.ConsoleView().children:
+            key = b.custom_id.split(":", 3)[-1]
+            self.assertIn("con_" + key, admin.ACTIONS, b.custom_id)
 
 
 if __name__ == "__main__":

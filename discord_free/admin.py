@@ -50,6 +50,12 @@ def section_text(kind: str, bot) -> str:
         return head + paypay_summary()
     if kind == "admin_emergency":
         return head + EMERGENCY_TEXT
+    if kind == "admin_console":
+        from discord_free import console
+        pin = "✅ 決めてあります" if console.pin_set(bot.settings) else "⚠️ **まだです。先に「🔑 暗証番号を決める」を押してください**"
+        return (head + "Mac をここから操作します（画面は押した本人にしか見えません）。\n"
+                "・上の2段：見るだけ・軽い操作（すぐ動く）\n・下の段：再起動・自由なコマンド（毎回、暗証番号と確認が要る。sudo は使えない・60秒で打ち切り）\n"
+                f"暗証番号：{pin}　／　実行したものは全部記録し、通知チャンネルにも流します。")
     if kind == "admin_prices":
         return head + "料金・セール・最低購入額・割引・無料のルールを変える（変えたらパネルの表示も自動で変わる）。\n" + money_summary()
     key, ts = bot.support_status()
@@ -1147,3 +1153,155 @@ TITLES["admin_emergency"] = "🛟 緊急用"
 VIEWS["admin_emergency"] = EmergencyView
 ACTIONS.update({"emg_status": _emg_status, "emg_notice": _news_add, "emg_red": _status("closed"), "emg_tickets": _tickets,
                 "emg_health": _emg_health})
+
+
+# ================================================================ 🖥 遠隔操作（8枚目）：Mac をボタンと自由なコマンドで操作する（console.py の決まりで守る）
+from discord_free import console  # noqa: E402
+
+
+class ConsoleView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+        _btn(self, "📜 ログ", "free:adm:con:log", "con_log", discord.ButtonStyle.primary, row=0)
+        _btn(self, "💾 ディスク", "free:adm:con:disk", "con_disk", discord.ButtonStyle.primary, row=0)
+        _btn(self, "⚙️ 重いプログラム", "free:adm:con:procs", "con_procs", discord.ButtonStyle.primary, row=0)
+        _btn(self, "🧅 Tor を再起動", "free:adm:con:tor", "con_tor", row=1)
+        _btn(self, "🧹 ログを小さく", "free:adm:con:trim", "con_trim", row=1)
+        _btn(self, "🔄 ボットを再起動", "free:adm:con:restart_bot", "con_restart_bot", discord.ButtonStyle.danger, row=2)
+        _btn(self, "🔁 Mac を再起動", "free:adm:con:reboot", "con_reboot", discord.ButtonStyle.danger, row=2)
+        _btn(self, "⌨️ コマンドを実行", "free:adm:con:cmd", "con_cmd", discord.ButtonStyle.success, row=2)
+        _btn(self, "🔑 暗証番号を決める・変える", "free:adm:con:pin", "con_pin", row=3)
+
+
+async def _con_record(ia, what: str) -> None:
+    console.audit(ia.user.id, what)
+    await ia.client.notify(f"🖥 **遠隔操作**（<@{ia.user.id}>）：`{what[:300]}`")
+
+
+async def _con_run(ia, label: str, cmd: str) -> None:
+    """実行して結果を見せる（interaction は defer 済みであること）。"""
+    await _con_record(ia, label if label != cmd else cmd)
+    code, out = await console.run_shell(cmd)
+    head = "✅" if code == 0 else "⚠️" if code is not None else "⏱"
+    await _send(ia, f"{head} **{label[:80]}**（終了コード {code if code is not None else '打ち切り'}）\n```\n{console.clip(out)}\n```")
+
+
+def _fixed(key: str):
+    label, cmd, guarded = console.FIXED[key]
+
+    async def run(ia):
+        if guarded:
+            return await ia.response.send_modal(PinModal(key))
+        await _thinking(ia)
+        await _con_run(ia, label, cmd)
+    return run
+
+
+class PinModal(discord.ui.Modal, title="暗証番号"):
+    pin = discord.ui.TextInput(label="遠隔操作の暗証番号", min_length=console.PIN_MIN, max_length=console.PIN_MAX)
+
+    def __init__(self, key: str):
+        super().__init__()
+        self.key = key
+
+    async def on_submit(self, interaction: discord.Interaction):
+        ok, why = console.check_pin(interaction.client.settings, str(self.pin.value))
+        if not ok:
+            await _con_fail(interaction, why)
+            return
+        label, cmd, _g = console.FIXED[self.key]
+        await _send(interaction, f"⚠️ **{label}** を実行します。よろしいですか？", view=ConfirmRun(label, cmd, self.key))
+
+
+class CmdModal(discord.ui.Modal, title="コマンドを実行"):
+    cmd = discord.ui.TextInput(label="コマンド（Mac のふつうのユーザーで動く・60秒まで）", style=discord.TextStyle.paragraph,
+                               max_length=1000)
+    pin = discord.ui.TextInput(label="遠隔操作の暗証番号", min_length=console.PIN_MIN, max_length=console.PIN_MAX)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        ok, why = console.check_pin(interaction.client.settings, str(self.pin.value))
+        if not ok:
+            await _con_fail(interaction, why)
+            return
+        c = str(self.cmd.value).strip()
+        await _send(interaction, f"⚠️ 次のコマンドを実行します。よろしいですか？\n```\n{c[:1500]}\n```", view=ConfirmRun(c, c, ""))
+
+
+async def _con_fail(ia, why: str) -> None:
+    await _send(ia, f"⛔ {why}")
+    if console.locked_minutes(ia.client.settings):
+        await ia.client.alert("console_lock", f"🚨 **遠隔操作の暗証番号が続けてまちがえられたので、1時間ロックしました**（<@{ia.user.id}>）。"
+                                              "心当たりがなければ、Discord のパスワードを変えてください。", every=0)
+
+
+class ConfirmRun(discord.ui.View):
+    """「本当に実行しますか？」。押せるのは、確認を出した本人だけ（5分で無効）。"""
+
+    def __init__(self, label: str, cmd: str, key: str):
+        super().__init__(timeout=300)
+        self.label, self.cmd, self.key = label, cmd, key
+
+    @discord.ui.button(label="実行する", style=discord.ButtonStyle.danger)
+    async def go(self, interaction: discord.Interaction, _b):
+        if not _guard(interaction):
+            return await interaction.response.send_message(DENIED, ephemeral=True)
+        self.stop()
+        await interaction.response.edit_message(content=f"▶️ 実行します：{self.label[:200]}", view=None)
+        if self.key in console.DETACHED:
+            await _con_record(interaction, self.label)
+            await interaction.followup.send(f"🔄 **{self.label}** を数秒後に始めます。"
+                                            + ("1分ほどで戻ります（パネルは自動で最新になります）。" if self.key == "restart_bot"
+                                               else "Mac が立ち上がると、ボットも自動で戻ります（数分）。"), ephemeral=True)
+            console.detach(self.cmd)
+            return
+        await _con_run(interaction, self.label, self.cmd)
+
+    @discord.ui.button(label="やめる", style=discord.ButtonStyle.secondary)
+    async def no(self, interaction: discord.Interaction, _b):
+        self.stop()
+        await interaction.response.edit_message(content="やめました。", view=None)
+
+
+class SetPinModal(discord.ui.Modal, title="遠隔操作の暗証番号"):
+    def __init__(self, has_old: bool):
+        super().__init__()
+        self.old = None
+        if has_old:
+            self.old = discord.ui.TextInput(label="いまの暗証番号", min_length=console.PIN_MIN, max_length=console.PIN_MAX)
+            self.add_item(self.old)
+        self.new = discord.ui.TextInput(label=f"新しい暗証番号（{console.PIN_MIN}〜{console.PIN_MAX}文字）",
+                                        min_length=console.PIN_MIN, max_length=console.PIN_MAX)
+        self.again = discord.ui.TextInput(label="もう一度", min_length=console.PIN_MIN, max_length=console.PIN_MAX)
+        self.add_item(self.new)
+        self.add_item(self.again)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        st = interaction.client.settings
+        if self.old is not None:
+            ok, why = console.check_pin(st, str(self.old.value))
+            if not ok:
+                return await _con_fail(interaction, why)
+        if str(self.new.value) != str(self.again.value):
+            return await _send(interaction, "⚠️ 2回の入力が同じではありません。もう一度どうぞ。")
+        err = console.set_pin(st, str(self.new.value))
+        if err:
+            return await _send(interaction, f"⚠️ {err}")
+        console.audit(interaction.user.id, "暗証番号を決めた／変えた")
+        await _send(interaction, "🔑 暗証番号を決めました（Mac にはハッシュだけを保存しています）。メモなど安全な場所に控えてください。")
+        await interaction.client.refresh_panels({"admin_console"})
+
+
+async def _con_cmd(ia):
+    if not console.pin_set(ia.client.settings):
+        return await _send(ia, "⚠️ 先に「🔑 暗証番号を決める」を押してください。")
+    await ia.response.send_modal(CmdModal())
+
+
+async def _con_pin(ia):
+    await ia.response.send_modal(SetPinModal(console.pin_set(ia.client.settings)))
+
+
+TITLES["admin_console"] = "🖥 遠隔操作"
+VIEWS["admin_console"] = ConsoleView
+ACTIONS.update({f"con_{k}": _fixed(k) for k in console.FIXED})
+ACTIONS.update({"con_cmd": _con_cmd, "con_pin": _con_pin})
