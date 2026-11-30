@@ -974,7 +974,7 @@ class FreeBot(discord.Client):
         await interaction.followup.send(
             f"🛒 **{label}**：**{created.amount:,}円**\n"
             f"1. Kyash で **{created.amount:,}円ちょうど** の**送金リンク**を作ります（請求リンクではありません）。\n"
-            "2. 下の「💳 Kyashで支払う」を押して、リンク（https://kyash.me/payments/…）を貼ってください。\n"
+            "2. 下の「💳 Kyashで支払う」を押して、リンク（`https://kyash.me/payments/…` の形）を貼ってください。\n"
             "3. 入金を確認でき次第、ここでお渡しします（あなたにしか見えません）。\n"
             "⚠️ 送り直し・作り直しはしないでください（二重払いになります）。30分以内にお願いします。",
             ephemeral=True, view=PayView(self, created.order, created.amount))
@@ -1272,7 +1272,7 @@ class FreeBot(discord.Client):
              f"💳 この注文は **{q.amount:,}円** です（今日の無料は対象外）。\n") +
             f"**お支払いの手順**\n"
             f"1. Kyash で **{q.amount:,}円ちょうど** の**送金リンク**を作ります（請求リンクではありません）。\n"
-            f"2. 下の「💳 Kyashで支払う」を押して、リンク（https://kyash.me/payments/…）を貼ってください。\n"
+            f"2. 下の「💳 Kyashで支払う」を押して、リンク（`https://kyash.me/payments/…` の形）を貼ってください。\n"
             f"3. 入金を確認でき次第、自動で実行します。\n"
             f"⚠️ 送り直し・作り直しはしないでください（二重払いになります）。30分以内にお願いします。",
             ephemeral=True, view=PayView(self, q.order, q.amount, body))
