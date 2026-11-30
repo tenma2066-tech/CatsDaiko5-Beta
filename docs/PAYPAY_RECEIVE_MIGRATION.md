@@ -286,6 +286,18 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-11-30（Mac：ツムツムのメールログインを Tor 経由に（VPS と同じ仕組み））
+- 症状：16:10 以降、メールログインのツム注文が8件すべて「画像認証が繰り返し出てログインを完了できませんでした」で失敗。早朝 00:30 の
+  同じ注文は成功していた。無料クーポン・期間チケットだったので支払いは発生していない。ゲスト作成は成功。
+- 原因：Mac の家庭用 IP に対し、LINE が短時間の連続ログイン（同じ利用者が5分で5回）で警戒し、画像認証を出し続ける状態になった。
+  コードは正しい（固定 IP のときは「サーバー側の状況が原因」を正直に返す作り）。固定 IP を変えられないのが本当の問題。
+- 対策：VPS と**同じ Tor 経由 SOCKS** を Mac に入れた。`brew install tor` → `/opt/homebrew/etc/tor/torrc` に
+  `SocksPort 127.0.0.1:9050 IsolateSOCKSAuth KeepAliveIsolateSOCKSAuth` と `SocksPolicy accept 127.0.0.0/8 / reject *`（VPS と同じ）。
+  `brew services start tor` で常駐。`~/.catsdaiko5.env` に `TSUM_SOCKS_URL=socks5h://127.0.0.1:9050` を追加（launchd の run.sh が読む）。
+- 確認：Tor 経由の IP が別出口、`IsolateSOCKSAuth` で user:pass を変えると別IP、`fresh_socks_identity` が効く、ツム設定で
+  `tor_enabled=True`・`tor_socks_url=socks5h://…:9050`。これで `tsum_service._login_line` の「別IPで再試行」経路が有効になる。
+- 残る注意：LINE は Tor の出口も弾くことがある。まだ画像認証が多いときは、住宅用／モバイルのローテーション型プロキシ（有料）へ差し替える。
+
 ### 2026-11-30（Discord：PayPay 払いの最低額）
 - 管理パネル「🟥 PayPay」に「🔻 PayPayの最低額」（設定 `paypay_min`・0 でなし）。これ未満の注文には「🟥 PayPayで支払う」を出さず、
   支払い手順に「PayPay は○円以上で使えます」と出す。Kyash はそのまま使える。古い画面のボタンから来ても請求リンクは作らない。
