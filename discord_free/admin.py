@@ -1114,7 +1114,9 @@ ACTIONS["notify_here"] = _notify_here
 # ボタンの custom_id（emg:*）は VPS の緊急用ボット（main の emergency_bot.py）と同じ。Mac が動いているときはこちらが受ける。
 EMERGENCY_TEXT = ("🟢 いまは **Mac のボット** が動いています。\n"
                   "Mac が止まると、VPS の**緊急用ボット**が自動で入り、このパネルの見出しが「🛟 緊急用ボット稼働中」に変わります。\n"
-                  "そのあいだも下のボタンはそのまま使えます（お客さんへの案内・パネルのメンテ表示・復旧時の DM は自動）。")
+                  "そのあいだも下のボタンはそのまま使えます（お客さんへの案内・パネルのメンテ表示・復旧時の DM は自動）。\n"
+                  "🖥 Mac の状態（電源・充電・スリープ・CPU・メモリ・ディスク・熱）は10分ごとに自動で診断し、危ないときは知らせます。"
+                  "電池切れ寸前・ディスク不足のときは、新しい注文を自動で止めて、直ったら再開します。")
 
 
 class EmergencyView(discord.ui.View):
@@ -1124,6 +1126,7 @@ class EmergencyView(discord.ui.View):
         _btn(self, "📢 お知らせ（@everyone）", "emg:notice", "emg_notice", discord.ButtonStyle.success)
         _btn(self, "🔴 対応不可にする", "emg:red", "emg_red", discord.ButtonStyle.danger)
         _btn(self, "🎫 チケット", "emg:tickets", "emg_tickets")
+        _btn(self, "🖥 Mac の状態", "emg:health", "emg_health", discord.ButtonStyle.primary, row=1)
 
 
 async def _emg_status(ia):
@@ -1132,6 +1135,15 @@ async def _emg_status(ia):
     await _send(ia, "🟢 **Mac のボットが動いています**（緊急用ボットは休み）。\n" + maclink.status_text(), title="📊 状態")
 
 
+async def _emg_health(ia):
+    await _thinking(ia)
+    from discord_free import machealth
+    found = await ia.client.mac_check()                 # 押したときに測り直す
+    paused = bool(ia.client.settings.get("health_paused"))
+    await _send(ia, machealth.report(ia.client.health, found, paused), title="🖥 Mac の状態")
+
+
 TITLES["admin_emergency"] = "🛟 緊急用"
 VIEWS["admin_emergency"] = EmergencyView
-ACTIONS.update({"emg_status": _emg_status, "emg_notice": _news_add, "emg_red": _status("closed"), "emg_tickets": _tickets})
+ACTIONS.update({"emg_status": _emg_status, "emg_notice": _news_add, "emg_red": _status("closed"), "emg_tickets": _tickets,
+                "emg_health": _emg_health})

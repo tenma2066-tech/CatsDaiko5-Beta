@@ -1792,7 +1792,7 @@ class EmergencyHandoffMac(unittest.TestCase):
         tickets = S.TicketStore(os.path.join(tmp, "t.json"))
         tickets.add(300, U1)
         fake = SimpleNamespace(guilds=[1], _started=5.0, cfg=SimpleNamespace(guild_id=77, owners={OWNER}, token="SECRET"),
-                               panels=panels, tickets=tickets)
+                               panels=panels, tickets=tickets, health={})
         info = B.FreeBot.heartbeat_info(fake)
         self.assertEqual(info["snap"]["panels"], [[100, 200, "nyanko"]])
         self.assertEqual(info["snap"]["tickets"], {"300": U1})
@@ -1823,9 +1823,67 @@ class EmergencyPanel(unittest.TestCase):
         from discord_free import admin
         self.assertIn("admin_emergency", core.ADMIN_KINDS)
         ids = [b.custom_id for b in admin.EmergencyView().children]
-        self.assertEqual(ids, ["emg:status", "emg:notice", "emg:red", "emg:tickets"])
-        for key in ("emg_status", "emg_notice", "emg_red", "emg_tickets"):
+        self.assertEqual(ids, ["emg:status", "emg:notice", "emg:red", "emg:tickets", "emg:health"])
+        for key in ("emg_status", "emg_notice", "emg_red", "emg_tickets", "emg_health"):
             self.assertIn(key, admin.ACTIONS)
+
+
+class MacHealth(unittest.TestCase):
+    """Mac の健康診断：値の読み取り・判断・自動の一時停止と再開（自分で止めたものだけ戻す）。"""
+
+    def test_parse(self):
+        from discord_free import machealth as H
+        b = H.parse_batt("Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\t12%; discharging; 0:40 remaining present: true")
+        self.assertEqual((b["ac"], b["pct"], b["state"]), (False, 12, "discharging"))
+        self.assertTrue(H.parse_batt("Now drawing from 'AC Power'\n -InternalBattery-0 (id=1)\t100%; charged; 0:00")["ac"])
+        p = H.parse_pmset(" SleepDisabled\t\t1\n sleep                0 (sleep prevented by caffeinate)\n lowpowermode         1\n")
+        self.assertEqual(p, {"sleep_disabled": 1, "sleep": 0, "lowpower": 1})
+        self.assertEqual(H.parse_swap("total = 2048.00M  used = 527.25M  free = 1520.75M  (encrypted)"), 527.25)
+
+    def test_judge(self):
+        from discord_free import machealth as H
+        ok = {"pct": 100, "ac": True, "disk_free_gb": 30, "load5": 1.0, "ncpu": 8, "mem_free_pct": 50, "sleep_disabled": 1, "tor": True,
+              "vps_ok": True}
+        self.assertEqual(H.judge(ok), [])
+        self.assertFalse(H.should_pause(ok))
+        low = {**ok, "ac": False, "pct": 10}
+        self.assertTrue(H.should_pause(low))
+        self.assertFalse(H.can_resume({**low, "pct": 20}))                          # 少し戻っただけでは再開しない
+        self.assertTrue(H.can_resume({**low, "ac": True}))                          # 電源につながれば再開
+        self.assertTrue(H.should_pause({**ok, "disk_free_gb": 0.5}))
+        keys = {k for _l, k, _t in H.judge({**ok, "load5": 20, "mem_free_pct": 5, "sleep_disabled": 0, "tor": False,
+                                             "thermal_warning": True, "vps_ok": False})}
+        self.assertEqual(keys, {"cpu", "memory", "sleep", "tor", "thermal", "vps"})
+        self.assertIn("電池100%", H.summary(ok))
+        self.assertIn("問題は見つかりませんでした", H.report({**ok, "at": 0, "load1": 1, "load15": 1}, [], False))
+
+    def test_auto_pause_and_resume_only_what_it_paused(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        import admin_ops
+
+        from discord_free import bot as B
+        from discord_free import support as S
+        admin_ops.set_paused(["tsum"], [], "管理者のメンテ", known_menus=[])        # 管理者が先にツムを止めている
+        st = S.Settings(os.path.join(tempfile.mkdtemp(), "s.json"))
+        fake = SimpleNamespace(settings=st, alert=AsyncMock(), refresh_panels=AsyncMock())
+        low = {"pct": 8, "ac": False, "disk_free_gb": 30}
+
+        async def run():
+            await B.FreeBot.health_pause(fake, low)
+            self.assertTrue(all(admin_ops.paused_shop(g) for g in ("nyanko", "tsum", "puni")))
+            self.assertEqual(st.get("health_paused")["shops"], ["nyanko", "puni"])     # 自分で止めた分だけ覚える
+            await B.FreeBot.health_pause(fake, {**low, "ac": True})
+            self.assertFalse(admin_ops.paused_shop("nyanko"))
+            self.assertTrue(admin_ops.paused_shop("tsum"))                             # 管理者が止めたものは残す
+            self.assertEqual(admin_ops.paused_message(), "管理者のメンテ")
+            self.assertEqual(st.get("health_paused"), {})
+        try:
+            asyncio.run(run())
+        finally:
+            admin_ops.set_paused([], [], "", known_menus=[])
 
 
 if __name__ == "__main__":

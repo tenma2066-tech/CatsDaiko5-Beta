@@ -24,7 +24,7 @@ from discord import app_commands
 import puni_service
 import tsum_service
 import admin_ops
-from discord_free import admin, core, maclink, qa, records, support, terms, watch
+from discord_free import admin, core, machealth, maclink, qa, records, support, terms, watch
 from discord_shop.bot import load_config
 
 log = logging.getLogger("discord_free")
@@ -844,6 +844,7 @@ class FreeBot(discord.Client):
         self._seen: dict[str, str] | None = None     # 見張り：注文 → 前に見た状態（None＝まだ一度も見ていない）
         self._alerted: dict[str, float] = {}          # 同じ異常を何度も知らせない（種類 → 最後に知らせた時刻）
         self._watch_task = None
+        self.health: dict = {}                        # 最後の健康診断（machealth.collect の結果）
 
     async def setup_hook(self):
         self.add_view(PersistentPanel())
@@ -1030,17 +1031,55 @@ class FreeBot(discord.Client):
     WATCH_EVERY = 20         # 注文の変化を見る間隔（秒）
     HEALTH_EVERY = 1800      # 接続の健康診断の間隔（秒）
 
+    MAC_EVERY = 600          # Mac の健康診断の間隔（秒）
+
     async def watch_loop(self) -> None:
-        last_health = 0.0
+        last_health = last_mac = 0.0
         while not self.is_closed():
             try:
                 await self.watch_once()
                 if time.time() - last_health > self.HEALTH_EVERY:
                     last_health = time.time()
                     await self.health_check()
+                if time.time() - last_mac > self.MAC_EVERY:
+                    last_mac = time.time()
+                    await self.mac_check()
             except Exception:  # noqa: BLE001  見張りが落ちてもお店は止めない
                 log.exception("free: watch failed")
             await asyncio.sleep(self.WATCH_EVERY)
+
+    async def mac_check(self) -> list:
+        """10分ごと：Mac の健康診断。危険なら新しい注文を自動で一時停止し、直ったら自動で再開する。注意は管理者に知らせる。"""
+        h = await asyncio.to_thread(machealth.collect, maclink.vps_ok())
+        self.health = h
+        found = machealth.judge(h)
+        for level, key, text in found:
+            await self.alert("mac_" + key, ("🚨 " if level == "crit" else "⚠️ ") + "**Mac の状態**：" + text,
+                             every=3600 if level == "crit" else 6 * 3600)
+        await self.health_pause(h)
+        return found
+
+    async def health_pause(self, h: dict) -> None:
+        """危険なら3ゲームの受付を止める（自分で止めたものだけ覚えて、直ったらそれだけ戻す。管理者が止めたものは触らない）。"""
+        mine = self.settings.get("health_paused") or {}
+        paused_now = [g for g in machealth.GAMES if admin_ops.paused_shop(g)]
+        if machealth.should_pause(h) and not mine:
+            add = [g for g in machealth.GAMES if g not in paused_now]
+            old_msg = admin_ops.paused_message()
+            admin_ops.set_paused(paused_now + add, admin_ops.paused_menus(), old_msg or machealth.PAUSE_MSG,
+                                 known_menus=admin_ops.paused_menus())
+            self.settings.set("health_paused", {"shops": add, "msg_was": old_msg, "at": time.time()})
+            await self.alert("mac_paused", f"⏸ **Mac の状態が危ないので、新しい注文を自動で止めました**（{'・'.join(core.GAME_LABELS[g] for g in add) or 'すでに停止中'}）。"
+                                           "直ったら自動で再開します。", every=0)
+            await self.refresh_panels(set(core.GAMES) | {"admin_orders"})
+        elif mine and machealth.can_resume(h):
+            keep = [g for g in paused_now if g not in (mine.get("shops") or [])]
+            msg = admin_ops.paused_message()
+            admin_ops.set_paused(keep, admin_ops.paused_menus(),
+                                 mine.get("msg_was", "") if msg == machealth.PAUSE_MSG else msg, known_menus=admin_ops.paused_menus())
+            self.settings.set("health_paused", {})
+            await self.alert("mac_resumed", "▶️ **Mac の状態が戻ったので、自動で止めた注文の受付を再開しました。**", every=0)
+            await self.refresh_panels(set(core.GAMES) | {"admin_orders"})
 
     async def watch_once(self) -> None:
         rows = await asyncio.to_thread(self._rows)
@@ -1083,6 +1122,7 @@ class FreeBot(discord.Client):
     def heartbeat_info(self) -> dict:
         """VPS に送る「生きています」と、緊急用ボットが使うお店の見取り図（パネル・チケット・管理者）。秘密は入れない。"""
         return {"bot": "ok", "guilds": len(self.guilds), "started": int(self._started),
+                "health": machealth.summary(self.health) if self.health else "",
                 "snap": {"guild": int(self.cfg.guild_id or 0), "owners": sorted(int(o) for o in self.cfg.owners),
                          "panels": [[c, m, k] for c, m, k in self.panels.all()],
                          "tickets": {str(c): self.tickets.owner_of(c) for c in self.tickets.ids()}}}

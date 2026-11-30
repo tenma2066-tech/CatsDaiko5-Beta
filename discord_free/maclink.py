@@ -94,8 +94,10 @@ def send_heartbeat(info: dict) -> dict | None:
     """VPS に「生きています」。応答（recovered・handoff）を返す。届かなければ None。"""
     try:
         res = _post("/api/mac/heartbeat", json.dumps(info).encode(), "application/json")
+        _state["vps_ok"] = True
     except Exception as exc:  # noqa: BLE001  VPS に届かなくても Mac のお店は止めない
         log.warning("maclink: heartbeat failed (%s)", type(exc).__name__)
+        _state["vps_ok"] = False
         return None
     tickets = ((res or {}).get("handoff") or {}).get("tickets") or []
     if tickets and _handoff_fn:
@@ -128,7 +130,11 @@ def send_backup() -> str:
     return f"バックアップを送りました（{len(blob):,}バイト・{res.get('name', '')}）。"
 
 
-_state = {"last_backup": 0.0, "last_result": "", "started": False}
+_state = {"last_backup": 0.0, "last_result": "", "started": False, "vps_ok": None}
+
+
+def vps_ok() -> bool | None:
+    return _state["vps_ok"] if ready() else None
 
 
 def _stamp() -> Path:
