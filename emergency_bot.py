@@ -41,6 +41,14 @@ def maint_text(kind: str, since: str) -> str:
     return "\n".join(lines)
 
 
+def emergency_panel_text(since: str) -> str:
+    """管理チャンネルの「🛟 緊急用」パネル（Mac のボットが置いたもの）の見出し。ボタンはそのまま、こちらで受ける。"""
+    return ("## 🛟 緊急用（管理者だけ）\n"
+            f"🔴 **Mac が止まっています（{since} ごろから）。いまは VPS の緊急用ボットが動いています。**\n"
+            "お客さんへの案内・パネルのメンテ表示は自動です。下のボタンで、状態・お知らせ・対応不可・チケットが使えます。\n"
+            "Mac が戻ると自動で交代し、このパネルも元に戻ります。")
+
+
 class EmergencyBot(discord.Client):
     def __init__(self, mw):
         super().__init__(intents=discord.Intents.default())
@@ -65,12 +73,13 @@ class EmergencyBot(discord.Client):
         since = _since(self.mw.state())
         n = 0
         for cid, mid, kind in self.snap().get("panels") or []:
-            if kind not in MAINT_KINDS:
+            if kind not in MAINT_KINDS and kind != "admin_emergency":
                 continue
             try:
                 ch = self.get_channel(int(cid)) or await self.fetch_channel(int(cid))
-                await ch.get_partial_message(int(mid)).edit(content=maint_text(kind, since))
-                n += 1
+                text = emergency_panel_text(since) if kind == "admin_emergency" else maint_text(kind, since)
+                await ch.get_partial_message(int(mid)).edit(content=text)
+                n += kind != "admin_emergency"
             except discord.HTTPException:
                 log.exception("emergency: panel edit failed")
         await self.tell_owners(f"🛟 **緊急用ボット（VPS）が代わりに入りました**。パネル {n}枚をメンテ表示にしました。\n"

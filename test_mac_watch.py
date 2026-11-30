@@ -136,5 +136,6 @@ class EmergencyHandoff(unittest.TestCase):
             await bot._route(x)                                                # 他人のチケットは閉じられない
             self.assertIn("本人か管理者", x.response.send_message.await_args.args[0])
         asyncio.run(run())
+        self.assertIn("緊急用ボットが動いています", E.emergency_panel_text("11/30 22:00"))
         self.assertIn("🎫", E.maint_text("ticket", "11/30 22:00"))
         self.assertNotIn("🎫", E.maint_text("nyanko", "11/30 22:00"))
