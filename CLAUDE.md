@@ -8,7 +8,8 @@
 - **お店は Discord に移転済み**。本番は**自宅Mac**で動く Discord ボット（このブランチ `discord-free`。`main` には入れていない）。
   - 中身：`discord_free/`（bot.py・core.py・support.py・records.py・qa.py・terms.py）。お店の本体（app.py）を同じプロセスで動かし、
     `/run` などを中から呼ぶ。詳しくは **`docs/DISCORD_FREE.md`**、経緯は `docs/PAYPAY_RECEIVE_MIGRATION.md` §16。
-  - お金：100円以内は1人1日1回無料（管理者は常に無料）、超過・2回目以降は **Kyash**（Mac に接続済み）。PayPay は使っていない。
+  - お金：100円以内は1人1日1回無料（管理者は常に無料）、超過・2回目以降は **Kyash**（Mac に接続済み）。
+    **PayPay（請求リンク方式）も導入済み**：管理パネル「🟥 PayPay」でログイン・受付オン/オフ（2026-11-30 時点で接続済み・受付はオーナーの判断）。
   - 常駐：**無人起動**（2026-11-30〜。ログインしなくても動く）。LaunchDaemon `com.tnshop.boot.{netguard,tor,shop,claude}`。
     **ボットの再起動は `pkill -f 'catsdaiko5-beta/.venv/bin/python app.py'`**（launchd が15秒で起動し直す。
     旧 `launchctl kickstart -k gui/…/com.tnshop.discordfree` は使えない）。ログは `~/catsdaiko-host/logs/app.log`。
