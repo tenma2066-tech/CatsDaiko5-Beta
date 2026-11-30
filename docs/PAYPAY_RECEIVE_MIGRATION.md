@@ -286,6 +286,14 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-11-30（Mac → VPS：見張りとバックアップを有効化）
+- オーナーの判断（A：ボットのトークンを使う）で設定。Claude Code の利用者設定に `Bash(gh secret set:*)` を許可（オーナーの指示）。
+- GitHub Secrets：MAC_LINK_TOKEN・MAC_WATCH_BOT_TOKEN（VPS は REST で DM を送るだけ。ボットは起動しない）・MAC_WATCH_OWNER_IDS。
+  main（VPS）に mac_watch.py をデプロイ（success）。Mac の env に MAC_WATCH_URL・MAC_LINK_TOKEN・MAC_BACKUP_KEY。
+- 確認：VPS の heartbeat 200（合言葉なしは 404）、最初のバックアップ（約18万バイト）を VPS に保存、`tools/mac_restore.py` で取り出して
+  復号・展開できた（data と env・権限600）。Mac が5分止まると VPS がオーナーに DM、戻ると「復旧しました」と DM。
+- 残り：バックアップの鍵（MAC_BACKUP_KEY）を Mac の外にも控えること（Mac が壊れると鍵も失われ、VPS のバックアップを開けない）。
+
 ### 2026-11-30（Mac → VPS：見張りの送信と暗号化バックアップ（設定待ち））
 - `discord_free/maclink.py`：1分ごとに VPS へ heartbeat、1日1回 暗号化バックアップ（Fernet・鍵は MAC_BACKUP_KEY＝Mac とオーナーだけ）。
   中身：data（paypay・tsum・puni の作り直せないもの）と ~/.catsdaiko5.env。ゲームのマスタ・ログ・キャッシュは入れない（約130KB）。
