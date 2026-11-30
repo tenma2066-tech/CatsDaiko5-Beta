@@ -606,7 +606,7 @@ class Verify(unittest.TestCase):
             ia = SimpleNamespace(client=c)
             for b in support.VerifyPanel().children + B.RecordPanel().children:
                 await b.callback(ia)
-            self.assertEqual((c.verify_begin.await_count, c.show_terms.await_count, c.show_records.await_count), (1, 1, 1))
+            self.assertEqual((c.verify_begin.await_count, c.show_terms.await_count, c.show_records.await_count), (1, 1, 4))   # 実績はもっと見る＋3部門
             ids = {x.custom_id for x in B.AdminView(SimpleNamespace(cfg=SimpleNamespace(owners=set()))).children}
             self.assertTrue({"free:admin:gate", "free:admin:ungate"} <= ids)
         asyncio.run(run())
@@ -858,6 +858,65 @@ class ReviewFirst(unittest.TestCase):
                 await self.B.FreeBot.review_submit(self.fake, second, "dc:J3", "nyanko", "5",
                                                    "とても丁寧で早く、また使いたいと思いました。", reveal="NEWCODE")
                 self.assertIn("NEWCODE", second.followup.send.await_args.args[0])        # お店の不調でお客さんを止めない
+        asyncio.run(run())
+
+
+class RecordLook(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.p = patch.object(G, "_LEDGER_FILE", Path(self.tmp.name) / "ledger.sqlite3")
+        self.p.start()
+
+    def tearDown(self):
+        self.p.stop()
+        self.tmp.cleanup()
+
+    @staticmethod
+    def _size(e):
+        return len(e.title or "") + len(e.description or "") + len(e.footer.text or "") + sum(len(f.name) + len(f.value) for f in e.fields)
+
+    def test_embed_fits_and_shows_everything(self):
+        from discord_free import bot as B
+        from discord_free import records
+        self.assertIn("まだ評価はありません", B.record_embed().description)
+        long = "とても丁寧で早く、また使いたいと思いました。" * 20                       # 長い感想（400文字）
+        for i in range(30):
+            records.add(f"dc:{i}", ("nyanko", "tsum", "puni")[i % 3], 5 - (i % 3), long[:400])
+        e = B.record_embed()
+        self.assertIn("評価 30件", e.description)
+        self.assertIn("★5 ", e.description)                                             # 棒グラフ
+        self.assertIn("部門ごと", [f.name for f in e.fields])
+        self.assertLessEqual(len(e.fields), 25)
+        self.assertTrue(all(len(f.value) <= 1024 for f in e.fields))
+        self.assertLessEqual(self._size(e), 6000)                                       # 埋め込みの上限
+        lst = B.record_list_embed()
+        self.assertEqual(len(lst.fields), 20)
+        self.assertLessEqual(self._size(lst), 6000)
+        only = B.record_list_embed("tsum")
+        self.assertTrue(only.fields and all("ツムツム" in f.name for f in only.fields))  # 部門で絞れる
+        self.assertIn("🕒 ", only.fields[0].value)                                       # 詳しい日時
+
+    def test_bars(self):
+        from discord_free import records
+        b = records.bars({5: 10, 4: 5, 3: 0, 2: 0, 1: 1}).splitlines()
+        self.assertEqual(len(b), 5)
+        self.assertTrue(b[0].startswith("★5 ██████████████"))
+        self.assertEqual(len({len(x) for x in b}), 1)                                  # 行の長さが揃う
+        self.assertTrue(b[4].startswith("★1 █░"))                                      # 1件でも1マスは出る
+        self.assertTrue(b[2].startswith("★3 ░"))                                       # 0件は空
+
+    def test_buttons(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from discord_free import bot as B
+
+        async def run():
+            c = SimpleNamespace(show_records=AsyncMock())
+            for b in B.RecordPanel().children:
+                await b.callback(SimpleNamespace(client=c))
+            self.assertEqual([a.args[1] for a in c.show_records.await_args_list], [None, "nyanko", "tsum", "puni"])
         asyncio.run(run())
 
 

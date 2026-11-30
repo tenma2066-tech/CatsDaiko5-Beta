@@ -101,12 +101,63 @@ def qa_followup_view() -> discord.ui.View:
 
 # ================================================================ 代行実績・感想
 class RecordPanel(discord.ui.View):
+    """実績パネルのボタン：最新20件／部門ごとの感想（押した人にだけ表示）。"""
+
     def __init__(self):
         super().__init__(timeout=None)
+        for shop, label in (("", "📜 もっと見る"), *records.LABELS.items()):
+            b = discord.ui.Button(label=label, style=discord.ButtonStyle.primary if not shop else discord.ButtonStyle.secondary,
+                                  custom_id="free:record:" + (shop or "more"))
+            b.callback = self._mk(shop or None)
+            self.add_item(b)
 
-    @discord.ui.button(label="📜 もっと見る", style=discord.ButtonStyle.secondary, custom_id="free:record:more")
-    async def more(self, interaction: discord.Interaction, _b):
-        await interaction.client.show_records(interaction)
+    @staticmethod
+    def _mk(shop):
+        async def cb(interaction: discord.Interaction):
+            await interaction.client.show_records(interaction, shop)
+        return cb
+
+
+RECORD_COLOR = 0xF5B301
+
+
+def _review_field(e: discord.Embed, r: dict, limit: int) -> None:
+    text = r["text"] if len(r["text"]) <= limit else r["text"][:limit] + "…"
+    e.add_field(name=f"{records.stars(r['stars'])}　{records.LABELS.get(r['shop'], '')}",
+                value=f"「{text}」\n🕒 {r['when']}", inline=False)
+
+
+def record_embed() -> discord.Embed:
+    """実績パネル（チャンネルに置くもの）。平均を大きく・★ごとの棒グラフ・部門別・最近の感想5件。"""
+    st = records.summary()
+    e = discord.Embed(title="⭐ 代行実績", color=RECORD_COLOR)
+    if not st["count"]:
+        e.description = "まだ評価はありません。ご利用いただいた方の感想がここに載ります。"
+        return e
+    e.description = (f"**{records.stars(round(st['average']))}　{st['average']} / 5.0**\n"
+                     f"**評価 {st['count']:,}件**\n"
+                     f"```\n{records.bars(st['dist'])}\n```")
+    per = "\n".join(f"{label}　**{st['per'][k]['count']:,}件**" + (f"（★{st['per'][k]['average']}）" if st['per'][k]['count'] else "")
+                     for k, label in records.LABELS.items())
+    e.add_field(name="部門ごと", value=per, inline=False)
+    e.add_field(name="\u200b", value="**🗨️ 最近の感想**", inline=False)
+    for r in records.recent(5):
+        _review_field(e, r, 120)
+    e.set_footer(text="「📜 もっと見る」で最新20件・部門のボタンで部門ごとの感想を表示します。感想は代行の完了時に書いていただいたものです（お名前・注文の内容は出ません）。")
+    return e
+
+
+def record_list_embed(shop: str | None = None, limit: int = 20) -> discord.Embed:
+    """押した人にだけ出す一覧（最新20件。部門で絞れる）。"""
+    label = records.LABELS.get(shop, "") if shop else "すべて"
+    st = records.summary()
+    head = st["per"][shop] if shop else st
+    e = discord.Embed(title=f"⭐ 最近の感想（{label}）", color=RECORD_COLOR,
+                      description=(f"{records.stars(round(head['average']))} **{head['average']}**（{head['count']:,}件）"
+                                   if head["count"] else "まだ評価はありません。"))
+    for r in records.recent(limit, shop):
+        _review_field(e, r, 150)
+    return e
 
 
 class ReviewModal(discord.ui.Modal, title="感想を書く"):
@@ -710,7 +761,7 @@ class FreeBot(discord.Client):
         if kind == "qa":
             return QA_PANEL_TEXT, QAPanel()
         if kind == "record":
-            return await asyncio.to_thread(records.panel_text), RecordPanel()
+            return "", RecordPanel()   # 中身は埋め込み（panel_embed）
         if kind == "verify":
             return support.VERIFY_TEXT, support.VerifyPanel()
         if kind == "admin":
@@ -719,6 +770,12 @@ class FreeBot(discord.Client):
             ready = await asyncio.to_thread(self.free.kyash_ready)
         return panel_text(kind, ready), panel_view(kind)
 
+    async def panel_embed(self, kind: str):
+        """埋め込みで見せるパネル（いまは実績パネルだけ）。それ以外は None。"""
+        if kind == "record":
+            return await asyncio.to_thread(record_embed)
+        return None
+
     async def place_panel(self, interaction: discord.Interaction, kind: str, label: str, note: str = ""):
         """いまのチャンネルにパネルを置く。すでに置いてあれば、置き直さずにその場で書き換える。"""
         if not isinstance(interaction.channel, discord.TextChannel):
@@ -726,15 +783,16 @@ class FreeBot(discord.Client):
         await interaction.response.defer(ephemeral=True, thinking=True)   # 3秒以内に返事（送信を待つと間に合わない）
         ch = interaction.channel
         text, view = await self.panel_content(kind)
+        embed = await self.panel_embed(kind)
         old = self.panels.get(ch.id)
         if old:
             try:
-                await ch.get_partial_message(old["message"]).edit(content=text, view=view)
+                await ch.get_partial_message(old["message"]).edit(content=text or None, embed=embed, view=view)
                 self.panels.put(ch.id, old["message"], kind)
                 return await interaction.followup.send(f"{label}を最新にしました。{note}", ephemeral=True)
             except discord.NotFound:
                 self.panels.drop(ch.id)   # 消されていた → 新しく置く
-        msg = await ch.send(text, view=view)
+        msg = await ch.send(text or None, embed=embed, view=view)
         self.panels.put(ch.id, msg.id, kind)
         await interaction.followup.send(
             f"{label}を置きました。これからは再起動のたびに自動で最新になります。{note}\n"
@@ -750,7 +808,8 @@ class FreeBot(discord.Client):
             try:
                 ch = self.get_channel(cid) or await self.fetch_channel(cid)
                 text, view = await self.panel_content(kind, ready)
-                await ch.get_partial_message(mid).edit(content=text, view=view)
+                embed = await self.panel_embed(kind)
+                await ch.get_partial_message(mid).edit(content=text or None, embed=embed, view=view)
                 done += 1
             except discord.NotFound:
                 self.panels.drop(cid)
@@ -961,10 +1020,9 @@ class FreeBot(discord.Client):
         await interaction.followup.send(f"💬 **質問**：{question[:200]}\n\n{text}", ephemeral=True, view=qa_followup_view())
 
     # ---- 実績・感想
-    async def show_records(self, interaction: discord.Interaction):
-        text = await asyncio.to_thread(records.more_text)
-        await interaction.response.send_message(embed=discord.Embed(title="⭐ 最近の感想（最新20件）", description=text, color=0xF5B301),
-                                                ephemeral=True)
+    async def show_records(self, interaction: discord.Interaction, shop: str | None = None):
+        e = await asyncio.to_thread(record_list_embed, shop)
+        await interaction.response.send_message(embed=e, ephemeral=True)
 
     REVIEW_SAVE_TRIES = 2   # 保存がこの回数続けて失敗したら、書けなかった人にも結果を渡す（お店の不調で止めない。Web と同じ）
 

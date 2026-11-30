@@ -115,3 +115,31 @@ def more_text(limit: int = 20) -> str:
         text = str(r["body"]).replace("\n", " ")
         out.append(f"{stars(r['stars'])}　{LABELS.get(r['shop'], '')}｜{_when(r['created'])}\n{text[:150]}{'…' if len(text) > 150 else ''}")
     return ("\n\n".join(out) or "まだ評価はありません。")[:4000]
+
+
+# ---------------------------------------------------------------- 見やすい表示（埋め込み）用のデータ
+def summary() -> dict:
+    """全体と部門ごとの件数・平均・星ごとの件数。"""
+    all_ = G.review_stats()
+    all_["per"] = {k: G.review_stats(k) for k in LABELS}
+    return all_
+
+
+def recent(limit: int = 5, shop: str | None = None) -> list[dict]:
+    """新しい順の感想（表示用に整えたもの。注文番号は含まない）。"""
+    out = []
+    for r in G.review_list(limit, shop=shop):
+        out.append({"stars": int(r["stars"]), "shop": r["shop"], "when": _when(r["created"]),
+                    "text": " ".join(str(r["body"]).split())})
+    return out
+
+
+def bars(dist: dict, width: int = 14) -> str:
+    """★ごとの件数の棒グラフ（等幅で揃える）。"""
+    top = max(dist.values()) or 1
+    lines = []
+    for star in range(5, 0, -1):
+        n = int(dist.get(star, 0))
+        fill = max(1, round(width * n / top)) if n else 0   # 少なくても1件あれば1マスは出す（0件と見分けがつくように）
+        lines.append(f"★{star} {'█' * fill}{'░' * (width - fill)} {n:>4,}")
+    return "\n".join(lines)
