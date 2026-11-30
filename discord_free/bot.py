@@ -409,8 +409,11 @@ def build_wizard(bot: "FreeBot", game: str) -> Wizard:
             menus = v.picked("menus")
             if not menus:
                 return await interaction.response.send_message("先にメニューを1つ以上選んでください。", ephemeral=True)
+            lap, err = core.puni_lap_menu(menus)
+            if err:
+                return await interaction.response.send_message(f"⚠️ {err}", ephemeral=True)
             if core.puni_needs_login(menus):
-                return await interaction.response.send_modal(LoginModal(v, "email"))
+                return await interaction.response.send_modal(LoginModal(v, "email", lap=lap))
             await bot.quote_and_confirm(interaction, v, core.puni_body(menus))
 
         v.add_button("▶️ 次へ", discord.ButtonStyle.primary, go)
@@ -513,11 +516,20 @@ class LoginModal(discord.ui.Modal):
     login = discord.ui.TextInput(label="ログインID", max_length=160)
     password = discord.ui.TextInput(label="パスワード", max_length=160)
 
-    def __init__(self, v: Wizard, mode: str, values=()):
+    def __init__(self, v: Wizard, mode: str, values=(), lap: str | None = None):
         super().__init__(title=("ツムツム" if v.game == "tsum" else "ぷにぷに") + "：ログイン")
-        self.v, self.mode = v, mode
+        self.v, self.mode, self.lap = v, mode, lap
         self.login.label = "引き継ぎ番号" if (v.game == "tsum" and mode == "guest") else "メールアドレス"
         self.boxes = _value_inputs(self, values) if v.game == "tsum" else {}
+        if lap:   # ぷにぷにの周回：ステージIDと回数
+            low, high = puni_service.value_limits(lap)
+            unit = puni_service.MENUS[lap]["unit"]
+            self.stage = discord.ui.TextInput(label="ステージID（7〜8桁の数字。例 29704006）", max_length=12)
+            self.count = discord.ui.TextInput(
+                label=f"{'周回する回数' if lap == 'puni_farm' else '回す時間'}（{low}〜{high}{unit}）"
+                      + ("・10周ごとの料金" if lap == "puni_farm" else "・1時間ごとの料金"), max_length=4)
+            self.add_item(self.stage)
+            self.add_item(self.count)
 
     async def on_submit(self, interaction: discord.Interaction):
         v = self.v
@@ -527,7 +539,19 @@ class LoginModal(discord.ui.Modal):
                 return await interaction.response.send_message(f"⚠️ {err}\nもう一度「▶️ 次へ」から入れてください。", ephemeral=True)
             body = core.tsum_body(self.mode, v.picked("menus"), str(self.login.value), str(self.password.value), qty)
         else:
-            body = core.puni_body(v.picked("menus"), str(self.login.value), str(self.password.value))
+            laps = {}
+            if self.lap:
+                stage, err = core.parse_stage(str(self.stage.value))
+                if err:
+                    return await interaction.response.send_message(f"⚠️ ステージIDは {err}\nもう一度「▶️ 次へ」から入れてください。",
+                                                                   ephemeral=True)
+                low, high = puni_service.value_limits(self.lap)
+                n, err = core.parse_value(str(self.count.value), low, high)
+                if err:
+                    return await interaction.response.send_message(f"⚠️ {puni_service.menu_label(self.lap)}は {err}\n"
+                                                                   "もう一度「▶️ 次へ」から入れてください。", ephemeral=True)
+                laps = {self.lap: (stage, n)}
+            body = core.puni_body(v.picked("menus"), str(self.login.value), str(self.password.value), laps)
         await v.bot.quote_and_confirm(interaction, v, body)
 
 
@@ -1462,7 +1486,18 @@ class FreeBot(discord.Client):
         pos = st.get("queue_position")
         head = f"⏳ 順番待ち（{pos}番目）" if status == "queued" and pos else f"⚙️ 実行中 {bar} {step}/{total}"
         body = "\n".join(f"> {x[:150]}" for x in logs)
-        await self._reply(interaction, f"{head}\n{body}\nもう一度「🔄 状況を見る」で更新できます。", ephemeral=True, view=StatusView(self))
+        view = StatusView(self)
+        if status == "running" and st.get("mode") == "puni":   # 周回は、お客さんが途中で終わらせられる（済んだ分はそのまま）
+            stop = discord.ui.Button(label="⏹ 周回をここで終わらせる", style=discord.ButtonStyle.danger)
+
+            async def press(ia):
+                await ia.response.defer(ephemeral=True, thinking=True)
+                err = await asyncio.to_thread(self.free.stop_job, ia.user.id, job_id)
+                await ia.followup.send(err and f"⚠️ {err}" or "⏹ いまの1周が終わったところで終了します。少し待って「🔄 状況を見る」を押してください。",
+                                       ephemeral=True, view=StatusView(self))
+            stop.callback = press
+            view.add_item(stop)
+        await self._reply(interaction, f"{head}\n{body}\nもう一度「🔄 状況を見る」で更新できます。", ephemeral=True, view=view)
 
 
 # ================================================================ お店の本体から起動する

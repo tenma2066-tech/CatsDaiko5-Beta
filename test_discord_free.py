@@ -67,13 +67,29 @@ class Bodies(unittest.TestCase):
 
     def test_unknown_menus_dropped(self):
         self.assertEqual(core.tsum_body("line", ["tsum_coin", "tsum_box"])["tsum"]["menus"], ["tsum_box"])
-        self.assertEqual(core.puni_body(["puni_farm", "puni_deck"])["puni"]["menus"], ["puni_deck"])
+        self.assertEqual(core.puni_body(["puni_hitodama", "puni_deck"])["puni"]["menus"], ["puni_deck"])
 
     def test_puni_solo_is_one_account(self):
         b = core.puni_body(["puni_deck", "puni_account"], "x@y.jp", "pw")["puni"]
         self.assertEqual((b["mode"], b["menus"], b["qty"], b["login"]), ("new", ["puni_account"], {"puni_account": 1}, ""))
         self.assertFalse(core.puni_needs_login(["puni_account"]))
         self.assertTrue(core.puni_needs_login(["puni_deck"]))
+
+    def test_puni_laps(self):
+        b = core.puni_body(["puni_deck", "puni_farm"], "x@y.jp", "pw", {"puni_farm": (29704006, 20)})["puni"]
+        self.assertEqual((b["qty"], b["stages"]), ({"puni_farm": 20}, {"puni_farm": 29704006}))
+        self.assertEqual(core.puni_lap_menu(["puni_deck", "puni_unlimited"]), ("puni_unlimited", ""))
+        self.assertIsNone(core.puni_lap_menu(["puni_farm", "puni_unlimited"])[0])          # 2つ同時は不可
+        self.assertEqual(core.parse_stage("２９７０４００６")[0], 29704006)
+        self.assertTrue(core.parse_stage("123")[1])
+
+    def test_puni_farm_free_and_prices(self):
+        """自動周回 20周（100円）までは1日1回無料の範囲・21周からは有料。回し放題1時間（100円）は無料の範囲。"""
+        free = core.Free(A, core.DailyStore(os.path.join(tempfile.mkdtemp(), "f.json")), {OWNER})
+        def price(m, n):
+            return free.price(core.puni_body([m], "x@y.jp", "pw", {m: (29704006, n)}))
+        self.assertEqual((price("puni_farm", 10), price("puni_farm", 20), price("puni_farm", 21)), (50, 100, 150))
+        self.assertEqual(price("puni_unlimited", 1), 100)
 
     def test_with_coupon_is_top_level(self):
         self.assertEqual(core.with_coupon(core.tsum_body("line", ["tsum_box"], "a@b.jp", "p"), "FR-1")["coupon"], "FR-1")
@@ -205,10 +221,11 @@ class ThroughApp(unittest.TestCase):
             self.assertFalse(err, (m, err))
             self.assertIsNotNone(self.free.price(core.tsum_body("line", [m], "a@b.jp", "p", qty)))
         for m in core.PUNI_MENUS:
-            b = core.puni_body([m])["puni"]
+            laps = {m: (29704006, puni_service.value_limits(m)[0])} if m in core.PUNI_LAP_MENUS else None
+            b = core.puni_body([m], laps=laps)["puni"]
             _menus, _q, _s, err = puni_service.validate_order(b["menus"], b["qty"], b["stages"])
             self.assertFalse(err, (m, err))
-            self.assertIsNotNone(self.free.price(core.puni_body([m])))
+            self.assertIsNotNone(self.free.price(core.puni_body([m], laps=laps)))
 
 
 class PanelButtons(unittest.TestCase):

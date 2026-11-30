@@ -27,8 +27,9 @@ FREE_COUPON_DAYS = 1    # 発行する無料クーポンの寿命（その場で
 # メニュー（Discord で選べるもの。数値・文字の入力が要らないものに絞る）
 TSUM_MENUS = ("tsum_coin_max", "tsum_tsum_lv", "tsum_all_lv", "tsum_box", "tsum_premium", "tsum_pickup",
               "tsum_score_max", "tsum_medal", "tsum_medal_max", "tsum_level_max", "tsum_guest_create")
-PUNI_MENUS = ("puni_account", "puni_aged", "puni_deck", "puni_coin_gacha", "puni_coin_gacha_normal",
-              "puni_missions", "puni_presents", "puni_level_open")
+PUNI_MENUS = ("puni_account", "puni_aged", "puni_farm", "puni_unlimited", "puni_deck", "puni_coin_gacha",
+              "puni_coin_gacha_normal", "puni_missions", "puni_presents", "puni_level_open")
+PUNI_LAP_MENUS = ("puni_farm", "puni_unlimited")   # ステージIDと回数（周・時間）の入力が要る。1つの注文に1つまで
 PUNI_SOLO_QTY = {"puni_account": 1, "puni_aged": 1}
 GAMES = ("nyanko", "tsum", "puni")
 GAME_LABELS = {"nyanko": "🐱 にゃんこ大戦争", "tsum": "🟢 ツムツム", "puni": "👻 ぷにぷに"}
@@ -269,13 +270,33 @@ def kyash_link_ok(raw: str) -> bool:
     return kyash_gateway.normalize_link(str(raw or "")) is not None
 
 
-def puni_body(menus, login="", password="") -> dict:
+def puni_body(menus, login="", password="", laps: dict | None = None) -> dict:
+    """laps：周回のメニュー → (ステージID, 周数または時間)。"""
     menus = [m for m in menus if m in PUNI_MENUS]
     solo = [m for m in menus if m in PUNI_SOLO_QTY]
     if solo:
         return {"puni": {"mode": "new", "login": "", "password": "", "menus": [solo[0]],
                          "qty": {solo[0]: PUNI_SOLO_QTY[solo[0]]}, "stages": {}}}
-    return {"puni": {"mode": "email", "login": login.strip(), "password": password, "menus": menus, "qty": {}, "stages": {}}}
+    qty, stages = {}, {}
+    for m, (stage, n) in (laps or {}).items():
+        if m in menus:
+            stages[m], qty[m] = int(stage), int(n)
+    return {"puni": {"mode": "email", "login": login.strip(), "password": password, "menus": menus,
+                     "qty": qty, "stages": stages}}
+
+
+def puni_lap_menu(menus) -> tuple[str | None, str]:
+    """周回のメニュー（自動周回・回し放題）を1つだけ取り出す。2つ選んでいたらエラー文。"""
+    laps = [m for m in menus if m in PUNI_LAP_MENUS]
+    if len(laps) > 1:
+        return None, "「自動周回」と「回し放題」は、1つの注文でどちらか1つだけ選んでください。"
+    return (laps[0] if laps else None), ""
+
+
+def parse_stage(raw: str) -> tuple[int | None, str]:
+    """ステージID（7〜8桁の数字。全角・空白はよい）。"""
+    import puni_service
+    return parse_value(raw, puni_service.STAGE_ID_MIN, puni_service.STAGE_ID_MAX)
 
 
 def puni_needs_login(menus) -> bool:
@@ -486,6 +507,11 @@ class Free:
         if s != 200:
             return None
         return next((o for o in d.get("orders", []) if o.get("order") == order_id), None)
+
+    def stop_job(self, user_id: int, job_id: str) -> str:
+        """ぷにぷにの周回を途中で終わらせる（いまの1周が終わったところで正常に終了）。戻り値はエラーの文（成功は空）。"""
+        s, d, _ = self.shop._call(user_id, "post", f"/api/jobs/{job_id}/stop")
+        return "" if s == 200 else str(d.get("error") or "終了できませんでした。")
 
     def send_captcha(self, user_id: int, job_id: str, captcha_id: str, text: str) -> str:
         s, d, _ = self.shop._call(user_id, "post", f"/api/jobs/{job_id}/captcha", {"id": captcha_id, "text": text})
