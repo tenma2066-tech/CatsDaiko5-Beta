@@ -523,6 +523,10 @@ class Records(unittest.TestCase):
         self.assertEqual(G.review_stats()["count"], 3)
         text = records.panel_text()
         self.assertIn("評価 3件", text)
+        self.assertIn("2026/11/29 23:29", text)                                         # 詳しい日時
+        self.assertIn("2026/11/27 09:00", records.more_text())
+        self.assertTrue(records.has("vps:1"))
+        self.assertFalse(records.has("dc:nothing"))
         self.assertLessEqual(len(text), 1990)
 
     def test_empty_panel_and_check(self):
@@ -774,6 +778,87 @@ class ThroughAppMedal(ThroughApp):
         job, err = self.free.run_free(U2, core.tsum_body("line", ["tsum_medal"], "b@example.com", "pw", {"tsum_medal": 12345}))
         self.assertTrue(job, err)
         self.assertEqual(self.launched[-1][1][0]["qty"], {"tsum_medal": 12345})   # 枚数が実行まで届く
+
+
+class ReviewFirst(unittest.TestCase):
+    """完了した代行は、感想を書いてから結果を渡す（管理者は不要）。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.p = patch.object(G, "_LEDGER_FILE", Path(self.tmp.name) / "ledger.sqlite3")
+        self.p.start()
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from discord_free import bot as B
+        self.B = B
+        self.fake = SimpleNamespace(free=core.Free(A, core.DailyStore(os.path.join(self.tmp.name, "f.json")), {OWNER}),
+                                    _review_fails={}, REVIEW_SAVE_TRIES=2, refresh_panels=AsyncMock())
+
+    def tearDown(self):
+        self.p.stop()
+        self.tmp.cleanup()
+
+    def _ia(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        return SimpleNamespace(response=SimpleNamespace(defer=AsyncMock()), followup=SimpleNamespace(send=AsyncMock()))
+
+    def test_result_view(self):
+        import asyncio
+
+        async def run():
+            head, v = await self.B.FreeBot.result_view(self.fake, OWNER, "dc:J1", "nyanko", "CODE")
+            self.assertEqual(head, "✅ 完了しました！")
+            self.assertIn("🔑 結果を見る", [c.label for c in v.children])              # 管理者はそのまま
+            head, v = await self.B.FreeBot.result_view(self.fake, U1, "dc:J1", "nyanko", "CODE")
+            self.assertEqual(head, self.B.REVIEW_FIRST)
+            self.assertEqual([c.label for c in v.children], ["⭐ 感想を書いて結果を受け取る"])   # お客さんは感想が先
+            head, v = await self.B.FreeBot.result_view(self.fake, U1, "dc:J1", "nyanko", "CODE", must_review=False)
+            self.assertIn("🔑 結果を見る", [c.label for c in v.children])              # 途中で止まった注文などは不要
+            from discord_free import records
+            records.add("dc:J1", "nyanko", 5, "とても丁寧で早く、また使いたいと思いました。")
+            head, v = await self.B.FreeBot.result_view(self.fake, U1, "dc:J1", "nyanko", "CODE")
+            self.assertEqual([c.label for c in v.children], ["🔑 結果を見る"])         # もう書いた人はそのまま
+        asyncio.run(run())
+
+    def test_submit_reveals_and_retries(self):
+        import asyncio
+
+        async def run():
+            bad = self._ia()
+            await self.B.FreeBot.review_submit(self.fake, bad, "dc:J2", "tsum", "5", "短い", reveal="NEWCODE")
+            msg = bad.followup.send.await_args
+            self.assertNotIn("NEWCODE", msg.args[0])                                     # 検査に落ちたら結果は出さない
+            self.assertEqual(msg.kwargs["view"].children[0].label, "⭐ もう一度書く")
+            good = self._ia()
+            await self.B.FreeBot.review_submit(self.fake, good, "dc:J2", "tsum", "5",
+                                               "とても丁寧で早く、また使いたいと思いました。", reveal="NEWCODE")
+            self.assertIn("NEWCODE", good.followup.send.await_args.args[0])              # 書いたらその場で結果
+            self.fake.refresh_panels.assert_awaited_with({"record"})
+            again = self._ia()
+            await self.B.FreeBot.review_submit(self.fake, again, "dc:J2", "tsum", "4",
+                                               "二回目もとても丁寧で早かったです。ありがとう。", reveal="NEWCODE")
+            self.assertIn("もういただいています", again.followup.send.await_args.args[0])
+            self.assertIn("NEWCODE", again.followup.send.await_args.args[0])             # 2回目でも結果は渡す
+
+        asyncio.run(run())
+
+    def test_save_failures_still_deliver(self):
+        import asyncio
+        from discord_free import records
+
+        async def run():
+            with patch.object(records, "add", side_effect=RuntimeError("db")):
+                first = self._ia()
+                await self.B.FreeBot.review_submit(self.fake, first, "dc:J3", "nyanko", "5",
+                                                   "とても丁寧で早く、また使いたいと思いました。", reveal="NEWCODE")
+                self.assertNotIn("NEWCODE", first.followup.send.await_args.args[0])
+                second = self._ia()
+                await self.B.FreeBot.review_submit(self.fake, second, "dc:J3", "nyanko", "5",
+                                                   "とても丁寧で早く、また使いたいと思いました。", reveal="NEWCODE")
+                self.assertIn("NEWCODE", second.followup.send.await_args.args[0])        # お店の不調でお客さんを止めない
+        asyncio.run(run())
 
 
 if __name__ == "__main__":

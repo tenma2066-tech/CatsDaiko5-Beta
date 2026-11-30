@@ -83,8 +83,15 @@ def add(key: str, shop: str, star: int, body: str) -> bool:
     return G.review_add(key, shop if shop in LABELS else "nyanko", int(star), body)
 
 
+def has(key: str) -> bool:
+    """その注文の感想がもうあるか（非表示にしたものも含む）。"""
+    with G._ledger() as db:
+        G._review_table(db)
+        return db.execute("SELECT 1 FROM reviews WHERE order_id=?", (key,)).fetchone() is not None
+
+
 def _when(ts) -> str:
-    return datetime.datetime.fromtimestamp(float(ts), JST).strftime("%m/%d")
+    return datetime.datetime.fromtimestamp(float(ts), JST).strftime("%Y/%m/%d %H:%M")
 
 
 def panel_text(latest: int = 5) -> str:
@@ -98,7 +105,7 @@ def panel_text(latest: int = 5) -> str:
     for r in G.review_list(latest):
         text = str(r["body"]).replace("\n", " ")
         lines.append(f"{stars(r['stars'])}　{LABELS.get(r['shop'], '')}｜{_when(r['created'])}\n> {text[:90]}{'…' if len(text) > 90 else ''}")
-    lines.append("\n「📜 もっと見る」で最新20件を表示します。ご利用後は「⭐ 感想を書く」からぜひどうぞ。")
+    lines.append("\n「📜 もっと見る」で最新20件を表示します。感想は、代行が完了したときに書いていただいたものです（お名前・注文の内容は出ません）。")
     return "\n".join(lines)[:1990]
 
 

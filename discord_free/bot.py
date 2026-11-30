@@ -113,21 +113,27 @@ class ReviewModal(discord.ui.Modal, title="感想を書く"):
     star = discord.ui.TextInput(label="星（1〜5。5がいちばん良い）", min_length=1, max_length=1)
     body = discord.ui.TextInput(label="感想（20文字以上）", style=discord.TextStyle.paragraph, max_length=400)
 
-    def __init__(self, key: str, shop: str):
+    def __init__(self, key: str, shop: str, reveal: str | None = None):
         super().__init__()
-        self.key, self.shop = key, shop
+        self.key, self.shop, self.reveal = key, shop, reveal   # reveal：書き終わったら渡す結果（感想が必須のとき）
 
     async def on_submit(self, interaction: discord.Interaction):
-        await interaction.client.review_submit(interaction, self.key, self.shop, str(self.star.value), str(self.body.value))
+        await interaction.client.review_submit(interaction, self.key, self.shop, str(self.star.value), str(self.body.value),
+                                               self.reveal)
 
 
-def review_button(key: str, shop: str) -> discord.ui.Button:
-    b = discord.ui.Button(label="⭐ 感想を書く", style=discord.ButtonStyle.secondary)
+def review_button(key: str, shop: str, reveal: str | None = None, label: str = "⭐ 感想を書く") -> discord.ui.Button:
+    b = discord.ui.Button(label=label, style=discord.ButtonStyle.success if reveal else discord.ButtonStyle.secondary)
 
     async def cb(interaction: discord.Interaction):
-        await interaction.response.send_modal(ReviewModal(key, shop))
+        await interaction.response.send_modal(ReviewModal(key, shop, reveal))
     b.callback = cb
     return b
+
+
+REVIEW_FIRST = ("✅ 完了しました！\n"
+                "結果（引継ぎコードなど）は、**星と感想（20文字以上）**を書くと表示されます。"
+                "感想は代行実績に載ります（お名前や注文の内容は出ません）。")
 
 
 # ================================================================ 購入パネル（チケット・支援BOX・ソースコード）
@@ -603,6 +609,7 @@ class FreeBot(discord.Client):
         self.qa_hist: dict[int, tuple[float, list]] = {}   # お問い合わせの会話（利用者 → (最後の時刻, [{role, text}])）
         self._refreshed = False
         self._qa_hits: dict[int, list[float]] = {}
+        self._review_fails: dict[str, int] = {}
 
     async def setup_hook(self):
         self.add_view(PersistentPanel())
@@ -959,16 +966,49 @@ class FreeBot(discord.Client):
         await interaction.response.send_message(embed=discord.Embed(title="⭐ 最近の感想（最新20件）", description=text, color=0xF5B301),
                                                 ephemeral=True)
 
-    async def review_submit(self, interaction: discord.Interaction, key: str, shop: str, star: str, body: str):
+    REVIEW_SAVE_TRIES = 2   # 保存がこの回数続けて失敗したら、書けなかった人にも結果を渡す（お店の不調で止めない。Web と同じ）
+
+    async def result_view(self, uid: int, key: str, shop: str, secret: str, must_review: bool = True):
+        """完了した結果の渡し方。感想がまだなら、書いてから結果を出す（管理者・もう書いた人は、そのまま見られる）。"""
+        need = must_review and not self.free.unlimited(uid) and not await asyncio.to_thread(records.has, key)
+        v = discord.ui.View(timeout=3600)
+        if need:
+            v.add_item(review_button(key, shop, reveal=secret, label="⭐ 感想を書いて結果を受け取る"))
+            return REVIEW_FIRST, v
+
+        async def show(ia):
+            await ia.response.send_message(secret[:1900], ephemeral=True)
+        b = discord.ui.Button(label="🔑 結果を見る", style=discord.ButtonStyle.success)
+        b.callback = show
+        v.add_item(b)
+        if must_review and not await asyncio.to_thread(records.has, key):   # 管理者は任意で書ける
+            v.add_item(review_button(key, shop))
+        return "✅ 完了しました！", v
+
+    async def review_submit(self, interaction: discord.Interaction, key: str, shop: str, star: str, body: str,
+                            reveal: str | None = None):
         await interaction.response.defer(ephemeral=True, thinking=True)
         n = int(star) if star.strip().isdigit() else 0
         ok, why, clean = await asyncio.to_thread(records.check, self.free.A, n, body)
         if not ok:
-            return await interaction.followup.send(f"⚠️ {why}\nもう一度「⭐ 感想を書く」からどうぞ。", ephemeral=True)
-        if not await asyncio.to_thread(records.add, key, shop, n, clean):
-            return await interaction.followup.send("この注文の感想は、もういただいています。ありがとうございました！", ephemeral=True)
-        await interaction.followup.send("⭐ ありがとうございます！感想は実績に載ります。", ephemeral=True)
-        await self.refresh_panels({"record"})
+            v = discord.ui.View(timeout=3600)
+            v.add_item(review_button(key, shop, reveal, label="⭐ もう一度書く"))
+            return await interaction.followup.send(f"⚠️ {why}", ephemeral=True, view=v)
+        try:
+            saved = await asyncio.to_thread(records.add, key, shop, n, clean)
+        except Exception:  # noqa: BLE001  保存の不調（台帳が書けない等）
+            log.exception("free: review save failed")
+            fails = self._review_fails.get(key, 0) + 1
+            self._review_fails[key] = fails
+            if reveal and fails >= self.REVIEW_SAVE_TRIES:
+                return await interaction.followup.send("感想を保存できませんでしたが、結果をお渡しします。\n\n" + reveal[:1800], ephemeral=True)
+            v = discord.ui.View(timeout=3600)
+            v.add_item(review_button(key, shop, reveal, label="⭐ もう一度書く"))
+            return await interaction.followup.send("⚠️ 感想を保存できませんでした。少し待ってもう一度お試しください。", ephemeral=True, view=v)
+        head = "⭐ ありがとうございます！感想は実績に載ります。" if saved else "この注文の感想は、もういただいています。ありがとうございました！"
+        await interaction.followup.send(head + ("\n\n" + reveal[:1800] if reveal else ""), ephemeral=True)
+        if saved:
+            await self.refresh_panels({"record"})
 
     # ---- 注文を始める（パネルのボタン）
     async def begin(self, interaction: discord.Interaction, game: str):
@@ -1047,15 +1087,9 @@ class FreeBot(discord.Client):
             self.active.pop(interaction.user.id, None)
             res = o.get("result") or {}
             secret = core.result_text({"result": res}) if res else "完了しました。"
-
-            async def show(ia):
-                await ia.response.send_message(secret[:1900], ephemeral=True)
-            v = discord.ui.View(timeout=3600)
-            b = discord.ui.Button(label="🔑 結果を見る", style=discord.ButtonStyle.success)
-            b.callback = show
-            v.add_item(b)
-            v.add_item(review_button("dc:" + order_id, "tsum" if o.get("tsum") else "puni" if o.get("puni") else "nyanko"))
-            return await self._reply(interaction, "✅ 完了しました！", ephemeral=True, view=v)
+            shop = "tsum" if o.get("tsum") else "puni" if o.get("puni") else "nyanko"
+            head, v = await self.result_view(interaction.user.id, "dc:" + order_id, shop, secret, must_review=bool(res))
+            return await self._reply(interaction, head, ephemeral=True, view=v)
         if state == "unpaid":
             amount = int(o.get("amount") or 0)
             return await self._reply(interaction, 
@@ -1094,17 +1128,11 @@ class FreeBot(discord.Client):
             self.active.pop(interaction.user.id, None)
             owner = self.free_jobs.pop(job_id, None)
             if status == "done" or core.has_delivery(st):
-                secret = core.result_text(st)
-
-                async def show(ia):
-                    await ia.response.send_message(secret[:1900], ephemeral=True)
-                v = discord.ui.View(timeout=3600)
-                b = discord.ui.Button(label="🔑 結果を見る", style=discord.ButtonStyle.success)
-                b.callback = show
-                v.add_item(b)
-                if status == "done":
-                    v.add_item(review_button("dc:" + job_id, st.get("mode") if st.get("mode") in ("tsum", "puni") else "nyanko"))
-                head = "✅ 完了しました！" if status == "done" else "⚠️ 途中で止まりましたが、受け取れる情報があります。"
+                shop = st.get("mode") if st.get("mode") in ("tsum", "puni") else "nyanko"
+                head, v = await self.result_view(interaction.user.id, "dc:" + job_id, shop, core.result_text(st),
+                                                 must_review=status == "done")
+                if status != "done":
+                    head = "⚠️ 途中で止まりましたが、受け取れる情報があります。"
                 return await self._reply(interaction, head, ephemeral=True, view=v)
             note = ""
             if owner is not None and not self.free.unlimited(owner):   # 無料で始めて何も渡せなかった → 今日の1回を戻す
