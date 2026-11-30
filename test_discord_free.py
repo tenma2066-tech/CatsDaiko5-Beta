@@ -347,7 +347,7 @@ class StatusAndAdmin(unittest.TestCase):
                                refresh_panels=AsyncMock(return_value=3))
         n = asyncio.run(B.FreeBot.set_support_status(fake, "closed"))
         self.assertEqual(n, 3)
-        self.assertEqual(fake.refresh_panels.await_args.args[0], {"status", "ticket", "admin"})
+        self.assertEqual(fake.refresh_panels.await_args.args[0], {"status", "ticket", "admin_info"})
         self.assertEqual(B.FreeBot.support_status(fake)[0], "closed")
         self.assertEqual(support.Settings(fake.settings.path).get("support_status"), "closed")   # 再起動しても残る
 
@@ -370,10 +370,16 @@ class StatusAndAdmin(unittest.TestCase):
             text, view = await B.FreeBot.panel_content(fake, "ticket")
             self.assertIn("遅れます", text)
             self.assertIsInstance(view, support.TicketPanel)
-            text, view = await B.FreeBot.panel_content(fake, "admin")
-            self.assertIn("管理パネル", text)
-            self.assertEqual({c.custom_id for c in view.children} >= {"free:admin:st:open", "free:admin:st:slow",
-                                                                         "free:admin:st:closed", "free:admin:lock"}, True)
+            fake.settings.set("blocked", [])
+            fake.free.store = SimpleNamespace(users_today=lambda: [])
+            ids = set()
+            for kind in core.ADMIN_KINDS:
+                text, view = await B.FreeBot.panel_content(fake, kind)
+                self.assertIn("管理者だけ", text)
+                ids |= {c.custom_id for c in view.children}
+            self.assertTrue({"free:admin:st:open", "free:admin:st:slow", "free:admin:st:closed", "free:admin:lock",
+                             "free:admin:gate", "free:admin:ungate", "free:admin:jobs", "free:admin:today",
+                             "free:admin:reset"} <= ids)                      # 前の1枚のボタンは全部4枚のどこかにある
             text, view = await B.FreeBot.panel_content(fake, "tsum")
             self.assertIn("ツムツム", text)
         asyncio.run(run())
@@ -387,26 +393,23 @@ class StatusAndAdmin(unittest.TestCase):
         from types import SimpleNamespace
         from unittest.mock import AsyncMock
 
-        from discord_free import bot as B
-        bot = SimpleNamespace(cfg=SimpleNamespace(owners={OWNER}), set_support_status=AsyncMock(return_value=2))
+        from discord_free import admin
 
-        def ia(uid):
-            return SimpleNamespace(user=SimpleNamespace(id=uid),
-                                   response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock()),
+        def ia(uid, client):
+            return SimpleNamespace(user=SimpleNamespace(id=uid), client=client,
+                                   response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock(), is_done=lambda: True),
                                    followup=SimpleNamespace(send=AsyncMock()))
 
         async def run():
-            v = B.AdminView(bot)
-            btn = {c.custom_id: c for c in v.children}
-            stranger = ia(U1)
+            client = SimpleNamespace(cfg=SimpleNamespace(owners={OWNER}), set_support_status=AsyncMock(return_value=2))
+            btn = {c.custom_id: c for c in admin.InfoView().children}
+            stranger = ia(U1, client)
             await btn["free:admin:st:closed"].callback(stranger)
-            self.assertEqual(stranger.response.send_message.await_args.args[0], B.DENIED)   # 管理者以外は押せない
-            bot.set_support_status.assert_not_awaited()
-            admin = ia(OWNER)
-            await btn["free:admin:st:closed"].callback(admin)
-            bot.set_support_status.assert_awaited_once_with("closed")
+            self.assertEqual(stranger.response.send_message.await_args.args[0], admin.DENIED)   # 管理者以外は押せない
+            client.set_support_status.assert_not_awaited()
+            await btn["free:admin:st:closed"].callback(ia(OWNER, client))
+            client.set_support_status.assert_awaited_once_with("closed")
         asyncio.run(run())
-
 
 CATALOG = [{"n": 1, "name": "ネコ", "alt": "ネコビルダー / ネコモヒカン"}, {"n": 2, "name": "タンクネコ", "alt": "ネコカベ / ゴムネコ"},
            {"n": 3, "name": "バトルネコ", "alt": "勇者ネコ / 暗黒ネコ"}, {"n": 30, "name": "ネコ島", "alt": ""}]
@@ -607,7 +610,8 @@ class Verify(unittest.TestCase):
             for b in support.VerifyPanel().children + B.RecordPanel().children:
                 await b.callback(ia)
             self.assertEqual((c.verify_begin.await_count, c.show_terms.await_count, c.show_records.await_count), (1, 1, 4))   # 実績はもっと見る＋3部門
-            ids = {x.custom_id for x in B.AdminView(SimpleNamespace(cfg=SimpleNamespace(owners=set()))).children}
+            from discord_free import admin
+            ids = {x.custom_id for x in admin.ServerView().children}
             self.assertTrue({"free:admin:gate", "free:admin:ungate"} <= ids)
         asyncio.run(run())
         with tempfile.TemporaryDirectory() as d:
@@ -690,7 +694,7 @@ class QA(unittest.TestCase):
 
         from discord_free import bot as B
         fake = SimpleNamespace(_qa_hits={}, qa_hist={}, free=self.free, active={},
-                               QA_LIMIT=2, QA_WINDOW=600, QA_KEEP=1800)
+                               QA_LIMIT=2, QA_WINDOW=600, QA_KEEP=1800, is_blocked=lambda uid: False)
 
         def ia():
             return SimpleNamespace(user=SimpleNamespace(id=U1), response=SimpleNamespace(defer=AsyncMock()),
@@ -917,6 +921,123 @@ class RecordLook(unittest.TestCase):
             for b in B.RecordPanel().children:
                 await b.callback(SimpleNamespace(client=c))
             self.assertEqual([a.args[1] for a in c.show_records.await_args_list], [None, "nyanko", "tsum", "puni"])
+        asyncio.run(run())
+
+
+class AdminPanels(unittest.TestCase):
+    """管理パネル（4枚）の中身。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.p = [patch.object(G, "_LEDGER_FILE", Path(self.tmp.name) / "ledger.sqlite3"),
+                  patch.dict(os.environ, {"PAYPAY_DATA_DIR": self.tmp.name})]
+        for x in self.p:
+            x.start()
+        from types import SimpleNamespace
+
+        from discord_free import support
+        self.bot = SimpleNamespace(settings=support.Settings(os.path.join(self.tmp.name, "s.json")),
+                                   free=core.Free(A, core.DailyStore(os.path.join(self.tmp.name, "f.json")), {OWNER}),
+                                   active={}, tickets=support.TicketStore(os.path.join(self.tmp.name, "t.json")),
+                                   cfg=SimpleNamespace(owners={OWNER}))
+
+    def tearDown(self):
+        for x in reversed(self.p):
+            x.stop()
+        self.tmp.cleanup()
+
+    def test_panel_store_keeps_four_admin_panels_in_one_channel(self):
+        p = core.PanelStore(os.path.join(self.tmp.name, "p.json"))
+        for i, kind in enumerate(core.ADMIN_KINDS):
+            p.put(p.key_for(7, kind), 100 + i, kind)
+        p.put(p.key_for(7, "tsum"), 200, "tsum")                       # ほかの種類は1チャンネル1枚（キーはチャンネルID）
+        self.assertEqual(sorted(k for _k, c, _m, k in p.entries() if c == 7), sorted(core.ADMIN_KINDS + ("tsum",)))
+        self.assertEqual(p.key_for(7, "tsum"), "7")
+        self.assertEqual(p.key_for(7, "admin_users"), "7#admin_users")
+
+    def test_sales_counts_only_paid_and_free_runs(self):
+        from discord_free import admin
+        now = A.time.time()
+        with G._ledger() as db:
+            for oid, amount, state, shop, ago in (("a", 300, "done", "tsum", 60), ("b", 120, "paid", "nyanko", 120),
+                                                  ("c", 0, "done", "nyanko", 30), ("d", 500, "unpaid", "puni", 10),
+                                                  ("e", 1000, "done", "ticket", 3 * 86400)):
+                db.execute("INSERT INTO history(order_id, created, updated, amount, state, shop) VALUES(?,?,?,?,?,?)",
+                           (oid, now - ago, now, amount, state, shop))
+        today = admin.sales(G, admin._day_start(0))
+        week = admin.sales(G, admin._day_start(6))
+        self.assertEqual((today["yen"], today["paid"], today["free"]), (420, 2, 1))   # 未払いは数えない
+        self.assertEqual(week["yen"], 1420)
+        self.assertIn("今日", admin.sales_text(G))
+
+    def test_block_lookup_and_text(self):
+        from discord_free import admin
+        admin.set_blocked(self.bot, U1, True)
+        self.assertEqual(admin.blocked_ids(self.bot), [U1])
+        self.assertIn("ブロック中", admin.lookup_text(self.bot, U1))
+        admin.set_blocked(self.bot, U1, False)
+        self.assertEqual(admin.blocked_ids(self.bot), [])
+        self.bot.free.store.take(U2)
+        self.assertIn("使用済み", admin.lookup_text(self.bot, U2))
+        self.assertIn("管理者", admin.lookup_text(self.bot, OWNER))
+        self.assertIn("今日の無料利用：**1人**", admin.section_text("admin_users", self.bot))
+
+    def test_pause_shows_on_panel_and_toggles(self):
+        import admin_ops
+
+        from discord_free import admin
+        from discord_free import bot as B
+        self.assertNotIn("一時停止", B.panel_text("tsum", True))
+        admin_ops.set_paused(["tsum"], [], "", known_menus=[])
+        self.assertIn("一時停止", B.panel_text("tsum", True))              # パネルに出る
+        self.assertNotIn("一時停止", B.panel_text("nyanko", True))
+        self.assertIn("⏸ 停止中", admin.pause_text())
+        self.assertIn("受付停止中", admin.section_text("admin_orders", self.bot))
+
+    def test_recent_and_jobs_text(self):
+        from discord_free import admin
+        with patch.dict(A._orders, {"x": {"created": A.time.time(), "state": "done", "amount": 0, "summary": "【無料クーポン】ツムツム代行／コインMAX"}},
+                        clear=True), patch.dict(A._jobs, {}, clear=True):
+            self.assertIn("無料", admin.recent_text(A))
+            self.assertIn("ありません", admin.jobs_text(A))
+
+    def test_every_admin_button_has_an_action(self):
+        import asyncio
+
+        from discord_free import admin
+
+        async def run():
+            for cls in admin.VIEWS.values():
+                for b in cls().children:
+                    self.assertTrue(b.custom_id.startswith("free:adm"), b.custom_id)
+                    self.assertIn("callback", b.__dict__)                  # 処理の無いボタンを置かない
+        asyncio.run(run())
+        self.assertEqual(len({b.custom_id for cls in admin.VIEWS.values() for b in cls().children}),
+                         sum(len(cls().children) for cls in admin.VIEWS.values()))   # custom_id がかぶらない
+
+    def test_begin_refuses_blocked_and_paused(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        import admin_ops
+
+        from discord_free import admin
+        from discord_free import bot as B
+        self.bot.is_blocked = lambda uid: B.FreeBot.is_blocked(self.bot, uid)
+
+        def ia(uid):
+            return SimpleNamespace(user=SimpleNamespace(id=uid), response=SimpleNamespace(send_message=AsyncMock()))
+
+        async def run():
+            admin.set_blocked(self.bot, U1, True)
+            x = ia(U1)
+            await B.FreeBot.begin(self.bot, x, "tsum")
+            self.assertEqual(x.response.send_message.await_args.args[0], B.BLOCKED_MSG)
+            admin_ops.set_paused(["tsum"], [], "", known_menus=[])
+            y = ia(U2)
+            await B.FreeBot.begin(self.bot, y, "tsum")
+            self.assertIn("一時停止", y.response.send_message.await_args.args[0])
         asyncio.run(run())
 
 

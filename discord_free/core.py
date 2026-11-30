@@ -85,8 +85,13 @@ class DailyStore:
             return [u for u, d in self._data.items() if d == today()]
 
 
+ADMIN_KINDS = ("admin_orders", "admin_users", "admin_server", "admin_info")   # 管理パネル（同じチャンネルに4枚まとめて置く）
+PANEL_KINDS = GAMES + ("ticket", "admin", "status", "shop", "record", "verify", "qa") + ADMIN_KINDS   # "admin" は前の1枚（起動時に4枚へ置き換える）
+
+
 class PanelStore:
-    """/free-setup で置いたパネル（チャンネルID → メッセージID・ゲーム）。再起動のたびに最新の文章へ書き換えるために覚えておく。"""
+    """置いたパネル（キー → メッセージID・種類）。再起動のたびに最新の文章へ書き換えるために覚えておく。
+    キーはチャンネルID（1チャンネル1枚）。管理パネルだけは「チャンネルID#種類」で、同じチャンネルに複数枚置ける。"""
 
     def __init__(self, path: str):
         self.path = path
@@ -100,6 +105,10 @@ class PanelStore:
         except (OSError, ValueError):
             pass
 
+    @staticmethod
+    def key_for(channel_id: int, kind: str) -> str:
+        return f"{int(channel_id)}#{kind}" if kind in ADMIN_KINDS else str(int(channel_id))
+
     def _save(self) -> None:
         os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
         tmp = self.path + ".tmp"
@@ -108,25 +117,33 @@ class PanelStore:
             json.dump(self._data, f)
         os.replace(tmp, self.path)
 
-    def get(self, channel_id: int) -> dict | None:
+    def get(self, key) -> dict | None:
         with self._lock:
-            v = self._data.get(str(channel_id))
+            v = self._data.get(str(key))
             return dict(v) if v else None
 
-    def put(self, channel_id: int, message_id: int, game: str) -> None:
+    def put(self, key, message_id: int, game: str) -> None:
         with self._lock:
-            self._data[str(channel_id)] = {"message": int(message_id), "game": game}
+            self._data[str(key)] = {"message": int(message_id), "game": game}
             self._save()
 
-    def drop(self, channel_id: int) -> None:
+    def drop(self, key) -> None:
         with self._lock:
-            if self._data.pop(str(channel_id), None) is not None:
+            if self._data.pop(str(key), None) is not None:
                 self._save()
 
-    def all(self) -> list[tuple[int, int, str]]:
+    def entries(self) -> list[tuple[str, int, int, str]]:
+        """(キー, チャンネルID, メッセージID, 種類)。"""
         with self._lock:
-            return [(int(c), int(v["message"]), str(v["game"])) for c, v in self._data.items()
-                    if str(v.get("game")) in GAMES + ("ticket", "admin", "status", "shop", "record", "verify", "qa") and str(v.get("message", "")).isdigit()]
+            out = []
+            for k, v in self._data.items():
+                cid = k.split("#", 1)[0]
+                if str(v.get("game")) in PANEL_KINDS and cid.isdigit() and str(v.get("message", "")).isdigit():
+                    out.append((k, int(cid), int(v["message"]), str(v["game"])))
+            return out
+
+    def all(self) -> list[tuple[int, int, str]]:
+        return [(cid, mid, kind) for _k, cid, mid, kind in self.entries()]
 
 
 # ---------------------------------------------------------------- 注文内容の組み立て（ウェブの /run と同じ形）

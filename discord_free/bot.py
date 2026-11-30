@@ -23,13 +23,15 @@ from discord import app_commands
 
 import puni_service
 import tsum_service
-from discord_free import core, qa, records, support, terms
+import admin_ops
+from discord_free import admin, core, qa, records, support, terms
 from discord_shop.bot import load_config
 
 log = logging.getLogger("discord_free")
 
 VIEW_TIMEOUT = 900
 DENIED = "この操作は管理者だけができます。"
+BLOCKED_MSG = "現在ご利用いただけません。ご不明な点は「🎫 チケット」から管理者にお問い合わせください。"
 PAID_SOON = "💳 この注文は **{amount:,}円** です。Kyash での支払いは**準備中**です（もうすぐ対応します）。\n100円以内の注文なら、1日1回まで無料で試せます。"
 
 
@@ -40,6 +42,10 @@ def _options(keys, label_of, limit=25):
 # ================================================================ パネル（置きっぱなし・ゲームごと）
 def panel_text(game: str, kyash_ready: bool) -> str:
     """パネルの文章（ここを直せば、再起動のたびに置いてある全パネルがこの文章になる）。"""
+    if admin_ops.paused_shop(game):
+        return (f"## {core.GAME_LABELS[game]}｜代行\n"
+                "# ⏸ ただいま受付を一時停止しています\n"
+                + (admin_ops.paused_message() or "再開までお待ちください。再開したら、このパネルでお知らせします。"))
     paid = ("・それを超える注文・2回目以降は **Kyash で支払い**（金額ちょうどの送金リンクを貼るだけ）" if kyash_ready
             else "・それを超える注文・2回目以降は Kyash での支払い（準備中）")
     return (f"## {core.GAME_LABELS[game]}｜代行\n"
@@ -659,6 +665,7 @@ class FreeBot(discord.Client):
         self.free_jobs: dict[str, int] = {}            # 無料で始めたジョブ → 利用者
         self.qa_hist: dict[int, tuple[float, list]] = {}   # お問い合わせの会話（利用者 → (最後の時刻, [{role, text}])）
         self._refreshed = False
+        self._started = time.time()
         self._qa_hits: dict[int, list[float]] = {}
         self._review_fails: dict[str, int] = {}
 
@@ -666,7 +673,8 @@ class FreeBot(discord.Client):
         self.add_view(PersistentPanel())
         self.add_view(support.TicketPanel())
         self.add_view(support.TicketControls())
-        self.add_view(AdminView(self))
+        for view_cls in admin.VIEWS.values():   # 管理パネル4枚
+            self.add_view(view_cls())
         self.add_view(BuyPanel())
         self.add_view(RecordPanel())
         self.add_view(support.VerifyPanel())
@@ -692,8 +700,16 @@ class FreeBot(discord.Client):
         async def admin_setup(interaction: discord.Interaction):
             if interaction.user.id not in self.cfg.owners:
                 return await interaction.response.send_message(DENIED, ephemeral=True)
-            await self.place_panel(interaction, "admin", "管理パネル",
-                                   note="\n⚠️ 管理者用の非公開チャンネルに置いてください（ボタンは管理者しか押せませんが、中身は見えます）。")
+            if not isinstance(interaction.channel, discord.TextChannel):
+                return await interaction.response.send_message("テキストチャンネルで実行してください。", ephemeral=True)
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            ch = interaction.channel
+            await self._drop_old_admin(ch)
+            results = [await self._place(ch, kind) for kind in core.ADMIN_KINDS]
+            await interaction.followup.send(
+                f"管理パネル4枚を{'最新にしました' if all(r == 'updated' for r in results) else '置きました'}"
+                "（注文・売上／お客さん／サーバー／対応状況・システム）。これからは再起動のたびに自動で最新になります。\n"
+                "⚠️ 管理者用の非公開チャンネルに置いてください（ボタンは管理者しか押せませんが、中身は見えます）。", ephemeral=True)
 
         @self.tree.command(name="qa-setup", description="お問い合わせ（AIがすぐ答える）パネルを、いまのチャンネルに置く（管理者だけ）")
         async def qa_setup(interaction: discord.Interaction):
@@ -731,7 +747,10 @@ class FreeBot(discord.Client):
         async def free_admin(interaction: discord.Interaction):
             if interaction.user.id not in self.cfg.owners:
                 return await interaction.response.send_message(DENIED, ephemeral=True)
-            await interaction.response.send_message(admin_text(*self.support_status()), view=AdminView(self), ephemeral=True)
+            kinds = list(core.ADMIN_KINDS)
+            await interaction.response.send_message(admin.section_text(kinds[0], self), view=admin.VIEWS[kinds[0]](), ephemeral=True)
+            for kind in kinds[1:]:
+                await interaction.followup.send(admin.section_text(kind, self), view=admin.VIEWS[kind](), ephemeral=True)
 
         if self.cfg.guild_id:
             guild = discord.Object(id=self.cfg.guild_id)
@@ -764,8 +783,8 @@ class FreeBot(discord.Client):
             return "", RecordPanel()   # 中身は埋め込み（panel_embed）
         if kind == "verify":
             return support.VERIFY_TEXT, support.VerifyPanel()
-        if kind == "admin":
-            return admin_text(*self.support_status()), AdminView(self)
+        if kind in core.ADMIN_KINDS:
+            return admin.section_text(kind, self), admin.VIEWS[kind]()
         if ready is None:
             ready = await asyncio.to_thread(self.free.kyash_ready)
         return panel_text(kind, ready), panel_view(kind)
@@ -776,56 +795,85 @@ class FreeBot(discord.Client):
             return await asyncio.to_thread(record_embed)
         return None
 
+    async def _place(self, ch, kind: str, ready: bool | None = None) -> str:
+        """パネルを1枚置く。すでに置いてあれば、置き直さずにその場で書き換える。戻り値 "updated" / "placed"。"""
+        key = self.panels.key_for(ch.id, kind)
+        text, view = await self.panel_content(kind, ready)
+        embed = await self.panel_embed(kind)
+        old = self.panels.get(key)
+        if old:
+            try:
+                await ch.get_partial_message(old["message"]).edit(content=text or None, embed=embed, view=view)
+                self.panels.put(key, old["message"], kind)
+                return "updated"
+            except discord.NotFound:
+                self.panels.drop(key)   # 消されていた → 新しく置く
+        msg = await ch.send(text or None, embed=embed, view=view)
+        self.panels.put(key, msg.id, kind)
+        return "placed"
+
+    async def _drop_old_admin(self, ch) -> bool:
+        """前の1枚の管理パネル（種類 "admin"）があれば消して忘れる。"""
+        old = self.panels.get(ch.id)
+        if not old or old.get("game") != "admin":
+            return False
+        try:
+            await ch.get_partial_message(old["message"]).delete()
+        except discord.HTTPException:
+            pass
+        self.panels.drop(ch.id)
+        return True
+
     async def place_panel(self, interaction: discord.Interaction, kind: str, label: str, note: str = ""):
         """いまのチャンネルにパネルを置く。すでに置いてあれば、置き直さずにその場で書き換える。"""
         if not isinstance(interaction.channel, discord.TextChannel):
             return await interaction.response.send_message("テキストチャンネルで実行してください。", ephemeral=True)
         await interaction.response.defer(ephemeral=True, thinking=True)   # 3秒以内に返事（送信を待つと間に合わない）
-        ch = interaction.channel
-        text, view = await self.panel_content(kind)
-        embed = await self.panel_embed(kind)
-        old = self.panels.get(ch.id)
-        if old:
-            try:
-                await ch.get_partial_message(old["message"]).edit(content=text or None, embed=embed, view=view)
-                self.panels.put(ch.id, old["message"], kind)
-                return await interaction.followup.send(f"{label}を最新にしました。{note}", ephemeral=True)
-            except discord.NotFound:
-                self.panels.drop(ch.id)   # 消されていた → 新しく置く
-        msg = await ch.send(text or None, embed=embed, view=view)
-        self.panels.put(ch.id, msg.id, kind)
+        if await self._place(interaction.channel, kind) == "updated":
+            return await interaction.followup.send(f"{label}を最新にしました。{note}", ephemeral=True)
         await interaction.followup.send(
             f"{label}を置きました。これからは再起動のたびに自動で最新になります。{note}\n"
-            "※ 1つのチャンネルに置けるパネルは1つです（別の種類を置くと、前のものは自動更新されなくなります）。", ephemeral=True)
+            "※ 1つのチャンネルに置けるパネルは1つです（管理パネルを除く。別の種類を置くと、前のものは自動更新されなくなります）。",
+            ephemeral=True)
 
     async def refresh_panels(self, kinds=None) -> int:
-        """覚えているパネルを、いまの文章・ボタンに書き換える（再起動のたび／対応状況を変えたとき）。消されたものは忘れる。"""
+        """覚えているパネルを、いまの文章・ボタンに書き換える（再起動のたび／状況が変わったとき）。消されたものは忘れる。
+        前の1枚の管理パネル（"admin"）は、その場で消して同じチャンネルに4枚を置き直す。"""
         ready = await asyncio.to_thread(self.free.kyash_ready)
         done = 0
-        for cid, mid, kind in self.panels.all():
-            if kinds and kind not in kinds:
+        for key, cid, mid, kind in self.panels.entries():
+            if kinds and kind not in kinds and not (kind == "admin" and set(kinds) & set(core.ADMIN_KINDS)):
                 continue
             try:
                 ch = self.get_channel(cid) or await self.fetch_channel(cid)
+                if kind == "admin":
+                    await self._drop_old_admin(ch)
+                    for k in core.ADMIN_KINDS:
+                        await self._place(ch, k, ready)
+                    log.warning("free: 管理パネルを4枚に置き換えました（#%s）", getattr(ch, "name", cid))
+                    done += len(core.ADMIN_KINDS)
+                    continue
                 text, view = await self.panel_content(kind, ready)
                 embed = await self.panel_embed(kind)
                 await ch.get_partial_message(mid).edit(content=text or None, embed=embed, view=view)
                 done += 1
             except discord.NotFound:
-                self.panels.drop(cid)
+                self.panels.drop(key)
             except discord.HTTPException:
-                log.exception("free: panel refresh failed (%s)", cid)
+                log.exception("free: panel refresh failed (%s)", key)
         log.warning("free: パネル %d 件を最新にしました", done)
         return done
 
     async def set_support_status(self, key: str) -> int:
         self.settings.set("support_status", key)
         self.settings.set("support_status_at", time.time())
-        return await self.refresh_panels({"status", "ticket", "admin"})
+        return await self.refresh_panels({"status", "ticket", "admin_info"})
 
     # ---- 利用規約（押した人にだけ。埋め込みなら4096文字まで出せる）
     # ---- 購入（チケット・支援・ソース）
     async def buy(self, interaction: discord.Interaction, key: str):
+        if self.is_blocked(interaction.user.id):
+            return await interaction.response.send_message(BLOCKED_MSG, ephemeral=True)
         if key == "period":
             return await interaction.response.send_modal(DaysModal())
         if key == "support":
@@ -1005,6 +1053,8 @@ class FreeBot(discord.Client):
     QA_LIMIT, QA_WINDOW, QA_KEEP = 12, 600, 1800   # 10分で12問まで（前のお店と同じ）・会話は30分で忘れる
 
     async def qa_ask(self, interaction: discord.Interaction, question: str):
+        if self.is_blocked(interaction.user.id):
+            return await interaction.response.send_message(BLOCKED_MSG, ephemeral=True)
         await interaction.response.defer(ephemeral=True, thinking=True)
         uid, now = interaction.user.id, time.time()
         hits = [t for t in self._qa_hits.get(uid, []) if now - t < self.QA_WINDOW]
@@ -1069,8 +1119,17 @@ class FreeBot(discord.Client):
             await self.refresh_panels({"record"})
 
     # ---- 注文を始める（パネルのボタン）
+    def is_blocked(self, uid: int) -> bool:
+        return uid in admin.blocked_ids(self)
+
     async def begin(self, interaction: discord.Interaction, game: str):
         uid = interaction.user.id
+        if self.is_blocked(uid):
+            return await interaction.response.send_message(BLOCKED_MSG, ephemeral=True)
+        if admin_ops.paused_shop(game) and not self.free.unlimited(uid):
+            return await interaction.response.send_message(
+                "⏸ " + (admin_ops.paused_message() or f"{core.GAME_LABELS[game]}は、ただいま受付を一時停止しています。再開までお待ちください。"),
+                ephemeral=True)
         used = not self.free.unlimited(uid) and self.free.store.used_today(uid)
         if not used:   # ふつうはここ（確認なしですぐ返事できる）
             return await interaction.response.send_message(f"{core.GAME_LABELS[game]} のメニューを選んでください。",
@@ -1206,114 +1265,6 @@ class FreeBot(discord.Client):
         head = f"⏳ 順番待ち（{pos}番目）" if status == "queued" and pos else f"⚙️ 実行中 {bar} {step}/{total}"
         body = "\n".join(f"> {x[:150]}" for x in logs)
         await self._reply(interaction, f"{head}\n{body}\nもう一度「🔄 状況を見る」で更新できます。", ephemeral=True, view=StatusView(self))
-
-
-# ================================================================ 管理者パネル
-def admin_text(key: str = "open", ts=None) -> str:
-    return ("## 🛠 管理パネル（ボタンは管理者だけが押せます）\n"
-            f"いまの対応状況：{support.status_line(key, ts)}\n"
-            "・上の段：実行中の一覧／今日の無料利用／公開チャンネルの書き込み禁止／無料のリセット\n"
-            "・中の段：認証（未認証の人に隠す／やめる）\n"
-            "・下の段：対応状況の切り替え（対応状況の表示・お問い合わせパネルに反映）")
-
-
-class AdminView(discord.ui.View):
-    def __init__(self, bot: "FreeBot"):
-        super().__init__(timeout=None)
-        self.bot = bot
-
-    def _guard(self, interaction) -> bool:
-        return interaction.user.id in self.bot.cfg.owners
-
-    @discord.ui.button(label="📋 実行中の一覧", style=discord.ButtonStyle.primary, custom_id="free:admin:jobs")
-    async def jobs(self, interaction: discord.Interaction, _b):
-        if not self._guard(interaction):
-            return await interaction.response.send_message(DENIED, ephemeral=True)
-        A = self.bot.free.A
-        with A._jobs_lock:
-            rows = [(jid, dict(j)) for jid, j in A._jobs.items() if j.get("status") in ("running", "queued")]
-        if not rows:
-            return await interaction.response.send_message("実行中・順番待ちの注文はありません。", ephemeral=True)
-        lines = [f"・{j.get('mode', '?')} {j.get('status')} {int(j.get('step') or 0)}歩 （{j.get('count', 0)}件）" for _jid, j in rows[:20]]
-        await interaction.response.send_message("**実行中・順番待ち**\n" + "\n".join(lines), ephemeral=True)
-
-    @discord.ui.button(label="📊 今日の無料利用", style=discord.ButtonStyle.secondary, custom_id="free:admin:today")
-    async def today(self, interaction: discord.Interaction, _b):
-        if not self._guard(interaction):
-            return await interaction.response.send_message(DENIED, ephemeral=True)
-        users = self.bot.free.store.users_today()
-        head = f"**今日の無料利用：{len(users)}人**（日本時間 {core.today()}）"
-        body = "\n".join(f"・<@{u}>" for u in users[:30]) if users else "まだ誰も使っていません。"
-        await interaction.response.send_message(head + "\n" + body, ephemeral=True)
-
-    @discord.ui.button(label="🔒 公開チャンネルを書き込み禁止", style=discord.ButtonStyle.secondary, custom_id="free:admin:lock")
-    async def lock(self, interaction: discord.Interaction, _b):
-        if not self._guard(interaction):
-            return await interaction.response.send_message(DENIED, ephemeral=True)
-        if interaction.guild is None:
-            return await interaction.response.send_message("サーバーの中で操作してください。", ephemeral=True)
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        changed, same, failed = await self.bot.lock_public(interaction.guild)
-        msg = (f"🔒 公開チャンネルを書き込み禁止にしました：**{changed}件**（もともと禁止 {same}件）\n"
-               "パネルのボタンはそのまま使えます。これから作る公開チャンネルにも自動で効きます。")
-        if failed:
-            msg += "\n⚠️ 変えられなかったチャンネル：" + "、".join(f"#{n}" for n in failed[:20]) + \
-                   "\n（ボットに「ロールの管理」の権限が無いか、ボットより上のロールの設定があります）"
-        await interaction.followup.send(msg, ephemeral=True)
-
-    @discord.ui.button(label="🔐 未認証の人に隠す", style=discord.ButtonStyle.secondary, custom_id="free:admin:gate", row=1)
-    async def gate(self, interaction: discord.Interaction, _b):
-        if not self._guard(interaction):
-            return await interaction.response.send_message(DENIED, ephemeral=True)
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        await interaction.followup.send(await self.bot.gate(interaction.guild), ephemeral=True)
-
-    @discord.ui.button(label="🔓 隠すのをやめる", style=discord.ButtonStyle.secondary, custom_id="free:admin:ungate", row=1)
-    async def ungate(self, interaction: discord.Interaction, _b):
-        if not self._guard(interaction):
-            return await interaction.response.send_message(DENIED, ephemeral=True)
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        await interaction.followup.send(await self.bot.ungate(interaction.guild), ephemeral=True)
-
-    async def _status(self, interaction: discord.Interaction, key: str):
-        if not self._guard(interaction):
-            return await interaction.response.send_message(DENIED, ephemeral=True)
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        n = await self.bot.set_support_status(key)
-        await interaction.followup.send(f"対応状況を {support.status_line(key)} にしました（{n}件の表示を更新）。", ephemeral=True)
-
-    @discord.ui.button(label="🟢 対応可能", style=discord.ButtonStyle.success, custom_id="free:admin:st:open", row=2)
-    async def st_open(self, interaction: discord.Interaction, _b):
-        await self._status(interaction, "open")
-
-    @discord.ui.button(label="🟡 遅れます", style=discord.ButtonStyle.secondary, custom_id="free:admin:st:slow", row=2)
-    async def st_slow(self, interaction: discord.Interaction, _b):
-        await self._status(interaction, "slow")
-
-    @discord.ui.button(label="🔴 対応不可", style=discord.ButtonStyle.danger, custom_id="free:admin:st:closed", row=2)
-    async def st_closed(self, interaction: discord.Interaction, _b):
-        await self._status(interaction, "closed")
-
-    @discord.ui.button(label="♻️ 無料をリセット", style=discord.ButtonStyle.danger, custom_id="free:admin:reset")
-    async def reset(self, interaction: discord.Interaction, _b):
-        if not self._guard(interaction):
-            return await interaction.response.send_message(DENIED, ephemeral=True)
-        await interaction.response.send_modal(ResetModal(self.bot))
-
-
-class ResetModal(discord.ui.Modal, title="無料をリセット"):
-    uid = discord.ui.TextInput(label="ユーザーID（右クリック→IDをコピー）", max_length=25)
-
-    def __init__(self, bot: "FreeBot"):
-        super().__init__()
-        self.bot = bot
-
-    async def on_submit(self, interaction: discord.Interaction):
-        raw = str(self.uid.value).strip()
-        if not raw.isdigit():
-            return await interaction.response.send_message("数字のユーザーIDを入れてください。", ephemeral=True)
-        self.bot.free.store.give_back(int(raw))
-        await interaction.response.send_message(f"<@{raw}> の今日の無料をリセットしました。", ephemeral=True)
 
 
 # ================================================================ お店の本体から起動する
