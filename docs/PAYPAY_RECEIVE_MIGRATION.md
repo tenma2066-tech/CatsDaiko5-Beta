@@ -286,6 +286,18 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-11-30（VPS の緊急用ボット：Mac が止まっているあいだだけ代わりに入る）
+- main の `emergency_bot.py`：mac_watch が「Mac が5分止まった」と判断したら、同じボット（MAC_WATCH_BOT_TOKEN）で Discord につなぐ。
+  Mac の heartbeat が戻ったら、すぐ切る（同じトークンで2か所同時につながらない）。Mac 側は接続の前に1回 heartbeat を送り（`first_beat`）、
+  VPS が代わっていたら8秒待ってからつなぐ。
+- 緊急用ボットができること（オーナーが選んだ4つ）：①ボタン・フォームを押したお客さんに「メンテ中・復旧したら DM」と返し、押した人を覚える
+  （復旧時に VPS が DM）②ゲーム・購入・お問い合わせ・チケット・対応状況のパネルを「🔧 メンテナンス中」に（Mac が戻ると起動時に元へ）
+  ③`/emergency`（管理者）：状態・お知らせ（@everyone）・対応状況を🔴・チケット一覧 ④チケット：書き込みを管理者に DM、新規作成・閉じるも可
+  （作ったチケットは heartbeat の応答で Mac に引き継ぐ＝`take_handoff`）。
+- Mac は heartbeat に「お店の見取り図」（パネル・チケット・管理者 ID。秘密は入れない）を付けて送る（`heartbeat_info`）。
+- Mac 側の `/emergency` は「いまは Mac が動いています」と状態を返すだけ（コマンドを Mac の登録に含めておくため）。
+- テスト：VPS 3件・Mac 2件追加。本物の交代（Mac を止める訓練）はまだ。
+
 ### 2026-11-30（バックアップの鍵を GitHub にも預けた・Mac ごと失っても戻せる経路）
 - GitHub Secrets に MAC_BACKUP_KEY を追加（オーナーの選択「2」）。Secrets は読み出せないので、使う経路を作った：
   - main：`.github/workflows/mac-restore.yml`（手動起動のみ）＋`tools/mac_backup_rewrap.py`。VPS の最新バックアップを MAC_BACKUP_KEY で開き、

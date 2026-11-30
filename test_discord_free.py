@@ -1778,5 +1778,44 @@ class MacLinkBackup(unittest.TestCase):
             self.assertIn("設定がありません", M.send_backup())
 
 
+class EmergencyHandoffMac(unittest.TestCase):
+    """Mac 側：見取り図に秘密を入れない・緊急用ボットのチケットを引き継ぐ・交代のときは待ってからつなぐ。"""
+
+    def test_snapshot_and_handoff(self):
+        from types import SimpleNamespace
+
+        from discord_free import bot as B
+        from discord_free import support as S
+        tmp = tempfile.mkdtemp()
+        panels = core.PanelStore(os.path.join(tmp, "p.json"))
+        panels.put("100", 200, "nyanko")
+        tickets = S.TicketStore(os.path.join(tmp, "t.json"))
+        tickets.add(300, U1)
+        fake = SimpleNamespace(guilds=[1], _started=5.0, cfg=SimpleNamespace(guild_id=77, owners={OWNER}, token="SECRET"),
+                               panels=panels, tickets=tickets)
+        info = B.FreeBot.heartbeat_info(fake)
+        self.assertEqual(info["snap"]["panels"], [[100, 200, "nyanko"]])
+        self.assertEqual(info["snap"]["tickets"], {"300": U1})
+        self.assertNotIn("SECRET", str(info))
+        B.FreeBot.take_handoff(fake, [{"channel": 301, "user": U2}])
+        self.assertEqual(tickets.owner_of(301), U2)
+
+    def test_first_beat_waits_when_vps_was_covering(self):
+        from discord_free import maclink as M
+        with patch.object(M, "ready", return_value=True), patch.object(M, "send_heartbeat", return_value={"recovered": True}), \
+                patch.object(M.time, "sleep") as sleep:
+            M.first_beat({})
+        sleep.assert_called_once()
+        with patch.object(M, "ready", return_value=True), patch.object(M, "send_heartbeat", return_value={"recovered": False}), \
+                patch.object(M.time, "sleep") as sleep:
+            M.first_beat({})
+        sleep.assert_not_called()
+        got = []
+        with patch.object(M, "_post", return_value={"handoff": {"tickets": [{"channel": 1, "user": 2}]}}), \
+                patch.object(M, "_handoff_fn", got.extend):
+            M.send_heartbeat({})
+        self.assertEqual(got, [{"channel": 1, "user": 2}])
+
+
 if __name__ == "__main__":
     unittest.main()

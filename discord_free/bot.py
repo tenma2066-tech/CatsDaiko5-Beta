@@ -920,6 +920,15 @@ class FreeBot(discord.Client):
             await self.place_panel(interaction, "news", "お知らせパネル",
                                    note="\n書く・消すは、管理パネル「📡 対応状況・システム」の「📢 お知らせ」からできます。")
 
+        @self.tree.command(name="emergency", description="緊急用（Mac が止まったときに VPS のボットが使う）。いまの状態を見る（管理者だけ）")
+        async def emergency(interaction: discord.Interaction):
+            if interaction.user.id not in self.cfg.owners:
+                return await interaction.response.send_message(DENIED, ephemeral=True)
+            await interaction.response.send_message(
+                "✅ いまは **Mac のボット** が動いています（緊急用ボットは休み）。\n"
+                "Mac が止まると、VPS の緊急用ボットが自動で入り、このコマンドで「状態・お知らせ・対応不可・チケット」が使えます。\n"
+                + maclink.status_text(), ephemeral=True)
+
         @self.tree.command(name="status-setup", description="対応状況の表示を、いまのチャンネルに置く（管理者だけ）")
         async def status_setup(interaction: discord.Interaction):
             if interaction.user.id not in self.cfg.owners:
@@ -950,7 +959,7 @@ class FreeBot(discord.Client):
             await self.refresh_panels()
             await self.after_restart()
             self._watch_task = asyncio.create_task(self.watch_loop())
-            maclink.start(lambda: {"bot": "ok", "guilds": len(self.guilds), "started": int(self._started)})   # VPS の見張り・バックアップ
+            maclink.start(self.heartbeat_info, self.take_handoff)   # VPS の見張り・バックアップ・緊急用ボットとの引き継ぎ
 
     # ---- 再起動・Mac の停止への備え
     EXPIRED = ("⚠️ この画面は、お店のサーバーが再起動したため使えなくなりました。\n"
@@ -1070,6 +1079,19 @@ class FreeBot(discord.Client):
         elif kind == "paid_new":
             who = f"<@{uid}>" if uid else "（Discord 以外）"
             await self.notify(f"💰 **有料の注文**：{r.get('amount', 0):,}円（{r.get('pay') or '—'}）\n{r.get('summary', '')[:120]}\nお客さん：{who}")
+
+    def heartbeat_info(self) -> dict:
+        """VPS に送る「生きています」と、緊急用ボットが使うお店の見取り図（パネル・チケット・管理者）。秘密は入れない。"""
+        return {"bot": "ok", "guilds": len(self.guilds), "started": int(self._started),
+                "snap": {"guild": int(self.cfg.guild_id or 0), "owners": sorted(int(o) for o in self.cfg.owners),
+                         "panels": [[c, m, k] for c, m, k in self.panels.all()],
+                         "tickets": {str(c): self.tickets.owner_of(c) for c in self.tickets.ids()}}}
+
+    def take_handoff(self, tickets: list) -> None:
+        """Mac が止まっているあいだに緊急用ボットが作ったチケットを、こちらで覚える（閉じる・既読の印が使えるように）。"""
+        for t in tickets:
+            self.tickets.add(int(t["channel"]), int(t["user"]))
+        log.warning("free: 緊急用ボットのチケット %d件を引き継ぎました", len(tickets))
 
     async def notify(self, text: str) -> bool:
         """管理者の通知チャンネルに送る（決めていなければ何もしない）。"""
@@ -1877,5 +1899,6 @@ def start(app_module) -> threading.Thread | None:
 
 async def _serve(free: core.Free, cfg, panels: core.PanelStore, tickets: support.TicketStore, settings: support.Settings):
     bot = FreeBot(free, cfg, panels, tickets, settings)
+    await asyncio.to_thread(maclink.first_beat, {"bot": "starting"})   # VPS の緊急用ボットが動いていれば、先に切ってもらう
     async with bot:
         await bot.start(cfg.token)

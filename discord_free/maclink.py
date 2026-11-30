@@ -87,13 +87,33 @@ def ready() -> bool:
     return bool(os.environ.get("MAC_WATCH_URL") and len(os.environ.get("MAC_LINK_TOKEN", "")) >= 32)
 
 
-def send_heartbeat(info: dict) -> bool:
+_handoff_fn = None   # VPS の緊急用ボットが作ったチケットを受け取る関数（bot.py が入れる）
+
+
+def send_heartbeat(info: dict) -> dict | None:
+    """VPS に「生きています」。応答（recovered・handoff）を返す。届かなければ None。"""
     try:
-        _post("/api/mac/heartbeat", json.dumps(info).encode(), "application/json")
-        return True
+        res = _post("/api/mac/heartbeat", json.dumps(info).encode(), "application/json")
     except Exception as exc:  # noqa: BLE001  VPS に届かなくても Mac のお店は止めない
         log.warning("maclink: heartbeat failed (%s)", type(exc).__name__)
-        return False
+        return None
+    tickets = ((res or {}).get("handoff") or {}).get("tickets") or []
+    if tickets and _handoff_fn:
+        try:
+            _handoff_fn(tickets)
+        except Exception:  # noqa: BLE001
+            log.exception("maclink: handoff failed")
+    return res
+
+
+def first_beat(info: dict) -> None:
+    """Discord につなぐ前に1回送る。VPS の緊急用ボットが動いていたら、先に切ってもらう（同じボットで2つ同時につながらないように）。"""
+    if not ready():
+        return
+    res = send_heartbeat(info)
+    if res and res.get("recovered"):
+        log.warning("maclink: VPS の緊急用ボットと交代します（数秒待ってから接続）")
+        time.sleep(8)
 
 
 def send_backup() -> str:
@@ -111,8 +131,11 @@ def send_backup() -> str:
 _state = {"last_backup": 0.0, "last_result": "", "started": False}
 
 
-def start(info_fn) -> None:
+def start(info_fn, handoff_fn=None) -> None:
     """見張りへの送信を、別スレッドで動かす（設定が無ければ何もしない）。info_fn は heartbeat に添える状態（dict）。"""
+    global _handoff_fn
+    if handoff_fn is not None:
+        _handoff_fn = handoff_fn
     if _state["started"] or not ready():
         return
     _state["started"] = True
