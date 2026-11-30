@@ -286,6 +286,23 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-11-30（Mac の無人起動（ログイン前に全サービス起動）：準備まで完了・切り替えはオーナーの sudo 待ち）
+- 目的：再起動後、だれもログインしなくても Tor・お店（Discord ボット）・Claude Code Remote Control が動く。自動ログインは使わない・パスワードは変えない。
+- 置き場所（リポジトリ外）：`~/catsdaiko-host/unattended/`。`daemons/`（LaunchDaemon 3つ。UserName＝ふつうの利用者・KeepAlive・Throttle 15秒）、
+  `start-{tor,shop,claude}.sh`（二重起動の防止＝pgrep＋lockf／ネットを最大2分待つ／スリープ防止の caffeinate は維持）、
+  `install.sh`→`cutover.sh`（1回きりのシステムの仕事として実行。Tor→お店→Claude の順に1つずつ切り替え、動かなければ自動で LaunchAgent に戻す。
+  結果はオーナーに DM）、`rollback.sh`、`creds.py`、`backup/`（元の plist・run.sh・pmset の控え）。
+- 調査結果（ログイン前のキーチェーン）：Claude Code は認証を**ログインキーチェーン**に置き、`security find-generic-password` を呼んで読む。
+  ログイン前はログインキーチェーンが開かない。キーチェーンが読めないと `~/.claude/.credentials.json` に切り替わることを確認
+  （偽の security と偽の認証ファイルで検証。保存方式に keychain-with-plaintext-fallback がある）。
+  → 無人起動の claude には「キーチェーンは使えない」と答える代役（`unattended/bin/security`）を PATH の先頭に置き、**いつもファイル（権限600）**を
+  使わせる（ログイン前後で保存先が食い違って、更新済みの認証を失うのを防ぐ）。切り替え時にキーチェーン→ファイルへ写し、戻すときはファイル→キーチェーン。
+  代償：認証がディスクに平文で置かれる（FileVault は無効なので、Mac 本体を盗まれると読める）。ログイン前に起動する以上、避けられない。
+- root なしで確認済み：plist の形式・スクリプトの構文・二重起動の防止（動作中は起動しない）・キーチェーンからの書き出し（一時ファイルで形だけ確認して削除）。
+- まだ：実際の切り替え（sudo が要る＝オーナーがコンソールから実行）・再起動してログインせずに動くかの最終確認（Wi-Fi の自動接続を含む）。
+- 注意：Mac の画面で直接 `claude` を動かすと、認証がキーチェーン側に書かれて食い違うおそれ。遠隔操作パネルの「Mac を再起動」（osascript）は
+  ログイン前は効かないので、コンソールで `sudo shutdown -r now` を使う。
+
 ### 2026-11-30（遠隔操作を二段構えに：暗証番号＋iPhone の6桁）
 - 2段目＝TOTP（30秒ごとに変わる6桁。iPhone の「パスワード」アプリの認証コード・Google Authenticator など）。`console.py` に自前で実装
   （RFC 6238 の例で確認）。鍵は Mac の設定にだけ置く。登録はパネルの「🔑」→「📱 2段階目を設定」→ 暗証番号 → QR コード／設定キー →
