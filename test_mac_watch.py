@@ -132,6 +132,9 @@ class EmergencyHandoff(unittest.TestCase):
             x = ia(5, E.discord.InteractionType.component, {"custom_id": "emg:red"})
             await bot._route(x)                                                # 管理者用のボタンも、お客さんには案内だけ
             self.assertIn("メンテナンス中", x.response.send_message.await_args.args[0])
+            x = ia(9, E.discord.InteractionType.component, {"custom_id": "emg:health"})
+            await bot._route(x)                                                # 管理者：止まる前の Mac の状態
+            self.assertIn("最後に届いた状態", x.response.send_message.await_args.args[0])
             x = ia(6, E.discord.InteractionType.component, {"custom_id": "ticket:close"}, channel_id=20)
             await bot._route(x)                                                # 他人のチケットは閉じられない
             self.assertIn("本人か管理者", x.response.send_message.await_args.args[0])

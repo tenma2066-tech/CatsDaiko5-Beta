@@ -138,7 +138,9 @@ class EmergencyBot(discord.Client):
     def admin_text(self) -> str:
         st = self.mw.state()
         bk = time.strftime("%m/%d %H:%M", time.localtime(float(st["backup_at"]))) if st.get("backup_at") else "なし"
+        health = (st.get("info") or {}).get("health") or "不明"
         return (f"🛟 **緊急用ボット（VPS）**\nMac が止まった時刻：{_since(st)}\n最後のバックアップ：{bk}\n"
+                f"止まる前の Mac の状態：{health}\n"
                 f"復旧の連絡を待っているお客さん：{len(st.get('waiters') or [])}人\n開いているチケット：{len(self.tickets())}件")
 
     def admin_view(self) -> discord.ui.View:
@@ -153,6 +155,13 @@ class EmergencyBot(discord.Client):
     async def admin_action(self, ia: discord.Interaction, cid: str):
         if cid == "emg:status":
             return await ia.response.send_message(self.admin_text(), ephemeral=True)
+        if cid == "emg:health":
+            st = self.mw.state()
+            last = time.strftime("%m/%d %H:%M", time.localtime(float(st.get("last") or 0))) if st.get("last") else "不明"
+            return await ia.response.send_message(
+                f"🖥 **Mac から最後に届いた状態**（{last}）\n{(st.get('info') or {}).get('health') or '不明'}\n"
+                "（いまは Mac に届かないため、止まる直前の値です。電池・電源が原因のことが多いので、電源ケーブルを確かめてください）",
+                ephemeral=True)
         if cid == "emg:notice":
             return await ia.response.send_modal(NoticeModal())
         if cid == "emg:tickets":
