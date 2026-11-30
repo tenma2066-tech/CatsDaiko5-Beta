@@ -107,6 +107,7 @@ class InfoView(discord.ui.View):
         _btn(self, "🟡 遅れます", "free:admin:st:slow", "st_slow", row=0)
         _btn(self, "🔴 対応不可", "free:admin:st:closed", "st_closed", discord.ButtonStyle.danger, row=0)
         _btn(self, "🩺 Kyash・AI・Bot の状態", "free:adm:state", "state", discord.ButtonStyle.primary, row=1)
+        _btn(self, "🎫 未読のチケット", "free:adm:tickets", "tickets", discord.ButtonStyle.primary, row=1)
         _btn(self, "📢 お知らせを書く", "free:adm:news:add", "news_add", discord.ButtonStyle.success, row=2)
         _btn(self, "🗑 お知らせを消す", "free:adm:news:del", "news_del", row=2)
 
@@ -1000,7 +1001,9 @@ class NewsModal(discord.ui.Modal, title="お知らせを書く"):
         bot = interaction.client
         bot.settings.set("news", support.news_add(bot.settings.get("news") or [], str(self.head.value), str(self.text.value)))
         n = await bot.refresh_panels({"news"})
-        await _send(interaction, "📢 お知らせを載せました。" if n else
+        pinged = await bot.news_ping(str(self.head.value)) if n else 0
+        await _send(interaction, ("📢 お知らせを載せて、全員に通知しました（@everyone）。" if pinged
+                                  else "📢 お知らせを載せました（⚠️ 通知は送れませんでした。ボットに「@everyone にメンション」の権限が要ります）。") if n else
                     "📢 お知らせを保存しました。まだお知らせパネルがありません。載せたいチャンネルで `/news-setup` を1回だけ実行してください。")
 
 
@@ -1037,3 +1040,17 @@ async def _news_del(ia):
 
 
 ACTIONS.update({"pp_try": _pp_try, "tidy": _tidy, "news_add": _news_add, "news_del": _news_del})
+
+
+# ---- 🎫 未読のチケット（管理者がまだ見ていないメッセージがあるチケット）
+async def _tickets(ia):
+    bot = ia.client
+    unread = support.unread_for_staff(bot.settings.get("ticket_unread") or {})
+    open_ids = bot.tickets.ids()
+    rows = [f"📩 <#{cid}>　未読 **{n}件**" for cid, n in sorted(unread.items(), key=lambda x: -x[1]) if cid in open_ids]
+    rest = len(open_ids) - len(rows)
+    await _send(ia, ("\n".join(rows) or "未読のチケットはありません。") + f"\n\n開いているチケット：{len(open_ids)}件（うち既読 {rest}件）",
+                title="🎫 未読のチケット")
+
+
+ACTIONS["tickets"] = _tickets

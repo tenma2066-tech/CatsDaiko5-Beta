@@ -236,6 +236,10 @@ class TicketControls(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
 
+    @discord.ui.button(label="👀 既読にする", style=discord.ButtonStyle.secondary, custom_id="ticket:seen")
+    async def seen(self, interaction: discord.Interaction, _b):
+        await interaction.client.ticket_seen_button(interaction)
+
     @discord.ui.button(label="🔒 チケットを閉じる", style=discord.ButtonStyle.danger, custom_id="ticket:close")
     async def close(self, interaction: discord.Interaction, _b):
         await interaction.client.ticket_close(interaction)
@@ -405,3 +409,35 @@ def news_embed(items) -> discord.Embed:
         e.add_field(name=f"{mark}{x.get('title') or 'お知らせ'}（{when}）"[:256], value=(x.get("body") or "—")[:1024], inline=False)
     e.set_footer(text="新しい順に表示しています")
     return e
+
+
+# ---------------------------------------------------------------- チケットの未読・既読
+# Discord は「だれがメッセージを読んだか」をボットに教えない。なので、相手側がそのチケットで
+# 「入力を始めた・返事を書いた・👀 既読にする を押した」ときに、既読とみなす。
+# 印はメッセージへのリアクション：📩＝相手はまだ見ていない／✅＝相手が見た。
+UNREAD, READ = "📩", "✅"
+UNREAD_KEEP = 30   # 1つのチケットで覚える未読の数（片側）
+
+
+def unread_add(data: dict, channel_id: int, side: str, message_id: int) -> dict:
+    """side（"user"＝お客さん／"staff"＝管理者）が書いたメッセージを、未読として覚える。"""
+    data = {k: {s: list(v) for s, v in d.items()} for k, d in (data or {}).items()}
+    row = data.setdefault(str(channel_id), {"user": [], "staff": []})
+    row[side] = (row.get(side, []) + [int(message_id)])[-UNREAD_KEEP:]
+    return data
+
+
+def unread_take(data: dict, channel_id: int, reader: str) -> tuple[dict, list[int]]:
+    """reader が見た → 相手側が書いた未読を全部取り出す（＝既読にするメッセージ）。"""
+    data = {k: {s: list(v) for s, v in d.items()} for k, d in (data or {}).items()}
+    other = "user" if reader == "staff" else "staff"
+    row = data.get(str(channel_id)) or {}
+    ids = list(row.get(other, []))
+    if ids:
+        row[other] = []
+    return data, ids
+
+
+def unread_for_staff(data: dict) -> dict[int, int]:
+    """管理者がまだ見ていないメッセージの数（チケットのチャンネル → 件数）。"""
+    return {int(c): len(v.get("user", [])) for c, v in (data or {}).items() if v.get("user")}

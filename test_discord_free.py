@@ -310,11 +310,13 @@ class TermsAndSupport(unittest.TestCase):
         from discord_free import support
 
         async def run():
-            client = SimpleNamespace(ticket_begin=AsyncMock(), ticket_close=AsyncMock())
+            client = SimpleNamespace(ticket_begin=AsyncMock(), ticket_close=AsyncMock(), ticket_seen_button=AsyncMock())
             ia = SimpleNamespace(client=client)
             await support.TicketPanel().children[0].callback(ia)
-            await support.TicketControls().children[0].callback(ia)
+            for btn in support.TicketControls().children:          # 👀 既読にする・🔒 閉じる
+                await btn.callback(ia)
             self.assertEqual((client.ticket_begin.await_count, client.ticket_close.await_count), (1, 1))
+            self.assertEqual(client.ticket_seen_button.await_count, 1)
         asyncio.run(run())
 
     def test_lock_keeps_bot_and_owner_writable(self):
@@ -1581,6 +1583,67 @@ class PayWordingNewsTidy(unittest.TestCase):
         from discord_free import admin
         for key in ("pp_try", "tidy", "news_add", "news_del"):
             self.assertIn(key, admin.ACTIONS)
+
+
+class TicketReadMarks(unittest.TestCase):
+    """チケットの未読・既読：書いたら 📩、相手が返事・入力・既読ボタンで ✅。"""
+
+    def test_unread_bookkeeping(self):
+        from discord_free import support as S
+        d = S.unread_add({}, 10, "user", 1)
+        d = S.unread_add(d, 10, "user", 2)
+        d = S.unread_add(d, 10, "staff", 3)
+        self.assertEqual(S.unread_for_staff(d), {10: 2})
+        d2, ids = S.unread_take(d, 10, "staff")                    # 管理者が見た → お客さんの2件が既読に
+        self.assertEqual((ids, S.unread_for_staff(d2)), ([1, 2], {}))
+        d3, ids = S.unread_take(d2, 10, "user")                    # お客さんが見た → 管理者の1件が既読に
+        self.assertEqual(ids, [3])
+        self.assertEqual(S.unread_take(d3, 10, "user")[1], [])
+        self.assertEqual(S.unread_for_staff(d), {10: 2})           # 元のデータは変えない
+        for i in range(S.UNREAD_KEEP + 5):
+            d = S.unread_add(d, 11, "user", 100 + i)
+        self.assertEqual(len(d["11"]["user"]), S.UNREAD_KEEP)
+
+    def test_message_marks_and_reply_reads(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from discord_free import bot as B
+        from discord_free import support as S
+        tmp = tempfile.mkdtemp()
+        st = S.Settings(os.path.join(tmp, "s.json"))
+        tickets = S.TicketStore(os.path.join(tmp, "t.json"))
+        tickets.add(10, U1)
+        marks = {}
+
+        def partial(mid):
+            m = marks.setdefault(mid, [])
+            return SimpleNamespace(remove_reaction=AsyncMock(side_effect=lambda e, _u: m.remove(e)),
+                                   add_reaction=AsyncMock(side_effect=lambda e: m.append(e)))
+        ch = SimpleNamespace(id=10, get_partial_message=partial)
+        fake = SimpleNamespace(settings=st, tickets=tickets, cfg=SimpleNamespace(owners={OWNER}), user="bot")
+        for name in ("_ticket_side", "ticket_mark_seen"):
+            setattr(fake, name, getattr(B.FreeBot, name).__get__(fake))
+
+        def msg(mid, uid):
+            return SimpleNamespace(id=mid, author=SimpleNamespace(bot=False, id=uid), guild=object(), channel=ch,
+                                   add_reaction=AsyncMock(side_effect=lambda e: marks.setdefault(mid, []).append(e)))
+
+        async def run():
+            await B.FreeBot.on_message(fake, msg(1, U1))                        # お客さんが書く → 📩
+            self.assertEqual(marks[1], [S.UNREAD])
+            await B.FreeBot.on_typing(fake, ch, SimpleNamespace(bot=False, id=U1), None)   # 本人の入力では既読にならない
+            self.assertEqual(marks[1], [S.UNREAD])
+            await B.FreeBot.on_typing(fake, ch, SimpleNamespace(bot=False, id=OWNER), None)   # 管理者が入力を始めた → ✅
+            self.assertEqual(marks[1], [S.READ])
+            await B.FreeBot.on_message(fake, msg(2, OWNER))                     # 管理者の返事 → 📩（お客さんは未読）
+            self.assertEqual(marks[2], [S.UNREAD])
+            await B.FreeBot.on_message(fake, msg(3, U1))                        # お客さんが返事 → 管理者の返事は ✅
+            self.assertEqual((marks[2], marks[3]), ([S.READ], [S.UNREAD]))
+            await B.FreeBot.on_message(fake, msg(4, 999))                       # 関係ない人・ほかのチャンネルは何もしない
+            self.assertNotIn(4, marks)
+        asyncio.run(run())
 
 
 if __name__ == "__main__":

@@ -1151,7 +1151,8 @@ class FreeBot(discord.Client):
         owners = " ".join(f"<@{o}>" for o in sorted(self.cfg.owners))
         key, _ts = self.support_status()
         late = "" if key == "open" else f"\n{support.status_line(key)}：{support.STATUS[key][2]}"
-        await ch.send(f"{user.mention} お問い合わせありがとうございます。管理者が確認して、ここでお返事します。{late}\n{owners}",
+        await ch.send(f"{user.mention} お問い合わせありがとうございます。管理者が確認して、ここでお返事します。{late}\n{owners}\n"
+                      f"-# メッセージの印：{support.UNREAD}＝相手はまだ見ていません／{support.READ}＝相手が見ました",
                       embed=embed, view=support.TicketControls())
         await interaction.followup.send(f"チケットを作りました → {ch.mention}", ephemeral=True)
 
@@ -1163,6 +1164,7 @@ class FreeBot(discord.Client):
             return await interaction.response.send_message("本人か管理者だけが閉じられます。", ephemeral=True)
         await interaction.response.send_message(f"🔒 {interaction.user.mention} がチケットを閉じました。5秒後にこのチャンネルを削除します。")
         self.tickets.remove(interaction.channel_id)
+        self._unread_forget(interaction.channel_id)
         await asyncio.sleep(5)
         try:
             await interaction.channel.delete(reason=f"TN SHOP: チケットを閉じた {interaction.user.id}")
@@ -1171,6 +1173,92 @@ class FreeBot(discord.Client):
 
     async def on_guild_channel_delete(self, channel):
         self.tickets.remove(channel.id)    # 手で消されたチケットは忘れる
+        self._unread_forget(channel.id)
+
+    # ---- チケットの未読・既読（📩＝相手は未読／✅＝相手が見た。くわしくは support の説明）
+    def _unread_forget(self, channel_id: int) -> None:
+        data = dict(self.settings.get("ticket_unread") or {})
+        if data.pop(str(channel_id), None) is not None:
+            self.settings.set("ticket_unread", data)
+
+    def _ticket_side(self, channel_id: int, user_id: int) -> str | None:
+        """このチケットでの立場（"staff"／"user"）。チケットでない・関係ない人は None。"""
+        owner = self.tickets.owner_of(channel_id)
+        if owner is None:
+            return None
+        if user_id in self.cfg.owners:
+            return "staff"
+        return "user" if user_id == owner else None
+
+    async def ticket_mark_seen(self, channel, reader: str) -> int:
+        """reader が見た → 相手側の未読メッセージの印を 📩 から ✅ に変える。戻り値は変えた数。"""
+        data, ids = support.unread_take(self.settings.get("ticket_unread") or {}, channel.id, reader)
+        if not ids:
+            return 0
+        self.settings.set("ticket_unread", data)
+        for mid in ids:
+            msg = channel.get_partial_message(mid)
+            try:
+                await msg.remove_reaction(support.UNREAD, self.user)
+                await msg.add_reaction(support.READ)
+            except discord.HTTPException:
+                pass   # 消されたメッセージなど
+        return len(ids)
+
+    async def on_message(self, message: discord.Message):
+        if message.author.bot or message.guild is None:
+            return
+        side = self._ticket_side(message.channel.id, message.author.id)
+        if side is None:
+            return
+        await self.ticket_mark_seen(message.channel, side)          # 返事を書いた＝相手のメッセージは読んだ
+        self.settings.set("ticket_unread", support.unread_add(self.settings.get("ticket_unread") or {},
+                                                              message.channel.id, side, message.id))
+        try:
+            await message.add_reaction(support.UNREAD)
+        except discord.HTTPException:
+            pass
+
+    async def on_typing(self, channel, user, when):
+        if getattr(user, "bot", False):
+            return
+        side = self._ticket_side(channel.id, user.id)
+        if side is not None:
+            await self.ticket_mark_seen(channel, side)                # 入力を始めた＝チケットを開いて見ている
+
+    async def ticket_seen_button(self, interaction: discord.Interaction):
+        side = self._ticket_side(interaction.channel_id, interaction.user.id)
+        if side is None:
+            return await interaction.response.send_message("このチケットの本人か管理者だけが使えます。", ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        n = await self.ticket_mark_seen(interaction.channel, side)
+        await interaction.followup.send(f"👀 {n}件を既読にしました（相手のメッセージの印が {support.READ} に変わります）。" if n
+                                        else "未読のメッセージはありません。", ephemeral=True)
+
+    async def news_ping(self, title: str) -> int:
+        """お知らせパネルのあるチャンネルで、全員に通知する（パネルの書き換えだけでは通知が飛ばないため）。
+        前の通知メッセージは消して、1つだけ残す。戻り値は通知したチャンネルの数。"""
+        pings = dict(self.settings.get("news_ping") or {})
+        done = 0
+        for cid, _mid, kind in self.panels.all():
+            if kind != "news":
+                continue
+            try:
+                ch = self.get_channel(cid) or await self.fetch_channel(cid)
+                old = pings.pop(str(cid), None)
+                if old:
+                    try:
+                        await ch.get_partial_message(int(old)).delete()
+                    except discord.HTTPException:
+                        pass
+                msg = await ch.send(f"@everyone 📢 **新しいお知らせ**：{title[:80]}\n上の「📢 お知らせ」をご覧ください。",
+                                    allowed_mentions=discord.AllowedMentions(everyone=True))
+                pings[str(cid)] = msg.id
+                done += 1
+            except discord.HTTPException:
+                log.exception("free: news ping failed (#%s)", cid)
+        self.settings.set("news_ping", pings)
+        return done
 
     # ---- 書き込み禁止（一度オンにしたら、あとから作られた公開チャンネルにも効かせる）
     def verified_role(self, guild):
