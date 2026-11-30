@@ -933,6 +933,8 @@ class FreeBot(discord.Client):
         if kind == "record":
             return "", RecordPanel()   # 中身は埋め込み（panel_embed）
         if kind == "verify":
+            if self.settings.get("verify_external", False):   # 認証はベッドロック → こちらは案内と利用規約だけ
+                return support.VERIFY_TEXT_EXTERNAL, support.TermsOnlyPanel()
             return support.VERIFY_TEXT, support.VerifyPanel()
         if kind in core.ADMIN_KINDS:
             return admin.section_text(kind, self), admin.VIEWS[kind]()

@@ -42,7 +42,9 @@ def section_text(kind: str, bot) -> str:
     if kind == "admin_server":
         on = [label for flag, label in (("lock_public", "🔒 書き込み禁止"), ("verify_gate", "🔐 未認証の人に隠す"))
               if bot.settings.get(flag)]
-        return head + "チャンネルの書き込み・見え方と、パネルの更新。\nいま：" + ("・".join(on) if on else "どちらもオフ")
+        mode = "ベッドロック" if bot.settings.get("verify_external", False) else "このBotの4桁の数字"
+        return (head + "チャンネルの書き込み・見え方と、パネルの更新。\nいま：" + ("・".join(on) if on else "どちらもオフ")
+                + f"\n認証の方式：**{mode}**")
     if kind == "admin_paypay":
         return head + paypay_summary()
     if kind == "admin_prices":
@@ -94,6 +96,7 @@ class ServerView(discord.ui.View):
         _btn(self, "🔐 未認証の人に隠す", "free:admin:gate", "gate", row=1)
         _btn(self, "🔓 隠すのをやめる", "free:admin:ungate", "ungate", row=1)
         _btn(self, "🔄 全パネルを今すぐ最新に", "free:adm:refresh", "refresh", discord.ButtonStyle.primary, row=2)
+        _btn(self, "🔁 認証の方式（ベッドロック／このBot）", "free:adm:verifymode", "verify_mode", row=3)
 
 
 class InfoView(discord.ui.View):
@@ -399,6 +402,20 @@ def _status(key):
     return run
 
 
+async def _verify_mode(ia):
+    await _thinking(ia)
+    bot = ia.client
+    ext = not bot.settings.get("verify_external", False)
+    bot.settings.set("verify_external", ext)
+    await bot.refresh_panels({"verify", "admin_server"})
+    if ext:
+        await _send(ia, "🔁 認証を **ベッドロック** にしました。認証チャンネルの、このBotのパネルは案内と利用規約だけになります。\n"
+                        "ベッドロックの `/button_boost` で、付けるロールに **「認証済み」** を選んでください"
+                        "（このロールの人だけにチャンネルを見せる設定と、そのままつながります）。")
+    else:
+        await _send(ia, "🔁 認証を **このBot（4桁の数字）** に戻しました。")
+
+
 async def _state(ia):
     await _thinking(ia)
     await _send(ia, await asyncio.to_thread(state_text, ia.client), title="🩺 Kyash・AI・Bot の状態")
@@ -407,7 +424,7 @@ async def _state(ia):
 ACTIONS = {"jobs": _jobs, "recent": _recent, "sales": _sales, "pause": _pause, "today": _today, "lookup": _lookup,
            "reset": _reset, "coupon": _coupon, "block": _block, "lock": _lock, "gate": _gate, "ungate": _ungate,
            "refresh": _refresh, "st_open": _status("open"), "st_slow": _status("slow"), "st_closed": _status("closed"),
-           "state": _state}
+           "state": _state, "verify_mode": _verify_mode}
 
 
 # ================================================================ 💴 料金・割引（5枚目）

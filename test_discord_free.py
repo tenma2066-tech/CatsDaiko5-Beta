@@ -397,6 +397,13 @@ class StatusAndAdmin(unittest.TestCase):
             text, view = await B.FreeBot.panel_content(fake, "ticket")
             self.assertIn("遅れます", text)
             self.assertIsInstance(view, support.TicketPanel)
+            text, view = await B.FreeBot.panel_content(fake, "verify")                 # ふつう：このBotの4桁の認証
+            self.assertIsInstance(view, support.VerifyPanel)
+            fake.settings.set("verify_external", True)                                   # ベッドロック：案内と利用規約だけ
+            text, view = await B.FreeBot.panel_content(fake, "verify")
+            self.assertIn("ベッドロック", text)
+            self.assertEqual([c.custom_id for c in view.children], ["free:verify:terms"])
+            fake.settings.set("verify_external", False)
             fake.settings.set("blocked", [])
             fake.free.store = SimpleNamespace(users_today=lambda: [])
             ids = set()

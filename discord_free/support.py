@@ -249,6 +249,26 @@ VERIFY_TEXT = ("## ✅ 認証\n"
                "・認証した時点で「📜 利用規約」に同意したものとみなします")
 
 
+# ベッドロック（外部の認証ボット）を使うときの文。認証ボタンはベッドロックのもの（`/button_boost` で、このチャンネルに置く）。
+# こちらのパネルは案内と利用規約だけにする（ボタンが2つ並ぶと迷うため）。チャンネルの「認証用」の扱い（未認証でも見える）はそのまま。
+VERIFY_TEXT_EXTERNAL = ("## ✅ 認証\n"
+                        "このサーバーを使うには、認証をお願いします。\n"
+                        "**下にあるベッドロックの認証ボタン**を押して、Discord の画面で「認証（許可）」を押すと、"
+                        "「認証済み」になり、ほかのチャンネルが見えるようになります。\n"
+                        "・認証した時点で「📜 利用規約」に同意したものとみなします")
+
+
+class TermsOnlyPanel(discord.ui.View):
+    """外部の認証ボットを使うときの、こちらのパネル（利用規約だけ）。"""
+
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="📜 利用規約", style=discord.ButtonStyle.secondary, custom_id="free:verify:terms")
+    async def terms(self, interaction: discord.Interaction, _b):
+        await interaction.client.show_terms(interaction)
+
+
 class VerifyPanel(discord.ui.View):
     """認証パネル（置く用・常駐用で共通。押したときの処理を必ず持たせる）。"""
 
