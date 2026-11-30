@@ -704,6 +704,7 @@ class FreeBot(discord.Client):
         self._started = time.time()
         self._qa_hits: dict[int, list[float]] = {}
         self._review_fails: dict[str, int] = {}
+        self._review_rejects: dict[str, int] = {}
 
     async def setup_hook(self):
         self.add_view(PersistentPanel())
@@ -1130,6 +1131,7 @@ class FreeBot(discord.Client):
         await interaction.response.send_message(embed=e, ephemeral=True)
 
     REVIEW_SAVE_TRIES = 2   # 保存がこの回数続けて失敗したら、書けなかった人にも結果を渡す（お店の不調で止めない。Web と同じ）
+    REVIEW_REJECT_TRIES = 3   # 同じ注文の感想がこの回数弾かれたら、感想は載せずに結果は渡す（AI の判定が厳しすぎたときの逃げ道）
 
     async def result_view(self, uid: int, key: str, shop: str, secret: str, must_review: bool = True):
         """完了した結果の渡し方。感想がまだなら、書いてから結果を出す（管理者・もう書いた人は、そのまま見られる）。"""
@@ -1154,9 +1156,15 @@ class FreeBot(discord.Client):
         n = int(star) if star.strip().isdigit() else 0
         ok, why, clean = await asyncio.to_thread(records.check, self.free.A, n, body)
         if not ok:
+            tries = self._review_rejects.get(key, 0) + 1
+            self._review_rejects[key] = tries
+            if reveal and tries >= self.REVIEW_REJECT_TRIES:   # 何度も弾かれた → 感想は載せずに結果は渡す（お客さんを止めない）
+                return await interaction.followup.send(
+                    f"⚠️ {why}\n感想は実績に載せられませんでしたが、結果をお渡しします。\n\n" + reveal[:1700], ephemeral=True)
             v = discord.ui.View(timeout=3600)
             v.add_item(review_button(key, shop, reveal, label="⭐ もう一度書く"))
-            return await interaction.followup.send(f"⚠️ {why}", ephemeral=True, view=v)
+            left = f"（あと{self.REVIEW_REJECT_TRIES - tries}回書き直すと、感想なしでも結果をお渡しします）" if reveal else ""
+            return await interaction.followup.send(f"⚠️ {why}{left}", ephemeral=True, view=v)
         try:
             saved = await asyncio.to_thread(records.add, key, shop, n, clean)
         except Exception:  # noqa: BLE001  保存の不調（台帳が書けない等）

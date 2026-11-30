@@ -74,8 +74,8 @@ def check(A, star: int, text: str) -> tuple[bool, str, str]:
     if not fine:
         return False, message, body
     verdict, message = review_ai.judge(body, star)
-    if verdict:
-        return False, message, body
+    if verdict not in (None, "ok"):   # "ok"＝載せてよい・None＝判断できなかった（どちらも通す。Web の /api/reviews と同じ）
+        return False, message or "この内容では載せられません。言葉を変えて、もう一度お書きください。", body
     return True, "", body
 
 

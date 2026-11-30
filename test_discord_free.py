@@ -797,7 +797,8 @@ class ReviewFirst(unittest.TestCase):
         from discord_free import bot as B
         self.B = B
         self.fake = SimpleNamespace(free=core.Free(A, core.DailyStore(os.path.join(self.tmp.name, "f.json")), {OWNER}),
-                                    _review_fails={}, REVIEW_SAVE_TRIES=2, refresh_panels=AsyncMock())
+                                    _review_fails={}, REVIEW_SAVE_TRIES=2, refresh_panels=AsyncMock(),
+                                    _review_rejects={}, REVIEW_REJECT_TRIES=3)
 
     def tearDown(self):
         self.p.stop()
@@ -846,6 +847,20 @@ class ReviewFirst(unittest.TestCase):
             self.assertIn("もういただいています", again.followup.send.await_args.args[0])
             self.assertIn("NEWCODE", again.followup.send.await_args.args[0])             # 2回目でも結果は渡す
 
+        asyncio.run(run())
+
+    def test_rejected_three_times_still_delivers(self):
+        import asyncio
+
+        async def run():
+            sends = []
+            for _ in range(3):
+                ia = self._ia()
+                await self.B.FreeBot.review_submit(self.fake, ia, "dc:J9", "nyanko", "5", "短い", reveal="NEWCODE")
+                sends.append(ia.followup.send.await_args.args[0])
+            self.assertNotIn("NEWCODE", sends[0])
+            self.assertIn("あと2回", sends[0])
+            self.assertIn("NEWCODE", sends[2])                                          # 3回目は結果を渡す
         asyncio.run(run())
 
     def test_save_failures_still_deliver(self):
@@ -1250,6 +1265,28 @@ class OrdersRecallRetryAdmin(ThroughApp):
             self.assertNotIn("🔁 入金を確認し直す", labels)                               # 送金リンクがないので出さない
             self.assertTrue(admin.OrderPickView(bot).children[0].options)
         asyncio.run(views())
+
+
+class ReviewAICheck(unittest.TestCase):
+    """AI の確認が「ok」を返したら通す（2026-11-30 の不具合：ok を「弾く」と読んでいて、正常な感想が全部ダメになっていた）。"""
+
+    def test_ai_ok_and_none_pass_others_reject(self):
+        import review_ai
+
+        from discord_free import records
+        good = "とても早くて丁寧でした。また利用したいと思います！"
+        with patch.object(review_ai, "judge", return_value=("ok", "")):
+            self.assertTrue(records.check(A, 5, good)[0])
+        with patch.object(review_ai, "judge", return_value=(None, "")):          # 判断できなかった → 通す
+            self.assertTrue(records.check(A, 5, good)[0])
+        with patch.object(review_ai, "judge", return_value=("gibberish", "意味の通る文章で")):
+            ok, why, _ = records.check(A, 5, good)
+            self.assertFalse(ok)
+            self.assertIn("意味の通る", why)
+        with patch.object(review_ai, "judge", return_value=("unsafe", "")):       # 理由が空でも、案内は出す
+            ok, why, _ = records.check(A, 5, good)
+            self.assertFalse(ok)
+            self.assertTrue(why)
 
 
 if __name__ == "__main__":
