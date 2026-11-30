@@ -48,6 +48,8 @@ def section_text(kind: str, bot) -> str:
                 + f"\n認証の方式：**{mode}**" + (f"\n通知チャンネル：<#{nc}>" if nc else "\n通知チャンネル：なし（異常は DM）"))
     if kind == "admin_paypay":
         return head + paypay_summary()
+    if kind == "admin_emergency":
+        return head + EMERGENCY_TEXT
     if kind == "admin_prices":
         return head + "料金・セール・最低購入額・割引・無料のルールを変える（変えたらパネルの表示も自動で変わる）。\n" + money_summary()
     key, ts = bot.support_status()
@@ -1106,3 +1108,30 @@ async def _notify_here(ia):
 
 
 ACTIONS["notify_here"] = _notify_here
+
+
+# ================================================================ 🛟 緊急用（7枚目）：Mac が止まっても、同じボタンが VPS の緊急用ボットで動く
+# ボタンの custom_id（emg:*）は VPS の緊急用ボット（main の emergency_bot.py）と同じ。Mac が動いているときはこちらが受ける。
+EMERGENCY_TEXT = ("🟢 いまは **Mac のボット** が動いています。\n"
+                  "Mac が止まると、VPS の**緊急用ボット**が自動で入り、このパネルの見出しが「🛟 緊急用ボット稼働中」に変わります。\n"
+                  "そのあいだも下のボタンはそのまま使えます（お客さんへの案内・パネルのメンテ表示・復旧時の DM は自動）。")
+
+
+class EmergencyView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+        _btn(self, "📊 状態", "emg:status", "emg_status", discord.ButtonStyle.primary)
+        _btn(self, "📢 お知らせ（@everyone）", "emg:notice", "emg_notice", discord.ButtonStyle.success)
+        _btn(self, "🔴 対応不可にする", "emg:red", "emg_red", discord.ButtonStyle.danger)
+        _btn(self, "🎫 チケット", "emg:tickets", "emg_tickets")
+
+
+async def _emg_status(ia):
+    await _thinking(ia)
+    from discord_free import maclink
+    await _send(ia, "🟢 **Mac のボットが動いています**（緊急用ボットは休み）。\n" + maclink.status_text(), title="📊 状態")
+
+
+TITLES["admin_emergency"] = "🛟 緊急用"
+VIEWS["admin_emergency"] = EmergencyView
+ACTIONS.update({"emg_status": _emg_status, "emg_notice": _news_add, "emg_red": _status("closed"), "emg_tickets": _tickets})

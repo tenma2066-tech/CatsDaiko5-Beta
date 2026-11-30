@@ -1087,7 +1087,7 @@ class AdminPanels(unittest.TestCase):
         async def run():
             for cls in admin.VIEWS.values():
                 for b in cls().children:
-                    self.assertTrue(b.custom_id.startswith("free:adm"), b.custom_id)
+                    self.assertTrue(b.custom_id.startswith(("free:adm", "emg:")), b.custom_id)   # emg:＝VPS の緊急用ボットと共通
                     self.assertIn("callback", b.__dict__)                  # 処理の無いボタンを置かない
         asyncio.run(run())
         self.assertEqual(len({b.custom_id for cls in admin.VIEWS.values() for b in cls().children}),
@@ -1815,6 +1815,17 @@ class EmergencyHandoffMac(unittest.TestCase):
                 patch.object(M, "_handoff_fn", got.extend):
             M.send_heartbeat({})
         self.assertEqual(got, [{"channel": 1, "user": 2}])
+
+
+class EmergencyPanel(unittest.TestCase):
+    def test_panel_ids_match_vps_bot(self):
+        """緊急用パネルのボタンは、VPS の緊急用ボットが受ける custom_id と同じ（Mac が止まっても同じボタンが動く）。"""
+        from discord_free import admin
+        self.assertIn("admin_emergency", core.ADMIN_KINDS)
+        ids = [b.custom_id for b in admin.EmergencyView().children]
+        self.assertEqual(ids, ["emg:status", "emg:notice", "emg:red", "emg:tickets"])
+        for key in ("emg_status", "emg_notice", "emg_red", "emg_tickets"):
+            self.assertIn(key, admin.ACTIONS)
 
 
 if __name__ == "__main__":

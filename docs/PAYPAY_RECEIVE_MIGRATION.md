@@ -286,6 +286,12 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-11-30（管理パネル7枚目「🛟 緊急用」）
+- `admin_emergency`（既存の管理チャンネルに自動で足す）。ボタンの custom_id は VPS の緊急用ボットと同じ `emg:status / emg:notice / emg:red / emg:tickets`。
+  Mac が動いているとき：状態（見張り・バックアップ）／お知らせを書く（通常のお知らせ）／対応状況を🔴／未読のチケット。
+  Mac が止まると、緊急用ボットがこのパネルの見出しを「🛟 稼働中」に書き換え、同じボタンを受ける（Mac が戻ると元に戻る）。
+- テスト1件追加（136件通過）。VPS は main 623132b。
+
 ### 2026-11-30（VPS の緊急用ボット：Mac が止まっているあいだだけ代わりに入る）
 - main の `emergency_bot.py`：mac_watch が「Mac が5分止まった」と判断したら、同じボット（MAC_WATCH_BOT_TOKEN）で Discord につなぐ。
   Mac の heartbeat が戻ったら、すぐ切る（同じトークンで2か所同時につながらない）。Mac 側は接続の前に1回 heartbeat を送り（`first_beat`）、
