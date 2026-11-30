@@ -40,7 +40,7 @@ MOBILE_REFRESH = MOBILE_BASE + "/bff/v2/oauth2/refresh"
 MOBILE_BALANCE = MOBILE_BASE + "/bff/v1/getBalanceInfo"
 # 請求リンク方式：お店が請求リンクを作り、お客さんが払い、お店は自分の取引履歴で照合する（受け取りPOST S9999 を使わない）
 MOBILE_CREATE_CODE = MOBILE_BASE + "/bff/v1/createP2PCode"
-MOBILE_HISTORY = MOBILE_BASE + "/bff/v4/getPaymentHistory"   # POST（pypaypay 実物に合わせる。v3/GET は誤り）
+MOBILE_HISTORY = MOBILE_BASE + "/bff/v4/getPaymentHistory"   # GET（2026-11-30 に本物で確認。POST は 405）
 HISTORY_RECEIVED = {"COMPLETED", "SUCCESS", "RECEIVED", "DONE", "FULFILLED", "ORDER_STATUS_COMPLETED"}
 MOBILE_CLIENT_ID = "pay2-mobile-app-client"
 # アプリが送っているヘッダ一式（取り込んだトークンと同じ端末として見せる）。Device-UUID は取り込みごとに差し替える。
@@ -594,15 +594,7 @@ async def mobile_verify(access_token: str = "", refresh_token: str = "", device_
         rc = header.get("resultCode") if isinstance(header, dict) else "?"
         return {"ok": False, "reason": f"残高を確認できません（{rc}）"}
     payload = body.get("payload") if isinstance(body, dict) else {}
-    total = None
-    for key in ("walletSummary", "balance", "walletBalance"):
-        node = payload.get(key) if isinstance(payload, dict) else None
-        if isinstance(node, dict):
-            v = node.get("total") or node.get("totalBalance") or node.get("balance")
-            if type(v) in (int, float):
-                total = int(v)
-                break
-    return {"ok": True, "reason": "", "balance": total}
+    return {"ok": True, "reason": "", "balance": _balance_of(payload)}
 
 
 # ---- 請求リンク方式（受け取りPOST を使わず、取引履歴で照合する）----------------------------------
@@ -799,16 +791,62 @@ def _history_flatten(item: dict) -> dict:
     return flat
 
 
+# 本物の応答（2026-11-30 に確認）：payload.paymentInfoList[] の各項目は
+#   orderInfo{orderId(取引番号・20桁), orderType("P2PRECEIVE"/"P2PSEND"…), statusInfo{orderStatus("SUCCESS")}}
+#   participantDetails{amountDetail{amount{value}, dateTime(ISO), prefix("+")}}
+HISTORY_INCOMING = ("P2PRECEIVE",)   # 入金として認める取引の種類（お店が受け取ったもの）
+
+
+def _history_norm(raw) -> dict:
+    """取引1件を {id, amount, status, kind, when} にそろえる。本物の形を先に読み、違えば昔の候補キーで読む。"""
+    if not isinstance(raw, dict):
+        return {}
+    info = raw.get("orderInfo")
+    if isinstance(info, dict):
+        detail = (raw.get("participantDetails") or {}).get("amountDetail") or {}
+        value = (detail.get("amount") or {}).get("value") if isinstance(detail.get("amount"), dict) else None
+        return {"id": str(info.get("orderId") or ""), "amount": int(value) if type(value) in (int, float) else None,
+                "status": str((info.get("statusInfo") or {}).get("orderStatus") or ""),
+                "kind": str(info.get("orderType") or ""), "when": _history_item_date({"date": detail.get("dateTime")}),
+                "keys": sorted(raw.keys())[:16]}
+    item = _history_flatten(raw)
+    if not item:
+        return {}
+    return {"id": _history_item_id(item), "amount": _history_item_amount(item), "status": _history_item_status(item),
+            "kind": str(item.get("orderType") or ""), "when": _history_item_date(item), "keys": sorted(item.keys())[:16]}
+
+
+async def _history_page(page_size: int = 20, next_key: str | None = None):
+    params = {"pageSize": str(page_size), "orderTypes": "", "paymentMethodTypes": "", "isOverdraftOnly": "false", "payPayLang": "ja"}
+    if next_key:
+        params["nextPageKey"] = next_key
+    return await _mobile_get(MOBILE_HISTORY, params)
+
+
+def _balance_of(payload) -> int | None:
+    """残高（円）。本物は walletSummary.allTotalBalanceInfo.balance。"""
+    summary = payload.get("walletSummary") if isinstance(payload, dict) else None
+    if isinstance(summary, dict):
+        for key in ("allTotalBalanceInfo", "totalBalanceInfo", "usableBalanceInfoWithoutCashback"):
+            v = (summary.get(key) or {}).get("balance") if isinstance(summary.get(key), dict) else None
+            if type(v) in (int, float):
+                return int(v)
+        for key in ("total", "totalBalance", "balance"):
+            if type(summary.get(key)) in (int, float):
+                return int(summary[key])
+    return None
+
+
 async def history_snapshot() -> list:
     """いまの取引履歴（新しい方から1ページ）の取引番号。請求リンクを出す直前に控えておき、照合のとき
     「これより前からあった取引」を入金として認めないために使う（昔の支払い・返金の番号の使い回しを防ぐ）。"""
-    status, body = await _mobile_post(MOBILE_HISTORY, {"payPayLang": "ja"}, {"pageSize": 20})
+    status, body = await _history_page(20)
     header = body.get("header") if isinstance(body, dict) else None
     if status in (401, 403) or (isinstance(header, dict) and header.get("resultCode") in ("S0001", "S0002")):
         raise PayPayError("mobile_login_required", "PayPay（モバイル）の接続が切れました。管理画面で接続し直してください。")
     if not isinstance(header, dict) or header.get("resultCode") != "S0000":
         raise PayPayError("billing_create_failed", "PayPay の取引履歴を確認できませんでした。少し待ってからお試しください。")
-    ids = [_history_item_id(_history_flatten(raw) or {}) for raw in _history_items(body.get("payload") or {})]
+    ids = [_history_norm(raw).get("id") for raw in _history_items(body.get("payload") or {})]
     return [i for i in ids if i]
 
 
@@ -832,10 +870,7 @@ async def verify_by_history(order_no: str, amount: int, pages: int = 5, known=No
     seen = 0
     sample_keys: list = []
     for _ in range(max(1, pages)):
-        body_req = {"pageSize": 20}
-        if page_token:
-            body_req["nextPageKey"] = page_token
-        status, body = await _mobile_post(MOBILE_HISTORY, {"payPayLang": "ja"}, body_req)
+        status, body = await _history_page(20, page_token)
         header = body.get("header") if isinstance(body, dict) else None
         if status in (401, 403) or (isinstance(header, dict) and header.get("resultCode") in ("S0001", "S0002")):
             raise PayPayError("mobile_login_required", "PayPay（モバイル）の接続が切れました。管理画面で接続し直してください。")
@@ -843,21 +878,21 @@ async def verify_by_history(order_no: str, amount: int, pages: int = 5, known=No
             rc = header.get("resultCode") if isinstance(header, dict) else "?"
             return {"verified": False, "reason": f"取引履歴を確認できませんでした（{rc}）。少し待ってからお試しください。"}
         payload = body.get("payload") if isinstance(body, dict) else {}
-        items = _history_items(payload)
-        for raw_item in items:
-            item = _history_flatten(raw_item)
+        for raw_item in _history_items(payload):
+            item = _history_norm(raw_item)
             if not item:
                 continue
             seen += 1
             if not sample_keys:
-                sample_keys = sorted(item.keys())[:16]
-            iid = _history_item_id(item)
+                sample_keys = item["keys"]
+            iid = item["id"]
             if known is not None and iid in known:   # 請求リンクを出す前からあった取引 → ここから先は全部それより古い
                 return {"verified": False, "reason": "まだ入金が確認できません（取引番号が違うか、反映待ちです）。"
                         if not _id_match(order_no, iid) else "この取引は、このご注文より前のものです。今回のお支払いの取引番号を入れてください。"}
             if iid and _id_match(order_no, iid):
-                amt = _history_item_amount(item)
-                status_name = _history_item_status(item)
+                amt, status_name, kind = item["amount"], item["status"], item["kind"]
+                if kind and kind not in HISTORY_INCOMING:   # お店が送った側（返金など）の取引は、入金ではない
+                    return {"verified": False, "order_id": iid, "reason": "この取引は、お店への入金ではありません。お支払いの取引番号を入れてください。"}
                 if amt is not None and abs(amt) == amount and (not HISTORY_RECEIVED or status_name in HISTORY_RECEIVED or not status_name):
                     return {"verified": True, "reason": "", "order_id": iid, "amount": abs(amt)}
                 return {"verified": False, "order_id": iid,
@@ -908,15 +943,7 @@ async def mobile_balance() -> dict:
         rc = header.get("resultCode") if isinstance(header, dict) else "?"
         return {"ok": False, "reason": f"残高を確認できません（{rc}）"}
     payload = body.get("payload") if isinstance(body, dict) else {}
-    total = None
-    for key in ("walletSummary", "balance", "walletBalance"):
-        node = payload.get(key) if isinstance(payload, dict) else None
-        if isinstance(node, dict):
-            v = node.get("total") or node.get("totalBalance") or node.get("balance")
-            if type(v) in (int, float):
-                total = int(v)
-                break
-    return {"ok": True, "reason": "", "balance": total}
+    return {"ok": True, "reason": "", "balance": _balance_of(payload)}
 
 
 async def mobile_recent_payments(limit: int = 20) -> dict:
@@ -924,7 +951,7 @@ async def mobile_recent_payments(limit: int = 20) -> dict:
     項目名は版で揺れるので候補を多めに見る。解釈できないときは実際の項目キーを keys に添える。"""
     limit = max(1, min(int(limit) if isinstance(limit, int) else 20, 50))
     try:
-        _status, body = await _mobile_post(MOBILE_HISTORY, {"payPayLang": "ja"}, {"pageSize": limit})
+        _status, body = await _history_page(limit)
     except PayPayError as exc:
         return {"ok": False, "reason": exc.message, "items": [], "keys": []}
     header = body.get("header") if isinstance(body, dict) else None
@@ -934,14 +961,13 @@ async def mobile_recent_payments(limit: int = 20) -> dict:
     payload = body.get("payload") if isinstance(body, dict) else {}
     items, keys = [], []
     for raw in _history_items(payload):
-        item = _history_flatten(raw)
+        item = _history_norm(raw)
         if not item:
             continue
         if not keys:
-            keys = sorted(item.keys())[:16]
-        amt = _history_item_amount(item)
-        items.append({"id": _history_item_id(item), "amount": amt,
-                      "status": _history_item_status(item), "when": _history_item_date(item)})
+            keys = item["keys"]
+        items.append({"id": item["id"], "amount": item["amount"], "status": item["status"], "when": item["when"],
+                      "kind": item["kind"], "incoming": item["kind"] in HISTORY_INCOMING if item["kind"] else None})
         if len(items) >= limit:
             break
     return {"ok": True, "reason": "", "items": items, "keys": keys}

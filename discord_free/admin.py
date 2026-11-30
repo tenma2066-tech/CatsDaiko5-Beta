@@ -785,9 +785,12 @@ def paypay_recent_text(limit: int = 15) -> str:
         return f"⚠️ {r.get('reason')}"
     rows = []
     for it in r["items"]:
-        amt = it.get("amount")
-        sign = "" if amt is None else (f"＋{abs(amt):,}円" if amt > 0 else f"－{abs(amt):,}円")
-        rows.append(f"`{it.get('when') or '—':>11}` {sign or '金額不明'}　{it.get('status') or ''}\n　取引番号 `{it.get('id') or '—'}`")
+        amt, incoming = it.get("amount"), it.get("incoming")
+        if incoming is None:
+            incoming = amt is not None and amt > 0
+        sign = "金額不明" if amt is None else (f"🟢 ＋{abs(amt):,}円（受け取り）" if incoming else f"🔴 －{abs(amt):,}円（送金・支払い）")
+        ok = "" if it.get("status") in ("SUCCESS", "COMPLETED", "") else f"　{it.get('status')}"
+        rows.append(f"`{it.get('when') or '—':>11}` {sign}{ok}\n　取引番号 `{it.get('id') or '—'}`")
     return "\n".join(rows) or "取引はまだありません。"
 
 

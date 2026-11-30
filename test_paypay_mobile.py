@@ -176,7 +176,7 @@ class BalanceHistory(Base):
         body = {"header": {"resultCode": "S0000"}, "payload": {"paymentInfoList": [
             {"orderId": "PAY-1", "totalAmount": 300, "orderStatus": "COMPLETED", "completedAt": "2026-11-29T10:00:00+09:00"},
             {"orderId": "PAY-2", "totalAmount": -500, "orderStatus": "RECEIVED", "requestedAt": 1764547200}]}}
-        res = self.run_with(MFake(gets=[], posts=[body]), G.mobile_recent_payments(20))
+        res = self.run_with(MFake(gets=[body], posts=[]), G.mobile_recent_payments(20))
         self.assertTrue(res["ok"])
         self.assertEqual(len(res["items"]), 2)
         self.assertEqual((res["items"][0]["id"], res["items"][0]["amount"]), ("PAY-1", 300))
@@ -185,7 +185,7 @@ class BalanceHistory(Base):
 
     def test_recent_payments_error(self):
         self.imp()
-        res = self.run_with(MFake(gets=[], posts=[{"header": {"resultCode": "S5000"}, "payload": None}]), G.mobile_recent_payments())
+        res = self.run_with(MFake(gets=[{"header": {"resultCode": "S5000"}, "payload": None}], posts=[]), G.mobile_recent_payments())
         self.assertFalse(res["ok"])
         self.assertEqual(res["items"], [])
 

@@ -286,6 +286,16 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-11-30（PayPay：残高・取引履歴を本物の応答に合わせた（Mac で接続後に判明））
+- オーナーが管理パネルからログインして接続成功。残高・取引が「項目が見つからない」だったので、本物の応答の形を確認して直した。
+- 取引履歴 `bff/v4/getPaymentHistory` は **GET**（POST は 405）。パラメータ pageSize/orderTypes/paymentMethodTypes/isOverdraftOnly/nextPageKey。
+  項目：`paymentInfoList[].orderInfo{orderId(取引番号20桁), orderType(P2PRECEIVE/P2PSEND), statusInfo.orderStatus(SUCCESS)}`、
+  `participantDetails.amountDetail{amount.value, dateTime(ISO)}`。`_history_norm` でそろえて読む（昔の候補キーも残す）。
+- 残高は `walletSummary.allTotalBalanceInfo.balance`（`_balance_of`）。
+- 照合は **P2PRECEIVE（お店が受け取った取引）だけ**を入金と認める（返金など送った側の番号は不可）。管理パネルの取引一覧に受け取り/送金を表示。
+- 本物で確認：残高・取引20件（日時・番号あり）・控え・既存取引の照合 True／控えありでは False・請求リンクの作成（qr.paypay.ne.jp/p2p01_…）。
+  残るのは「お客さんが請求リンクに払う → 取引番号で照合」の通し。
+
 ### 2026-11-30（Discord：認証をベッドロック（外部ボット）に切り替え）
 - オーナーがベッドロックを導入。認証チャンネルで `/button_boost` を使う前提に。
 - 設定 `verify_external`（管理パネル「🛠 サーバー」→「🔁 認証の方式」で切り替え。今回オンにした）：認証チャンネルの、このBotのパネルは
