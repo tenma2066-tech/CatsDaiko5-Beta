@@ -1,0 +1,32 @@
+# 自宅Mac（Discord のお店）が壊れたときの復元用。VPS のバックアップを、新しい Mac の公開鍵で包み直して成果物にする。
+# 手で起動するだけ（自動では動かない）。使い方は discord-free ブランチの tools/mac_restore_github.py。
+name: Mac restore (rewrap backup)
+on:
+  workflow_dispatch:
+    inputs:
+      pubkey:
+        description: "新しい Mac の公開鍵（PEM を base64 にしたもの。公開鍵なので見えても問題ない）"
+        required: true
+permissions:
+  contents: read
+jobs:
+  rewrap:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q cryptography
+      - name: Rewrap
+        env:
+          NEW_MAC_PUBKEY: ${{ github.event.inputs.pubkey }}
+          SITE_DOMAIN: ${{ secrets.SITE_DOMAIN }}
+          MAC_LINK_TOKEN: ${{ secrets.MAC_LINK_TOKEN }}
+          MAC_BACKUP_KEY: ${{ secrets.MAC_BACKUP_KEY }}
+        run: python tools/mac_backup_rewrap.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-backup
+          path: out/
+          retention-days: 1
