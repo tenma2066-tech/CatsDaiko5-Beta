@@ -862,6 +862,9 @@ class FreeBot(discord.Client):
         self.add_view(RecordPanel())
         self.add_view(support.VerifyPanel())
         self.add_view(QAPanel())
+        self.add_view(admin.ConsoleView(False))   # 遠隔操作（開く／閉じる の両方の形）と、コンソールの画面の下のボタン
+        self.add_view(admin.ConsoleView(True))
+        self.add_view(admin.ScreenView())
         self.add_dynamic_items(ReviewButton, RetryButton)   # 感想・やり直しのボタン（再起動後・時間がたっても押せる）
 
         @self.tree.command(name="free-setup", description="無料代行パネルを、いまのチャンネルに置く（管理者だけ）")
@@ -998,7 +1001,8 @@ class FreeBot(discord.Client):
         self.screen = shell.Screen()
         admin.console.audit(ia.user.id, "コンソールを開いた")
         await self.notify(f"🖥 **遠隔操作のコンソールが開かれました**（<@{ia.user.id}>）")
-        self.screen.message = await ia.channel.send(shell.Screen.render("（コンソールを開きました）"))
+        self.screen.message = await ia.channel.send(shell.Screen.render("（コンソールを開きました。ここに打ってください）"),
+                                                    view=admin.ScreenView())
         self._console_task = asyncio.create_task(self.console_pump())
         how = "このチャンネルにそのまま打ってください" if self.content_intent else "「⌨️ 入力」ボタンから入れてください"
         await ia.followup.send(f"🟢 コンソールを開きました。{how}（`^C` で中断・15分さわらないと自動で閉じます）。", ephemeral=True)
@@ -1010,8 +1014,8 @@ class FreeBot(discord.Client):
         lines = text.split("\n") if text.strip() not in shell.SPECIAL else [text]
         for line in lines:
             self.console.write(shell.to_input(line))
-        admin.console.audit(ia.user.id, "入力：" + text[:200])
-        await ia.response.send_message("⌨️ 送りました。", ephemeral=True, delete_after=3)
+        admin.console.audit(ia.user.id, "入力：" + (text[:200] or "（Enter）"))
+        await ia.response.defer()   # 返事のメッセージは出さない（画面がそのまま動く）
 
     async def console_pump(self) -> None:
         """出力を画面に書き足す。終わった・15分さわらない → 閉じる。"""
@@ -1022,11 +1026,17 @@ class FreeBot(discord.Client):
                 break
             out = sess.take()
             if out:
-                text, new = self.screen.feed(out)
+                text = self.screen.feed(out)
                 try:
                     ch = self.get_channel(sess.channel_id) or await self.fetch_channel(sess.channel_id)
-                    if new or self.screen.message is None:
-                        self.screen.message = await ch.send(shell.Screen.render(text))
+                    if self.screen.message is None or self.screen.pushed_down:
+                        old, self.screen.message = self.screen.message, await ch.send(shell.Screen.render(text), view=admin.ScreenView())
+                        self.screen.pushed_down = False
+                        if old is not None:   # 古い画面は消す（いつも一番下に1つだけ。iPhone でスクロールしなくて済む）
+                            try:
+                                await old.delete()
+                            except discord.HTTPException:
+                                pass
                     else:
                         await self.screen.message.edit(content=shell.Screen.render(text))
                 except discord.HTTPException:
@@ -1043,6 +1053,8 @@ class FreeBot(discord.Client):
         await asyncio.to_thread(sess.close)
         admin.console.audit(sess.owner, "コンソールを閉じた：" + why)
         try:
+            if self.screen.message is not None:   # 画面は残すが、ボタンは外す
+                await self.screen.message.edit(content=shell.Screen.render(self.screen.view(), live=False), view=None)
             ch = self.get_channel(sess.channel_id) or await self.fetch_channel(sess.channel_id)
             await ch.send(f"⏹ コンソールを閉じました（{why}）。")
         except discord.HTTPException:
@@ -1203,8 +1215,7 @@ class FreeBot(discord.Client):
                 v.add_item(status_button())
                 await self.dm(uid, watch.started_text(r), v)
         elif kind == "paid_new":
-            who = f"<@{uid}>" if uid else "（Discord 以外）"
-            await self.notify(f"💰 **有料の注文**：{r.get('amount', 0):,}円（{r.get('pay') or '—'}）\n{r.get('summary', '')[:120]}\nお客さん：{who}")
+            await self.purchase_alert(r)
 
     def heartbeat_info(self) -> dict:
         """VPS に送る「生きています」と、緊急用ボットが使うお店の見取り図（パネル・チケット・管理者）。秘密は入れない。"""
@@ -1219,6 +1230,16 @@ class FreeBot(discord.Client):
         for t in tickets:
             self.tickets.add(int(t["channel"]), int(t["user"]))
         log.warning("free: 緊急用ボットのチケット %d件を引き継ぎました", len(tickets))
+
+    async def purchase_alert(self, r: dict) -> None:
+        """実際にお金が入った注文（PayPay・Kyash）は、管理者に必ず知らせる（通知チャンネル＋DM。スマホに通知が来るように）。"""
+        uid = int(r["user"]) if r.get("user") else None
+        who = f"<@{uid}>" if uid else "（Discord 以外）"
+        text = (f"💰 **入金がありました：{int(r.get('amount') or 0):,}円**（{r.get('pay') or '支払い方法不明'}）\n"
+                f"内容：{str(r.get('summary') or '')[:150]}\nお客さん：{who}\n注文番号：`{r['order']}`")
+        await self.notify(text)
+        for o in self.cfg.owners:
+            await self.dm(int(o), text)
 
     async def notify(self, text: str) -> bool:
         """管理者の通知チャンネルに送る（決めていなければ何もしない）。"""
@@ -1305,7 +1326,7 @@ class FreeBot(discord.Client):
         if kind == "news":
             return "", None            # 中身は埋め込み（panel_embed）
         if kind == "console":
-            return admin.console_panel_text(self), admin.ConsoleView()
+            return admin.console_panel_text(self), admin.ConsoleView(self.console_live())
         if kind == "verify":
             if self.settings.get("verify_external", False):   # 認証はベッドロック → こちらは案内と利用規約だけ
                 return support.VERIFY_TEXT_EXTERNAL, support.TermsOnlyPanel()
@@ -1585,6 +1606,8 @@ class FreeBot(discord.Client):
         if (self.console_live() and message.channel.id == self.console.channel_id and message.author.id == self.console.owner
                 and message.content):
             self.console.write(shell.to_input(message.content))   # コンソールのチャンネルに打った文字 → シェルへ
+            self.screen.pushed_down = True                          # 画面を一番下に出し直す（打った文字の下に結果が来る）
+            admin.console.audit(message.author.id, "入力：" + message.content[:200])
             try:
                 await message.add_reaction("⌨️")
             except discord.HTTPException:

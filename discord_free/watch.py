@@ -45,8 +45,8 @@ def changes(before: dict[str, str], rows: list[dict]) -> list[tuple[str, dict]]:
             out.append(("failed", r))
         elif now in RUNNING and prev in WAITING:
             out.append(("started", r))
-        if now in ("paid", *RUNNING) and prev in WAITING and int(r.get("amount") or 0) > 0:
-            out.append(("paid_new", r))
+        if now in ("paid", *RUNNING, "done") and prev in WAITING and int(r.get("amount") or 0) > 0:
+            out.append(("paid_new", r))   # チケット・支援・ソースの購入は、払うとすぐ done になる
     return out
 
 

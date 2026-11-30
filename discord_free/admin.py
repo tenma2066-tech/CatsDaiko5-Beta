@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import datetime
 import time
 
@@ -1154,33 +1155,61 @@ from discord_free import console  # noqa: E402
 
 
 def console_panel_text(bot) -> str:
-    pin = "✅ 決めてあります" if console.pin_set(bot.settings) else "⚠️ **まだです。先に「🔑 暗証番号を決める」を押してください**"
-    live = "🟢 **開いています**" if bot.console_live() else "⚪ 閉じています"
-    typing = ("このチャンネルに**そのまま打てます**" if bot.content_intent
-              else "「⌨️ 入力」ボタンから入れます（Developer Portal で MESSAGE CONTENT INTENT をオンにすると、チャンネルにそのまま打てます）")
-    return ("## 🖥 Mac の遠隔操作（管理者だけ）\n"
-            f"コンソール：{live}\n"
-            "・「▶️ コンソールを開く」→ 暗証番号 → 本物のシェルが開きます。開いているあいだは" + typing + "。\n"
-            "　python や、質問してくるプログラムにもそのまま答えられます。`^C` で中断・`^D` で入力終わり。15分さわらないと自動で閉じます。\n"
-            "・下の段：ログ・ディスク・重いプログラム・Tor・ログの整理（すぐ動く）／再起動（暗証番号と確認が要る）\n"
-            f"暗証番号：{pin}　／　操作は全部記録し、通知チャンネルにも流します。sudo は使えません。")
+    pin = "✅ 決めてあります" if console.pin_set(bot.settings) else "⚠️ まだ（先に「🔑 暗証番号」）"
+    live = bot.console_live()
+    typing = "このチャンネルにそのまま打つ" if bot.content_intent else "画面の「⌨️ 入力」から入れる"
+    return ("## 🖥 Mac の遠隔操作\n"
+            + ("🟢 **コンソールが開いています**（下の画面のボタンで操作）\n" if live else "⚪ コンソールは閉じています\n")
+            + "**使い方**\n"
+            "1️⃣「▶️ 開く」→ 暗証番号\n"
+            f"2️⃣ {typing}（python や質問してくるプログラムにも答えられます）\n"
+            "3️⃣ 画面の下のボタン：⛔ 止める（Ctrl+C）・↩️ Enter・📄 全部の出力・⏹ 閉じる\n"
+            "よく使う操作（ログ・ディスク・再起動など）は「🧰 操作メニュー」から選ぶだけ。\n"
+            f"-# 暗証番号：{pin}・15分さわらないと自動で閉じる・sudo は使えない・操作は全部記録"
+            "・iPhone の自動変換（“ ” や — など）は自動で戻します")
 
 
 class ConsoleView(discord.ui.View):
+    """パネル：開く（開いているときは閉じる）・操作メニュー・暗証番号の3つだけ（iPhone で押しやすいように）。"""
+
+    def __init__(self, live: bool = False):
+        super().__init__(timeout=None)
+        if live:
+            _btn(self, "⏹ 閉じる", "free:adm:con:close", "con_close", discord.ButtonStyle.danger, row=0)
+        else:
+            _btn(self, "▶️ 開く", "free:adm:con:open", "con_open", discord.ButtonStyle.success, row=0)
+        _btn(self, "🧰 操作メニュー", "free:adm:con:menu", "con_menu", discord.ButtonStyle.primary, row=0)
+        _btn(self, "🔑 暗証番号", "free:adm:con:pin", "con_pin", row=0)
+
+
+class ScreenView(discord.ui.View):
+    """コンソールの画面のすぐ下に出すボタン（出力を見ながら押せる）。"""
+
     def __init__(self):
         super().__init__(timeout=None)
-        _btn(self, "▶️ コンソールを開く", "free:adm:con:open", "con_open", discord.ButtonStyle.success, row=0)
+        _btn(self, "⛔ 止める", "free:adm:con:ctrlc", "con_ctrlc", discord.ButtonStyle.danger, row=0)
+        _btn(self, "↩️ Enter", "free:adm:con:enter", "con_enter", row=0)
         _btn(self, "⌨️ 入力", "free:adm:con:input", "con_input", discord.ButtonStyle.primary, row=0)
-        _btn(self, "⛔ Ctrl+C", "free:adm:con:ctrlc", "con_ctrlc", row=0)
-        _btn(self, "⏹ 閉じる", "free:adm:con:close", "con_close", discord.ButtonStyle.danger, row=0)
-        _btn(self, "📜 ログ", "free:adm:con:log", "con_log", row=1)
-        _btn(self, "💾 ディスク", "free:adm:con:disk", "con_disk", row=1)
-        _btn(self, "⚙️ 重いプログラム", "free:adm:con:procs", "con_procs", row=1)
-        _btn(self, "🧅 Tor を再起動", "free:adm:con:tor", "con_tor", row=2)
-        _btn(self, "🧹 ログを小さく", "free:adm:con:trim", "con_trim", row=2)
-        _btn(self, "🔄 ボットを再起動", "free:adm:con:restart_bot", "con_restart_bot", discord.ButtonStyle.danger, row=3)
-        _btn(self, "🔁 Mac を再起動", "free:adm:con:reboot", "con_reboot", discord.ButtonStyle.danger, row=3)
-        _btn(self, "🔑 暗証番号を決める・変える", "free:adm:con:pin", "con_pin", row=4)
+        _btn(self, "📄 全部", "free:adm:con:full", "con_full", row=1)
+        _btn(self, "⏹ 閉じる", "free:adm:con:close2", "con_close", discord.ButtonStyle.danger, row=1)
+
+
+class OpsMenu(discord.ui.View):
+    """よく使う操作：選ぶだけ。見るだけのものはすぐ動き、再起動は暗証番号と確認が要る。"""
+
+    def __init__(self):
+        super().__init__(timeout=600)
+        opts = [discord.SelectOption(label=label[:100], value=key,
+                                     description="暗証番号と確認が要ります" if guarded else "すぐ動きます（見るだけ・軽い操作）")
+                for key, (label, _cmd, guarded) in console.FIXED.items()]
+        sel = discord.ui.Select(placeholder="操作を選ぶ", options=opts)
+
+        async def cb(ia: discord.Interaction):
+            if not _guard(ia):
+                return await ia.response.send_message(DENIED, ephemeral=True)
+            await _fixed(sel.values[0])(ia)
+        sel.callback = cb
+        self.add_item(sel)
 
 
 async def _con_record(ia, what: str) -> None:
@@ -1346,6 +1375,21 @@ async def _con_ctrlc(ia):
     await ia.client.console_input(ia, "^C")
 
 
+async def _con_enter(ia):
+    await ia.client.console_input(ia, "")
+
+
+async def _con_menu(ia):
+    await _send(ia, "🧰 **操作メニュー**（選ぶだけ）", view=OpsMenu())
+
+
+async def _con_full(ia):
+    await _thinking(ia)
+    text = ia.client.screen.transcript or "（まだ出力はありません）"
+    await _send(ia, "📄 このコンソールの全部の出力です（最後の約40万文字まで）。",
+                file=discord.File(io.BytesIO(text.encode()), "console.txt"))
+
+
 async def _con_close(ia):
     await _thinking(ia)
     await ia.client.console_close("管理者が閉じました")
@@ -1354,4 +1398,5 @@ async def _con_close(ia):
 
 ACTIONS.update({f"con_{k}": _fixed(k) for k in console.FIXED})
 ACTIONS.update({"con_cmd": _con_cmd, "con_pin": _con_pin, "con_open": _con_open, "con_input": _con_input,
-                "con_ctrlc": _con_ctrlc, "con_close": _con_close})
+                "con_ctrlc": _con_ctrlc, "con_close": _con_close, "con_enter": _con_enter, "con_menu": _con_menu,
+                "con_full": _con_full})

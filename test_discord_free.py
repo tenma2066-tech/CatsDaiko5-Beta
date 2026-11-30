@@ -1698,6 +1698,23 @@ class Watcher(unittest.TestCase):
         got = [(k, r["order"]) for k, r in W.changes(before, rows)]
         self.assertEqual(got, [("done", "A"), ("failed", "B"), ("started", "C"), ("paid_new", "C"), ("started", "D")])
         self.assertEqual(W.changes({r["order"]: r["state"] for r in rows}, rows), [])     # 変わっていなければ何もしない
+        buy = [{"order": "T", "state": "done", "amount": 500}]                    # チケットなどの購入は unpaid → done に一気に変わる
+        self.assertEqual([k for k, _r in W.changes({"T": "unpaid"}, buy)], ["paid_new"])
+
+    def test_purchase_alert_reaches_owner(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from discord_free import bot as B
+        fake = SimpleNamespace(notify=AsyncMock(return_value=False), dm=AsyncMock(return_value=True),
+                               cfg=SimpleNamespace(owners={OWNER}))
+        asyncio.run(B.FreeBot.purchase_alert(fake, {"order": "O9", "amount": 1550, "pay": "PayPay", "summary": "期間チケット",
+                                                    "user": U1}))
+        text = fake.dm.await_args.args[1]
+        self.assertEqual(fake.dm.await_args.args[0], OWNER)                         # 通知チャンネルが無くても DM で届く
+        self.assertIn("1,550円", text)
+        self.assertIn("PayPay", text)
 
     def test_login_guard(self):
         from discord_free import watch as W
@@ -1888,6 +1905,11 @@ class MacHealth(unittest.TestCase):
             admin_ops.set_paused([], [], "", known_menus=[])
 
 
+def console_keys():
+    from discord_free import console
+    return list(console.FIXED)
+
+
 class RemoteConsole(unittest.TestCase):
     """遠隔操作：暗証番号（ハッシュだけ保存・3回でロック）・コマンドの実行と打ち切り・ボタンに処理がある。"""
 
@@ -1930,9 +1952,13 @@ class RemoteConsole(unittest.TestCase):
         ps.put("5#admin_console", 6, "admin_console")                     # 前に管理チャンネルに置いた分は「もう使わない」に入る
         ps.put("7", 8, "console")
         self.assertEqual([k for k, *_ in ps.stale()], ["5#admin_console"])
-        for b in admin.ConsoleView().children:
-            key = b.custom_id.split(":", 3)[-1]
-            self.assertIn("con_" + key, admin.ACTIONS, b.custom_id)
+        for view in (admin.ConsoleView(False), admin.ConsoleView(True), admin.ScreenView()):
+            for b in view.children:
+                self.assertIn("callback", b.__dict__, b.custom_id)                     # 処理の無いボタンを置かない
+        self.assertEqual(len(admin.ConsoleView(False).children), 3)                    # パネルは3つだけ（iPhone で押しやすく）
+        for key in console_keys():
+            self.assertIn("con_" + key, admin.ACTIONS)
+        self.assertEqual(len(admin.OpsMenu().children[0].options), len(console_keys()))
 
 
 class InteractiveShell(unittest.TestCase):
@@ -1975,9 +2001,20 @@ class InteractiveShell(unittest.TestCase):
         self.assertEqual(SH.to_input("ls"), "ls\n")
         self.assertEqual(SH.clean("\x1b[31mred\x1b[0m ab\bc\r\n"), "red ac\n")
         sc = SH.Screen()
-        self.assertEqual(sc.feed("a" * 10), ("a" * 10, False))
-        self.assertTrue(sc.feed("b" * SH.CHUNK)[1])                                    # 長くなったら次のメッセージ
+        self.assertEqual(sc.feed("a" * 10), "a" * 10)
+        view = sc.feed("".join(f"line{i}\n" for i in range(100)))
+        self.assertEqual(len(view.split("\n")), SH.SCREEN_LINES)                    # 画面は最後の行だけ（iPhone に収まる）
+        self.assertIn("line0", sc.transcript)                                          # 全部は控えてある
         self.assertNotIn("```\n```", SH.Screen.render("x```y"))
+
+    def test_iphone_fix(self):
+        from discord_free import shell as SH
+        self.assertEqual(SH.iphone_fix("echo “hi” ‘x’"), "echo \"hi\" 'x'")         # スマート引用符
+        self.assertEqual(SH.iphone_fix("ls —help"), "ls --help")                      # -- が — に変わる
+        self.assertEqual(SH.iphone_fix("ｌｓ　－ｌａ"), "ls -la")                       # 全角
+        self.assertEqual(SH.iphone_fix("Ls -la"), "ls -la")                            # 先頭だけ大文字
+        self.assertEqual(SH.iphone_fix("echo Hello"), "echo Hello")                    # 中身は変えない
+        self.assertEqual(SH.to_input("Echo “a”"), 'echo "a"\n')
 
 
 if __name__ == "__main__":

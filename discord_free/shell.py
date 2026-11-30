@@ -48,12 +48,29 @@ def safe_env() -> dict:
     return env
 
 
+_SMART = str.maketrans({"“": '"', "”": '"', "„": '"', "‘": "'", "’": "'", "‚": "'", "　": " ", "—": "--", "–": "-",
+                        "…": "...", "¥": "\\"})
+
+
+def iphone_fix(text: str) -> str:
+    """iPhone のキーボードが勝手に変える文字を、コマンド用に戻す。
+    ・“ ” ‘ ’（スマート引用符）→ " '　・—（-- が自動で変わる）→ --　・全角の英数字・記号・空白 → 半角
+    ・最初の1文字だけ大文字になったコマンド（Ls → ls）は、小文字のコマンドがあれば小文字に。"""
+    import shutil
+    t = text.translate(_SMART)
+    t = "".join(chr(ord(c) - 0xFEE0) if 0xFF01 <= ord(c) <= 0xFF5E else c for c in t)
+    m = re.match(r"^([A-Z][a-z0-9_.-]*)(\s|$)", t)
+    if m and shutil.which(m.group(1).lower()):   # Mac のファイル名は大文字小文字を区別しないので、小文字のコマンドがあれば小文字に
+        t = m.group(1).lower() + t[len(m.group(1)):]
+    return t
+
+
 def to_input(text: str) -> str:
-    """Discord に打った文字 → シェルに送る文字（`^C` などは制御文字に。それ以外は最後に改行）。"""
+    """Discord に打った文字 → シェルに送る文字（`^C` などは制御文字に。それ以外は iPhone の変換を戻して、最後に改行）。"""
     t = text.strip("\n")
     if t.strip() in SPECIAL:
         return SPECIAL[t.strip()]
-    return t + "\n"
+    return iphone_fix(t) + "\n"
 
 
 class Session:
@@ -124,21 +141,29 @@ class Session:
             pass
 
 
+SCREEN_LINES = 22          # iPhone の画面に収まる行数（最後のこれだけを見せる。全部は「📄 全部」でファイルに）
+LINE_WIDTH = 120
+TRANSCRIPT_MAX = 400_000
+
+
 class Screen:
-    """出力を Discord のメッセージに書き足していく（1つのメッセージは CHUNK 文字まで。超えたら次へ）。"""
+    """1つのメッセージを端末の画面のように書き換える（最後の SCREEN_LINES 行だけ）。全部の出力は transcript に控える。"""
 
     def __init__(self):
-        self.text = ""
+        self.transcript = ""
         self.message = None
+        self.pushed_down = False   # 打った文字が画面より下に来た → 画面を出し直す
 
-    def feed(self, new: str) -> tuple[str, bool]:
-        """新しい出力を足す。戻り値 (このメッセージに出す文, 新しいメッセージにするか)。"""
-        if len(self.text) + len(new) > CHUNK:
-            self.text = new[-CHUNK:]
-            return self.text, True
-        self.text += new
-        return self.text, False
+    def feed(self, new: str) -> str:
+        self.transcript = (self.transcript + new)[-TRANSCRIPT_MAX:]
+        return self.view()
+
+    def view(self) -> str:
+        lines = [ln[:LINE_WIDTH] for ln in self.transcript.split("\n")][-SCREEN_LINES:]
+        text = "\n".join(lines)
+        return text[-CHUNK:]
 
     @staticmethod
-    def render(text: str) -> str:
-        return "```\n" + (text.replace("```", "ˋˋˋ") or " ") + "\n```"
+    def render(text: str, live: bool = True) -> str:
+        head = "🟢 **コンソール**（最後の行だけ表示・全部は「📄 全部」）" if live else "⚪ **コンソール（閉じました）**"
+        return head + "\n```\n" + (text.replace("```", "ˋˋˋ") or " ") + "\n```"
