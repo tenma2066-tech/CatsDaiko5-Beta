@@ -170,22 +170,45 @@ class ReviewModal(discord.ui.Modal, title="感想を書く"):
     star = discord.ui.TextInput(label="星（1〜5。5がいちばん良い）", min_length=1, max_length=1)
     body = discord.ui.TextInput(label="感想（20文字以上）", style=discord.TextStyle.paragraph, max_length=400)
 
-    def __init__(self, key: str, shop: str, reveal: str | None = None):
+    def __init__(self, key: str, shop: str, reveal: str | None = None, lookup: bool = False):
         super().__init__()
         self.key, self.shop, self.reveal = key, shop, reveal   # reveal：書き終わったら渡す結果（感想が必須のとき）
+        self.lookup = lookup                                   # True：結果は送信のときに注文から探して渡す
 
     async def on_submit(self, interaction: discord.Interaction):
         await interaction.client.review_submit(interaction, self.key, self.shop, str(self.star.value), str(self.body.value),
-                                               self.reveal)
+                                               self.reveal, lookup=self.lookup)
 
 
-def review_button(key: str, shop: str, reveal: str | None = None, label: str = "⭐ 感想を書く") -> discord.ui.Button:
-    b = discord.ui.Button(label=label, style=discord.ButtonStyle.success if reveal else discord.ButtonStyle.secondary)
+_SHOP_CODE = {"nyanko": "n", "tsum": "t", "puni": "p"}
+_CODE_SHOP = {v: k for k, v in _SHOP_CODE.items()}
 
-    async def cb(interaction: discord.Interaction):
-        await interaction.response.send_modal(ReviewModal(key, shop, reveal))
-    b.callback = cb
-    return b
+
+class ReviewButton(discord.ui.DynamicItem[discord.ui.Button], template=r"rv:(?P<m>[mn]):(?P<s>[ntp]):(?P<id>[^:]{1,80})"):
+    """感想ボタン。注文の番号をボタン自体に持たせるので、Bot の再起動や時間がたった後でも押せる
+    （以前は1時間・再起動で無効になり「感想の欄が出ない」と言われた）。結果の文は持たせず、送信のときに注文から探す。"""
+
+    def __init__(self, key: str, shop: str, must: bool, label: str = "⭐ 感想を書く"):
+        self.key, self.shop, self.must = key, shop, must
+        super().__init__(discord.ui.Button(
+            label=label, style=discord.ButtonStyle.success if must else discord.ButtonStyle.secondary,
+            custom_id=f"rv:{'m' if must else 'n'}:{_SHOP_CODE.get(shop, 'n')}:{key.removeprefix('dc:')}"))
+
+    @property
+    def label(self) -> str | None:
+        return self.item.label
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls("dc:" + match["id"], _CODE_SHOP[match["s"]], match["m"] == "m", label=item.label or "⭐ 感想を書く")
+
+    async def callback(self, interaction: discord.Interaction):
+        await interaction.response.send_modal(ReviewModal(self.key, self.shop, lookup=self.must))
+
+
+def review_button(key: str, shop: str, reveal: str | None = None, label: str = "⭐ 感想を書く") -> discord.ui.Item:
+    """reveal があれば「書いたら結果を渡す」ボタン。結果は送信のときに注文から探し直す（ボタンには持たせない）。"""
+    return ReviewButton(key, shop, must=bool(reveal), label=label)
 
 
 REVIEW_FIRST = ("✅ 完了しました！\n"
@@ -716,6 +739,7 @@ class FreeBot(discord.Client):
         self.add_view(RecordPanel())
         self.add_view(support.VerifyPanel())
         self.add_view(QAPanel())
+        self.add_dynamic_items(ReviewButton)   # 感想ボタン（再起動後・時間がたっても押せる）
 
         @self.tree.command(name="free-setup", description="無料代行パネルを、いまのチャンネルに置く（管理者だけ）")
         @app_commands.describe(game="このチャンネルで受け付けるゲーム")
@@ -1136,7 +1160,7 @@ class FreeBot(discord.Client):
     async def result_view(self, uid: int, key: str, shop: str, secret: str, must_review: bool = True):
         """完了した結果の渡し方。感想がまだなら、書いてから結果を出す（管理者・もう書いた人は、そのまま見られる）。"""
         need = must_review and not self.free.unlimited(uid) and not await asyncio.to_thread(records.has, key)
-        v = discord.ui.View(timeout=3600)
+        v = discord.ui.View(timeout=None)
         if need:
             v.add_item(review_button(key, shop, reveal=secret, label="⭐ 感想を書いて結果を受け取る"))
             return REVIEW_FIRST, v
@@ -1150,9 +1174,29 @@ class FreeBot(discord.Client):
             v.add_item(review_button(key, shop))
         return "✅ 完了しました！", v
 
+    def secret_for(self, uid: int, key: str) -> str | None:
+        """感想ボタンから：その人の注文の結果の文（他人の注文・まだ終わっていない注文なら None）。key は "dc:<ジョブID/注文ID>"。"""
+        ident = key.removeprefix("dc:")
+        o = self.free.order_of_job(ident)
+        mo = self.free.my_order(uid, o["order"] if o else ident)
+        if mo is None:
+            return None
+        if o:   # ジョブの番号のとき：実行の記録が残っていればそれを使う
+            st = self.free.status(uid, ident)
+            if st and (st.get("status") == "done" or core.has_delivery(st)):
+                return core.result_text(st) + core.coupon_line(o)
+        res = mo.get("result") or {}
+        if mo.get("state") != "done" or not res:
+            return None
+        return core.result_text({"result": res}) + core.coupon_line(mo)
+
     async def review_submit(self, interaction: discord.Interaction, key: str, shop: str, star: str, body: str,
-                            reveal: str | None = None):
+                            reveal: str | None = None, lookup: bool = False):
         await interaction.response.defer(ephemeral=True, thinking=True)
+        if lookup and not reveal:
+            reveal = await asyncio.to_thread(self.secret_for, interaction.user.id, key)
+            if reveal is None:   # 見つからない（他人の注文など）→ 感想だけ受け付け、結果は「自分の状況」から
+                lookup = False
         n = int(star) if star.strip().isdigit() else 0
         ok, why, clean = await asyncio.to_thread(records.check, self.free.A, n, body)
         if not ok:
@@ -1161,7 +1205,7 @@ class FreeBot(discord.Client):
             if reveal and tries >= self.REVIEW_REJECT_TRIES:   # 何度も弾かれた → 感想は載せずに結果は渡す（お客さんを止めない）
                 return await interaction.followup.send(
                     f"⚠️ {why}\n感想は実績に載せられませんでしたが、結果をお渡しします。\n\n" + reveal[:1700], ephemeral=True)
-            v = discord.ui.View(timeout=3600)
+            v = discord.ui.View(timeout=None)
             v.add_item(review_button(key, shop, reveal, label="⭐ もう一度書く"))
             left = f"（あと{self.REVIEW_REJECT_TRIES - tries}回書き直すと、感想なしでも結果をお渡しします）" if reveal else ""
             return await interaction.followup.send(f"⚠️ {why}{left}", ephemeral=True, view=v)
@@ -1173,7 +1217,7 @@ class FreeBot(discord.Client):
             self._review_fails[key] = fails
             if reveal and fails >= self.REVIEW_SAVE_TRIES:
                 return await interaction.followup.send("感想を保存できませんでしたが、結果をお渡しします。\n\n" + reveal[:1800], ephemeral=True)
-            v = discord.ui.View(timeout=3600)
+            v = discord.ui.View(timeout=None)
             v.add_item(review_button(key, shop, reveal, label="⭐ もう一度書く"))
             return await interaction.followup.send("⚠️ 感想を保存できませんでした。少し待ってもう一度お試しください。", ephemeral=True, view=v)
         head = "⭐ ありがとうございます！感想は実績に載ります。" if saved else "この注文の感想は、もういただいています。ありがとうございました！"

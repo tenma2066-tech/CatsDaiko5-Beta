@@ -849,6 +849,32 @@ class ReviewFirst(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_review_button_survives_restart(self):
+        """感想ボタンは番号をボタンに持つ → 再起動後も同じボタンから作り直せる。結果の文はボタンに入れない。"""
+        import asyncio
+        import re
+        from types import SimpleNamespace
+        b = self.B.review_button("dc:J1a-2", "tsum", reveal="SECRET", label="⭐ 感想を書いて結果を受け取る")
+        cid = b.item.custom_id
+        self.assertNotIn("SECRET", cid)
+        self.assertLessEqual(len(cid), 100)
+        m = re.fullmatch(self.B.ReviewButton.__discord_ui_compiled_template__, cid)
+        again = asyncio.run(self.B.ReviewButton.from_custom_id(None, SimpleNamespace(label="x"), m))
+        self.assertEqual((again.key, again.shop, again.must), ("dc:J1a-2", "tsum", True))
+
+    def test_lookup_finds_result_at_submit(self):
+        import asyncio
+        from types import SimpleNamespace
+        self.fake.secret_for = lambda uid, key: "LOOKED" if uid == U1 else None
+
+        async def run():
+            with patch("discord_free.records.check", return_value=(True, "", "とても丁寧で早く、また使いたいと思いました。")):
+                ia = self._ia()
+                ia.user = SimpleNamespace(id=U1)
+                await self.B.FreeBot.review_submit(self.fake, ia, "dc:J7", "nyanko", "5", "x", lookup=True)
+                self.assertIn("LOOKED", ia.followup.send.await_args.args[0])
+        asyncio.run(run())
+
     def test_rejected_three_times_still_delivers(self):
         import asyncio
 
