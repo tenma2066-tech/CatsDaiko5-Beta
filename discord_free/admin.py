@@ -864,7 +864,7 @@ async def _login_result(ia, state: str):
         return await ia.client.refresh_panels(set(core.GAMES) | {"admin_paypay", "admin_prices", "shop"})
     if state == "failed":
         return await _send(ia, f"⚠️ {flow.message}\nもう一度「🔑 PayPayに接続（ログイン）」からやり直せます（お金は動きません）。")
-    await _send(ia, "⏳ まだ処理中です。1分ほど待って「🔌 接続を確かめる」を押してください。")
+    await _send(ia, "⏳ まだ処理中です。1分ほど待って、もう一度「🔑 PayPayに接続（ログイン）」を押してください（続きから進めます）。")
 
 
 class LoginModal(discord.ui.Modal, title="PayPay に接続（ログイン）"):
@@ -873,10 +873,14 @@ class LoginModal(discord.ui.Modal, title="PayPay に接続（ログイン）"):
 
     async def on_submit(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True, thinking=True)
-        phone = str(self.phone.value).replace("-", "").replace(" ", "")
-        if not paypay_login.FLOW.start(phone, str(self.password.value)):
-            return await _send(interaction, "⏳ いまログインの途中です。SMS のリンクを入れるか、10分待ってからやり直してください。",
-                               view=SmsView() if paypay_login.FLOW.state == "sms" else discord.utils.MISSING)
+        flow = paypay_login.FLOW
+        if not flow.start(paypay_login.clean_phone(str(self.phone.value)), str(self.password.value)):
+            wait = flow.locked_minutes()
+            if wait:
+                return await _send(interaction, f"⚠️ パスワード違いが続いたので、あと約{wait}分は試せません"
+                                                "（PayPay のアカウントがロックされないようにするためです）。")
+            return await _send(interaction, "⏳ いまログインの途中です。SMS のリンクを入れるか、「やめる」を押してからやり直してください。",
+                               view=SmsView() if flow.state == "sms" else discord.utils.MISSING)
         await _login_result(interaction, await paypay_login.FLOW.wait(150))
 
 
@@ -904,10 +908,24 @@ class SmsView(discord.ui.View):
             return await interaction.response.send_message(DENIED, ephemeral=True)
         await interaction.response.send_modal(SmsModal())
 
+    @discord.ui.button(label="やめる（最初からやり直す）", style=discord.ButtonStyle.secondary)
+    async def stop(self, interaction: discord.Interaction, _b):
+        if not _guard(interaction):
+            return await interaction.response.send_message(DENIED, ephemeral=True)
+        paypay_login.FLOW.cancel()
+        await interaction.response.edit_message(content="ログインをやめました。やり直すときは「🔑 PayPayに接続（ログイン）」から。", view=None)
+
 
 async def _pp_login(ia):
-    if paypay_login.FLOW.state == "sms":
+    flow = paypay_login.FLOW
+    if flow.state == "sms":
         return await _send(ia, "📩 SMS のリンク待ちです。下のボタンから貼ってください。", view=SmsView())
+    if flow.state == "starting":   # 前の操作の続き（時間がかかっている）→ 終わるまで待って結果を見せる
+        await _thinking(ia)
+        return await _login_result(ia, await flow.wait(120))
+    wait = flow.locked_minutes()
+    if wait:
+        return await _send(ia, f"⚠️ パスワード違いが続いたので、あと約{wait}分は試せません。")
     await ia.response.send_modal(LoginModal())
 
 

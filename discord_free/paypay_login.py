@@ -11,9 +11,22 @@ import logging
 import os
 import sys
 import threading
+import time
+import unicodedata
 
 log = logging.getLogger("discord_free.paypay_login")
 SMS_WAIT = 600   # SMS のリンクを待つ秒数
+BAD_LIMIT, BAD_WINDOW = 3, 3600   # パスワード違いがこの回数続いたら、しばらく止める（PayPay 側でアカウントがロックされないように）
+VERIFY_TRIES = 3
+
+
+def clean_phone(text: str) -> str:
+    """電話番号を 0 から始まる数字だけに整える（全角・ハイフン・空白・+81 を直す）。"""
+    t = unicodedata.normalize("NFKC", text or "")
+    t = "".join(ch for ch in t if ch.isdigit() or ch == "+")
+    if t.startswith("+81"):
+        t = "0" + t[3:]
+    return t.replace("+", "")
 
 
 def _mint_module():
@@ -37,10 +50,20 @@ def store(out: dict) -> dict:
     import paypay_gateway as G
     if not payments.paypay_billing():
         payments.set_switches({**payments.switches(), "paypay": False})
+    try:
+        before = G.mobile_account()
+    except Exception:  # noqa: BLE001  前の接続が読めない（鍵が違う等）→ 無かったものとして進める
+        before = None
     G.set_mobile_account(out["access_token"], out["refresh_token"], out["device_uuid"])
-    res = asyncio.run(G.mobile_verify())
-    if not res.get("ok"):
-        G.clear_mobile_account()
+    res = {"ok": False, "reason": "確認できませんでした"}
+    for i in range(VERIFY_TRIES):   # 発行した直後の一時的な通信エラーで、せっかくのトークンを捨てない
+        res = asyncio.run(G.mobile_verify())
+        if res.get("ok"):
+            break
+        if i + 1 < VERIFY_TRIES:
+            time.sleep(3)
+    if not res.get("ok"):   # 新しいトークンが使えない → 前の接続に戻す（前も無ければ空にする）
+        G._write_mobile(before) if before else G.clear_mobile_account()
     payments.forget()
     return res
 
@@ -54,13 +77,24 @@ class Flow:
         self._lock = threading.Lock()
         self._got = threading.Event()
         self._link = ""
+        self._bad: list[float] = []   # パスワード違いの時刻
 
     def busy(self) -> bool:
         return self.state in ("starting", "sms")
 
+    def locked_minutes(self) -> int:
+        """パスワード違いが続いて止めているなら、あと何分か（止めていなければ 0）。"""
+        now = time.time()
+        self._bad = [t for t in self._bad if now - t < BAD_WINDOW]
+        return 0 if len(self._bad) < BAD_LIMIT else max(1, int((self._bad[0] + BAD_WINDOW - now) // 60) + 1)
+
+    def cancel(self) -> bool:
+        """SMS 待ちをやめる（番号を間違えた・SMS が来ない）。"""
+        return self.give("")
+
     def start(self, phone: str, password: str) -> bool:
         with self._lock:
-            if self.busy():
+            if self.busy() or self.locked_minutes():
                 return False
             self.state, self.message, self.balance, self._link = "starting", "", None, ""
             self._got.clear()
@@ -96,8 +130,13 @@ class Flow:
         except TimeoutError:
             self.message, self.state = "SMS のリンクを10分待ちましたが、入力がありませんでした。最初からやり直してください。", "failed"
         except Exception as exc:  # noqa: BLE001  LoginError は message を持つ。中身（番号など）はログに出さない
+            code = getattr(exc, "code", "")
             self.message = getattr(exc, "message", "") or f"ログインの途中でエラーになりました（{type(exc).__name__}）。"
-            log.warning("paypay login failed: %s", type(exc).__name__)
+            if code == "bad_credentials":
+                self._bad.append(time.time())
+            if code == "bad_otp" and not self._link:
+                self.message = "ログインをやめました。"
+            log.warning("paypay login failed: %s %s", type(exc).__name__, code)
             self.state = "failed"
 
     async def wait(self, timeout: float) -> str:

@@ -1434,6 +1434,55 @@ class PayPayLoginFlow(unittest.TestCase):
         self.assertEqual(self._wait(flow, ("failed",)), "failed")
         self.assertIn("S0001", flow.message)
 
+    def test_bad_password_lockout_cancel_and_phone(self):
+        from discord_free import paypay_login as L
+
+        class Bad(Exception):
+            code, message = "bad_credentials", "電話番号またはパスワードが違います。"
+
+        def bad(phone, password, ask):
+            raise Bad
+        flow = L.Flow(mint=bad, store_fn=lambda out: {"ok": True})
+        for _ in range(L.BAD_LIMIT):
+            self.assertTrue(flow.start("09012345678", "x"))
+            self._wait(flow, ("failed",))
+        self.assertFalse(flow.start("09012345678", "x"))            # 続けて間違えたら止める（アカウントのロック防止）
+        self.assertGreater(flow.locked_minutes(), 0)
+
+        class NoLink(Exception):
+            code, message = "bad_otp", "リンクを貼ってください"
+
+        def mint(phone, password, ask):
+            if not ask():
+                raise NoLink
+            return {}
+        flow = L.Flow(mint=mint, store_fn=lambda out: {"ok": True})
+        flow.start("09012345678", "x")
+        self._wait(flow, ("sms",))
+        self.assertTrue(flow.cancel())
+        self.assertEqual(self._wait(flow, ("failed",)), "failed")
+        self.assertIn("やめました", flow.message)
+        self.assertTrue(flow.start("09012345678", "x"))             # やめた後は、すぐやり直せる
+        self.assertEqual(L.clean_phone("０９０-1234 5678"), "09012345678")
+        self.assertEqual(L.clean_phone("+81 90 1234 5678"), "09012345678")
+
+    def test_store_keeps_old_connection_when_new_token_fails(self):
+        import payments
+        import paypay_gateway as PG
+
+        from discord_free import paypay_login as L
+        old = {"access_token": "OLD", "refresh_token": "R", "device_uuid": "D"}
+        written = []
+
+        async def verify():
+            return {"ok": False, "reason": "S0001"}
+        with patch.object(PG, "mobile_account", return_value=old), patch.object(PG, "set_mobile_account"), \
+                patch.object(PG, "mobile_verify", side_effect=verify), patch.object(PG, "_write_mobile", side_effect=written.append), \
+                patch.object(payments, "paypay_billing", return_value=True), patch.object(L.time, "sleep"):
+            res = L.store({"access_token": "a", "refresh_token": "r", "device_uuid": "d"})
+        self.assertFalse(res["ok"])
+        self.assertEqual(written, [old])                               # 前の接続に戻す
+
     def test_sms_link_shape(self):
         from discord_free import paypay_login as L
         self.assertFalse(L.link_ok("123456"))
