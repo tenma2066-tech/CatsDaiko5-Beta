@@ -43,6 +43,8 @@ def section_text(kind: str, bot) -> str:
         on = [label for flag, label in (("lock_public", "🔒 書き込み禁止"), ("verify_gate", "🔐 未認証の人に隠す"))
               if bot.settings.get(flag)]
         return head + "チャンネルの書き込み・見え方と、パネルの更新。\nいま：" + ("・".join(on) if on else "どちらもオフ")
+    if kind == "admin_prices":
+        return head + "料金・セール・最低購入額・割引・無料のルールを変える（変えたらパネルの表示も自動で変わる）。\n" + money_summary()
     key, ts = bot.support_status()
     return head + f"いまの対応状況：{support.status_line(key, ts)}\n下の段で切り替え（対応状況の表示とチケットのパネルにすぐ反映）。"
 
@@ -403,3 +405,213 @@ ACTIONS = {"jobs": _jobs, "recent": _recent, "sales": _sales, "pause": _pause, "
            "reset": _reset, "coupon": _coupon, "block": _block, "lock": _lock, "gate": _gate, "ungate": _ungate,
            "refresh": _refresh, "st_open": _status("open"), "st_slow": _status("slow"), "st_closed": _status("closed"),
            "state": _state}
+
+
+# ================================================================ 💴 料金・割引（5枚目）
+import payments  # noqa: E402
+
+PRICE_GROUPS = {"nyanko": "🐱 にゃんこ", "tsum": "🟢 ツムツム", "puni": "👻 ぷにぷに", "other": "🎫 チケット・ソース"}
+DEFAULT_KYASH_OFF = 20
+
+
+def price_group(key: str) -> str:
+    if key.startswith("tsum_"):
+        return "tsum"
+    if key.startswith("puni_"):
+        return "puni"
+    if key.startswith(("ticket_", "source_")):
+        return "other"
+    return "nyanko"
+
+
+def apply_settings(settings) -> None:
+    """保存してある無料のルール・Kyash 払いの割引を、起動時に反映する。"""
+    v = settings.get("free_max")
+    if isinstance(v, int) and 0 <= v <= 100000:
+        core.FREE_MAX = v
+    off = settings.get("kyash_off_pct")
+    if isinstance(off, int) and 0 <= off <= 90:
+        payments.PAYPAY_OFF_PCT = off
+
+
+def prices_text(A) -> str:
+    from pricing import PRICE_LABELS
+    out = []
+    for g, label in PRICE_GROUPS.items():
+        rows = [f"{PRICE_LABELS.get(k, k).split('：', 1)[-1]}　**{v:,}円**" for k, v in A.PRICES.items() if price_group(k) == g]
+        out.append(f"**{label}**\n" + "\n".join(f"・{r}" for r in rows))
+    return "\n\n".join(out)
+
+
+def money_summary() -> str:
+    s = admin_ops.sale()
+    sale = (f"🏷 セール **{s['pct']}%引き**（{'・'.join(SHOP_JA.get(x, x) for x in s['shops'])}・"
+            f"{datetime.datetime.fromtimestamp(s['until'], core.JST).strftime('%m/%d %H:%M')} まで）") if s else "🏷 セール：なし"
+    mins = {g: admin_ops.min_order(g) for g in core.GAMES}
+    mn = "・".join(f"{SHOP_JA[g]} {v:,}円〜" for g, v in mins.items() if v) or "なし"
+    off = payments.PAYPAY_OFF_PCT
+    return "\n".join([f"🎁 無料：{core.free_rule()}", f"💳 Kyash 払いの割引：**{off}%引き**" if off else "💳 Kyash 払いの割引：なし",
+                      sale, f"🛒 最低購入額：{mn}"])
+
+
+class PricesView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+        _btn(self, "📋 料金表", "free:adm:price:list", "price_list", discord.ButtonStyle.primary, row=0)
+        _btn(self, "✏️ 料金を変える", "free:adm:price:edit", "price_edit", discord.ButtonStyle.success, row=0)
+        _btn(self, "🏷 セール", "free:adm:price:sale", "price_sale", row=1)
+        _btn(self, "🛒 最低購入額", "free:adm:price:min", "price_min", row=1)
+        _btn(self, "💳 Kyash払いの割引", "free:adm:price:off", "price_off", row=1)
+        _btn(self, "🎁 無料のルール", "free:adm:price:free", "price_free", row=2)
+
+
+class PriceEditView(discord.ui.View):
+    """料金を変える：部門 → メニュー → 新しい料金（押した人にだけ見える）。"""
+
+    def __init__(self, A, group: str | None = None):
+        super().__init__(timeout=600)
+        from pricing import PRICE_LABELS
+        self.A = A
+        if group is None:
+            sel = discord.ui.Select(placeholder="どの部門の料金を変えますか？",
+                                    options=[discord.SelectOption(label=v, value=k) for k, v in PRICE_GROUPS.items()])
+
+            async def pick_group(ia: discord.Interaction):
+                if not _guard(ia):
+                    return await ia.response.send_message(DENIED, ephemeral=True)
+                await ia.response.edit_message(content=f"{PRICE_GROUPS[sel.values[0]]}：変えるメニューを選んでください。",
+                                               view=PriceEditView(self.A, sel.values[0]))
+            sel.callback = pick_group
+        else:
+            keys = [k for k in A.PRICES if price_group(k) == group][:25]
+            sel = discord.ui.Select(placeholder="変えるメニュー", options=[
+                discord.SelectOption(label=PRICE_LABELS.get(k, k).split("：", 1)[-1][:100], value=k,
+                                     description=f"いま {A.PRICES[k]:,}円") for k in keys])
+
+            async def pick_item(ia: discord.Interaction):
+                if not _guard(ia):
+                    return await ia.response.send_message(DENIED, ephemeral=True)
+                await ia.response.send_modal(PriceModal(self.A, sel.values[0]))
+            sel.callback = pick_item
+        self.add_item(sel)
+
+
+class PriceModal(discord.ui.Modal, title="料金を変える"):
+    def __init__(self, A, key: str):
+        super().__init__()
+        from pricing import PRICE_LABELS
+        self.A, self.key = A, key
+        self.yen = discord.ui.TextInput(label=f"{PRICE_LABELS.get(key, key)}（円）"[:45], default=str(A.PRICES[key]), max_length=6)
+        self.add_item(self.yen)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        from pricing import PRICE_LABELS
+        raw = str(self.yen.value).strip().replace(",", "")
+        before = self.A.PRICES[self.key]
+        try:
+            self.A._save_prices({self.key: raw})   # お店の本体と同じ保存（1〜100,000円・prices.json）。次の注文から反映
+        except (ValueError, OSError) as exc:
+            return await _send(interaction, f"⚠️ {exc}")
+        await _send(interaction, f"✏️ 「{PRICE_LABELS.get(self.key, self.key)}」を **{before:,}円 → {self.A.PRICES[self.key]:,}円** にしました。"
+                                 "これからの新しい注文から反映されます（作成済みの注文の金額は変わりません）。")
+        await interaction.client.refresh_panels({"shop", "admin_prices", "qa"})
+
+
+class SaleModal(discord.ui.Modal, title="セール"):
+    pct = discord.ui.TextInput(label="割引（1〜50 %。0 でセールを終える）", max_length=2, default="10")
+    hours = discord.ui.TextInput(label="期間（時間。1〜2160）", max_length=4, default="24")
+    shops = discord.ui.TextInput(label="対象（にゃんこ・ツムツム・ぷにぷに）", max_length=30, default="にゃんこ,ツムツム,ぷにぷに")
+    label = discord.ui.TextInput(label="セールの名前（任意）", required=False, max_length=40)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        names = {"にゃんこ": "nyanko", "ツムツム": "tsum", "ツム": "tsum", "ぷにぷに": "puni", "ぷに": "puni"}
+        shops = [v for k, v in names.items() if k in str(self.shops.value)]
+        try:
+            admin_ops.set_sale(str(self.pct.value).strip(), str(self.hours.value).strip(), shops, str(self.label.value or ""))
+        except ValueError as exc:
+            return await _send(interaction, f"⚠️ {exc}")
+        s = admin_ops.sale()
+        await _send(interaction, "🏷 セールを終えました。" if not s else
+                    f"🏷 セールを始めました：**{s['pct']}%引き**（{'・'.join(SHOP_JA[x] for x in s['shops'])}）。Kyash で払う注文の金額から割り引きます。")
+        await interaction.client.refresh_panels({"admin_prices"})
+
+
+class MinOrderModal(discord.ui.Modal, title="最低購入額（0 でなし）"):
+    def __init__(self):
+        super().__init__()
+        self.boxes = {}
+        for g in core.GAMES:
+            box = discord.ui.TextInput(label=f"{core.GAME_LABELS[g]}（円）", max_length=6, default=str(admin_ops.min_order(g)))
+            self.add_item(box)
+            self.boxes[g] = box
+
+    async def on_submit(self, interaction: discord.Interaction):
+        try:
+            out = admin_ops.set_min_order({g: str(b.value) for g, b in self.boxes.items()})
+        except ValueError as exc:
+            return await _send(interaction, f"⚠️ {exc}")
+        await _send(interaction, "🛒 最低購入額：" + ("・".join(f"{SHOP_JA[g]} {v:,}円〜" for g, v in out.items() if v) or "なし")
+                    + "\n（クーポンを使う前の金額で比べます。無料クーポン・期間チケットの注文は対象外）")
+        await interaction.client.refresh_panels({"admin_prices"})
+
+
+class OffModal(discord.ui.Modal, title="Kyash 払いの割引"):
+    def __init__(self):
+        super().__init__()
+        self.pct = discord.ui.TextInput(label="割引（0〜90 %。0 で割引なし）", max_length=2, default=str(payments.PAYPAY_OFF_PCT))
+        self.add_item(self.pct)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        raw = str(self.pct.value).strip()
+        if not raw.isdigit() or not 0 <= int(raw) <= 90:
+            return await _send(interaction, "⚠️ 0〜90 の数字で入れてください。")
+        payments.PAYPAY_OFF_PCT = int(raw)
+        interaction.client.settings.set("kyash_off_pct", int(raw))
+        await _send(interaction, f"💳 Kyash 払いの割引を **{raw}%** にしました。" if int(raw) else "💳 Kyash 払いの割引をなくしました。")
+        await interaction.client.refresh_panels({"admin_prices"})
+
+
+class FreeRuleModal(discord.ui.Modal, title="無料のルール"):
+    def __init__(self):
+        super().__init__()
+        self.yen = discord.ui.TextInput(label="この金額以内の注文を1日1回無料（円。0 でお休み）", max_length=6, default=str(core.FREE_MAX))
+        self.add_item(self.yen)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        raw = str(self.yen.value).strip().replace(",", "")
+        if not raw.isdigit() or not 0 <= int(raw) <= 100000:
+            return await _send(interaction, "⚠️ 0〜100,000 の数字で入れてください。")
+        core.FREE_MAX = int(raw)
+        interaction.client.settings.set("free_max", int(raw))
+        await _send(interaction, f"🎁 無料のルールを「{core.free_rule()}」にしました。パネル・利用規約・AI の説明も、この内容に変わります。")
+        await interaction.client.refresh_panels(set(core.GAMES) | {"admin_prices", "qa"})
+
+
+async def _price_list(ia):
+    await _send(ia, prices_text(ia.client.free.A), title="📋 料金表（いまの料金）")
+
+
+async def _price_edit(ia):
+    await _send(ia, "どの部門の料金を変えますか？", view=PriceEditView(ia.client.free.A))
+
+
+async def _price_sale(ia):
+    await ia.response.send_modal(SaleModal())
+
+
+async def _price_min(ia):
+    await ia.response.send_modal(MinOrderModal())
+
+
+async def _price_off(ia):
+    await ia.response.send_modal(OffModal())
+
+
+async def _price_free(ia):
+    await ia.response.send_modal(FreeRuleModal())
+
+
+TITLES["admin_prices"] = "💴 料金・割引"
+VIEWS["admin_prices"] = PricesView
+ACTIONS.update({"price_list": _price_list, "price_edit": _price_edit, "price_sale": _price_sale, "price_min": _price_min,
+                "price_off": _price_off, "price_free": _price_free})

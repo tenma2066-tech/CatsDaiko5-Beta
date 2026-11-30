@@ -250,8 +250,8 @@ class TermsAndSupport(unittest.TestCase):
         self.assertTrue(all(len(p) <= 4096 for p in parts))                 # 説明欄の上限
         self.assertLessEqual(len(parts), 10)                                 # 1回に出せる埋め込みは10個まで
         self.assertLess(sum(map(len, parts)) + len(terms.TITLE) + len(terms.UPDATED), 6000)   # 合計6000文字まで
-        self.assertEqual("\n\n".join(parts), terms.BODY)                   # 1文字も落とさない
-        self.assertIn("チケット", terms.BODY)                                 # お問い合わせはチケットへ
+        self.assertEqual("\n\n".join(parts), terms.body())                   # 1文字も落とさない
+        self.assertIn("チケット", terms.body())                                 # お問い合わせはチケットへ
 
     def test_ticket_store_and_settings(self):
         from discord_free import support
@@ -1038,6 +1038,129 @@ class AdminPanels(unittest.TestCase):
             y = ia(U2)
             await B.FreeBot.begin(self.bot, y, "tsum")
             self.assertIn("一時停止", y.response.send_message.await_args.args[0])
+        asyncio.run(run())
+
+
+class PricesPanel(unittest.TestCase):
+    """💴 料金・割引（管理パネル5枚目）。"""
+
+    def setUp(self):
+        import payments
+        self.tmp = tempfile.TemporaryDirectory()
+        self.saved = (dict(A.PRICES), core.FREE_MAX, payments.PAYPAY_OFF_PCT)
+        self.p = [patch.object(G, "_LEDGER_FILE", Path(self.tmp.name) / "ledger.sqlite3"),
+                  patch.object(A, "_PRICES_FILE", os.path.join(self.tmp.name, "prices.json")),
+                  patch.dict(os.environ, {"PAYPAY_DATA_DIR": self.tmp.name})]
+        for x in self.p:
+            x.start()
+
+    def tearDown(self):
+        import payments
+        for x in reversed(self.p):
+            x.stop()
+        A.PRICES.clear()
+        A.PRICES.update(self.saved[0])
+        core.FREE_MAX, payments.PAYPAY_OFF_PCT = self.saved[1], self.saved[2]
+        self.tmp.cleanup()
+
+    def _ia(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from discord_free import support
+        client = SimpleNamespace(settings=support.Settings(os.path.join(self.tmp.name, "s.json")), refresh_panels=AsyncMock(),
+                                 free=SimpleNamespace(A=A), cfg=SimpleNamespace(owners={OWNER}))
+        return SimpleNamespace(user=SimpleNamespace(id=OWNER), client=client,
+                               response=SimpleNamespace(send_message=AsyncMock(), is_done=lambda: False))
+
+    def test_price_change_uses_shop_save_and_validation(self):
+        import asyncio
+
+        from discord_free import admin
+
+        async def run():
+            m = admin.PriceModal(A, "tsum_box")
+            m.yen._value = "150"
+            ia = self._ia()
+            await m.on_submit(ia)
+            self.assertEqual(A.PRICES["tsum_box"], 150)
+            self.assertIn("→ 150円", ia.response.send_message.await_args.args[0])
+            self.assertTrue(os.path.exists(A._PRICES_FILE))                         # お店と同じ prices.json に保存
+            m.yen._value = "0"
+            bad = self._ia()
+            await m.on_submit(bad)
+            self.assertIn("1〜100,000", bad.response.send_message.await_args.args[0])  # お店と同じ検査
+            self.assertEqual(A.PRICES["tsum_box"], 150)
+        asyncio.run(run())
+        self.assertEqual(core.Free(A, core.DailyStore(os.path.join(self.tmp.name, "f.json"))).price(
+            core.tsum_body("line", ["tsum_box"], "a@b.jp", "p")), 150)              # 金額の計算にもすぐ効く
+
+    def test_discount_free_rule_and_settings(self):
+        import asyncio
+
+        import payments
+
+        from discord_free import admin, terms
+
+        async def run():
+            ia = self._ia()
+            off = admin.OffModal()
+            off.pct._value = "0"
+            await off.on_submit(ia)
+            self.assertEqual(payments.PAYPAY_OFF_PCT, 0)
+            fr = admin.FreeRuleModal()
+            fr.yen._value = "200"
+            await fr.on_submit(ia)
+            self.assertEqual(core.FREE_MAX, 200)
+            self.assertIn("200円以内", terms.body())                                 # 規約も変わる
+            core.FREE_MAX, payments.PAYPAY_OFF_PCT = 100, 20
+            admin.apply_settings(ia.client.settings)                                 # 再起動しても戻る
+            self.assertEqual((core.FREE_MAX, payments.PAYPAY_OFF_PCT), (200, 0))
+            fr.yen._value = "0"
+            await fr.on_submit(ia)
+            self.assertIn("お休み", core.free_rule())
+            self.assertIn("すべての注文が有料", terms.body())
+            f = core.Free(A, core.DailyStore(os.path.join(self.tmp.name, "f.json")))
+            self.assertFalse(f.free_eligible(U1, 0))                                 # お休み中は無料にならない
+        asyncio.run(run())
+
+    def test_sale_and_min_order(self):
+        import asyncio
+
+        import admin_ops
+
+        from discord_free import admin
+
+        async def run():
+            sm = admin.SaleModal()
+            sm.pct._value, sm.hours._value, sm.shops._value, sm.label._value = "15", "24", "ツムツム、ぷに", "冬"
+            await sm.on_submit(self._ia())
+            self.assertEqual((admin_ops.sale_pct("tsum"), admin_ops.sale_pct("puni"), admin_ops.sale_pct("nyanko")), (15, 15, 0))
+            mm = admin.MinOrderModal()
+            mm.boxes["nyanko"]._value = "300"
+            await mm.on_submit(self._ia())
+            self.assertEqual(admin_ops.min_order("nyanko"), 300)
+            s = admin.money_summary()
+            self.assertIn("15%引き", s)
+            self.assertIn("300円〜", s)
+            sm.pct._value = "0"
+            await sm.on_submit(self._ia())
+            self.assertIsNone(admin_ops.sale())
+        asyncio.run(run())
+
+    def test_price_list_and_edit_view(self):
+        import asyncio
+
+        from discord_free import admin
+        text = admin.prices_text(A)
+        for label in admin.PRICE_GROUPS.values():
+            self.assertIn(label, text)
+        self.assertEqual({admin.price_group(k) for k in A.PRICES}, set(admin.PRICE_GROUPS))
+
+        async def run():
+            for g in admin.PRICE_GROUPS:
+                opts = admin.PriceEditView(A, g).children[0].options
+                self.assertTrue(1 <= len(opts) <= 25, g)                          # 選択肢は25個まで
         asyncio.run(run())
 
 

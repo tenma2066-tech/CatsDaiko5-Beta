@@ -21,7 +21,7 @@ from discord_shop.shop import Shop
 from pricing import compute_amount, compute_puni_amount, compute_tsum_amount
 
 JST = ZoneInfo("Asia/Tokyo")
-FREE_MAX = 100          # これ以下の注文だけ、1日1回の無料の対象
+FREE_MAX = 100          # これ以下の注文だけ、1日1回の無料の対象（管理パネルで変えられる。0 で無料はお休み）
 FREE_COUPON_DAYS = 1    # 発行する無料クーポンの寿命（その場で使うので短くてよい）
 
 # メニュー（Discord で選べるもの。数値・文字の入力が要らないものに絞る）
@@ -32,6 +32,13 @@ PUNI_MENUS = ("puni_account", "puni_aged", "puni_deck", "puni_coin_gacha", "puni
 PUNI_SOLO_QTY = {"puni_account": 1, "puni_aged": 1}
 GAMES = ("nyanko", "tsum", "puni")
 GAME_LABELS = {"nyanko": "🐱 にゃんこ大戦争", "tsum": "🟢 ツムツム", "puni": "👻 ぷにぷに"}
+
+
+def free_rule() -> str:
+    """無料のルールの一文（パネル・規約・AI の説明で使う）。"""
+    if FREE_MAX <= 0:
+        return "いまは無料枠はお休みしています（すべて Kyash でのお支払い）"
+    return f"合計{FREE_MAX:,}円以内の注文は、1人1日1回まで無料"
 
 
 def today() -> str:
@@ -85,7 +92,7 @@ class DailyStore:
             return [u for u, d in self._data.items() if d == today()]
 
 
-ADMIN_KINDS = ("admin_orders", "admin_users", "admin_server", "admin_info")   # 管理パネル（同じチャンネルに4枚まとめて置く）
+ADMIN_KINDS = ("admin_orders", "admin_users", "admin_server", "admin_info", "admin_prices")   # 管理パネル（同じチャンネルに4枚まとめて置く）
 PANEL_KINDS = GAMES + ("ticket", "admin", "status", "shop", "record", "verify", "qa") + ADMIN_KINDS   # "admin" は前の1枚（起動時に4枚へ置き換える）
 
 
@@ -303,7 +310,7 @@ class Free:
     def free_eligible(self, user_id: int, amount: int) -> bool:
         if self.unlimited(user_id):     # 管理者：金額・回数に関係なく、いつでも無料
             return True
-        return amount <= FREE_MAX and not self.store.used_today(user_id)
+        return FREE_MAX > 0 and amount <= FREE_MAX and not self.store.used_today(user_id)
 
     # 無料で実行する：1日の1回を使う → 無料クーポンを発行して実行（/run は1回だけ）。
     def run_free(self, user_id: int, body: dict) -> tuple[str | None, str]:

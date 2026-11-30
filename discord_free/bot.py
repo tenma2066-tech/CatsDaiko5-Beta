@@ -50,7 +50,7 @@ def panel_text(game: str, kyash_ready: bool) -> str:
             else "・それを超える注文・2回目以降は Kyash での支払い（準備中）")
     return (f"## {core.GAME_LABELS[game]}｜代行\n"
             "「🎮 注文する」を押すと、**あなたにしか見えない画面**でメニューを選べます（スレッドは作りません）。\n"
-            "・**100円以内の注文は、1人1日1回まで無料**（日本時間0時に戻ります）\n"
+            f"・**{core.free_rule()}**" + ("（日本時間0時に戻ります）\n" if core.FREE_MAX > 0 else "\n") +
             f"{paid}\n"
             "・引継ぎコードやパスワードは、あなたにしか見えない形でやり取りします\n"
             "・進み具合は「🔄 自分の状況」で確認できます\n"
@@ -660,6 +660,7 @@ class FreeBot(discord.Client):
         super().__init__(intents=discord.Intents.default())
         self.free, self.cfg, self.panels = free, cfg, panels
         self.tickets, self.settings = tickets, settings
+        admin.apply_settings(settings)   # 管理パネルで変えた無料のルール・Kyash 払いの割引
         self.tree = app_commands.CommandTree(self)
         self.active: dict[int, tuple[str, str]] = {}   # 利用者 → ("job"|"order", ID)（同一セッション中のみ）
         self.free_jobs: dict[str, int] = {}            # 無料で始めたジョブ → 利用者
@@ -707,8 +708,8 @@ class FreeBot(discord.Client):
             await self._drop_old_admin(ch)
             results = [await self._place(ch, kind) for kind in core.ADMIN_KINDS]
             await interaction.followup.send(
-                f"管理パネル4枚を{'最新にしました' if all(r == 'updated' for r in results) else '置きました'}"
-                "（注文・売上／お客さん／サーバー／対応状況・システム）。これからは再起動のたびに自動で最新になります。\n"
+                f"管理パネル{len(results)}枚を{'最新にしました' if all(r == 'updated' for r in results) else '置きました'}"
+                f"（{'／'.join(admin.TITLES[k] for k in core.ADMIN_KINDS)}）。これからは再起動のたびに自動で最新になります。\n"
                 "⚠️ 管理者用の非公開チャンネルに置いてください（ボタンは管理者しか押せませんが、中身は見えます）。", ephemeral=True)
 
         @self.tree.command(name="qa-setup", description="お問い合わせ（AIがすぐ答える）パネルを、いまのチャンネルに置く（管理者だけ）")
@@ -861,6 +862,24 @@ class FreeBot(discord.Client):
                 self.panels.drop(key)
             except discord.HTTPException:
                 log.exception("free: panel refresh failed (%s)", key)
+        # 管理パネルが増えたとき（例：5枚目の料金・割引）、すでに管理パネルがあるチャンネルに足りない分を置く
+        if not kinds or set(kinds) & set(core.ADMIN_KINDS):
+            have: dict[int, set] = {}
+            for _k, cid, _m, kind in self.panels.entries():
+                if kind in core.ADMIN_KINDS:
+                    have.setdefault(cid, set()).add(kind)
+            for cid, got in have.items():
+                missing = [k for k in core.ADMIN_KINDS if k not in got]
+                if not missing:
+                    continue
+                try:
+                    ch = self.get_channel(cid) or await self.fetch_channel(cid)
+                    for k in missing:
+                        await self._place(ch, k, ready)
+                        done += 1
+                    log.warning("free: 管理パネルを追加しました（%s）", "・".join(missing))
+                except discord.HTTPException:
+                    log.exception("free: admin panel add failed (%s)", cid)
         log.warning("free: パネル %d 件を最新にしました", done)
         return done
 
@@ -1161,7 +1180,8 @@ class FreeBot(discord.Client):
         if not q.ok:
             return await interaction.followup.send(f"⚠️ {q.error}\n選び直してお試しください。", ephemeral=True)
         await interaction.followup.send(
-            f"💳 この注文は **{q.amount:,}円** です（今日の無料は対象外）。\n"
+            (f"💳 この注文は 通常 {amount:,}円 → **{q.amount:,}円**（割引後）です（今日の無料は対象外）。\n" if q.amount < amount else
+             f"💳 この注文は **{q.amount:,}円** です（今日の無料は対象外）。\n") +
             f"**お支払いの手順**\n"
             f"1. Kyash で **{q.amount:,}円ちょうど** の**送金リンク**を作ります（請求リンクではありません）。\n"
             f"2. 下の「💳 Kyashで支払う」を押して、リンク（https://kyash.me/payments/…）を貼ってください。\n"

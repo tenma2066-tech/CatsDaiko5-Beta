@@ -34,6 +34,11 @@ def _menu_prices(A) -> str:
             f"ツムツム：{tsum}\nぷにぷに：{puni}")
 
 
+def _money() -> str:
+    from discord_free import admin
+    return admin.money_summary().replace("**", "") + "\n  Kyash 払いの割引・セールは、確認画面の金額にもう入っている（割引後の金額ちょうどの送金リンクを作る）。"
+
+
 def system_prompt(A) -> str:
     from pricing import SUPPORT_COUPON_PCT, SUPPORT_MAX, SUPPORT_MIN, TICKET_MAX_DAYS, TICKET_ONCE_DAYS, ticket_period_price
     P = A.PRICES
@@ -52,7 +57,7 @@ def system_prompt(A) -> str:
 【お店の仕組み（Discord）】
 - 注文は各ゲームのチャンネルのパネルから。「🎮 注文する」を押すと、本人にしか見えない画面でメニューを選べる（専用のスレッドは作らない）。
   ゲームは にゃんこ大戦争・LINE：ディズニー ツムツム・妖怪ウォッチ ぷにぷに の3つ。
-- 料金：合計100円以内の注文は、1人1日1回まで無料（日本時間0時に回数が戻る）。それを超える注文や、その日2回目以降は Kyash で支払う。
+- 料金：{core.free_rule()}（日本時間0時に回数が戻る）。それを超える注文や、その日2回目以降は Kyash で支払う。
   無料で始めて、エラーで何も受け取れなかった回は数えない。
 - Kyash の支払い：確認画面の金額ちょうどの Kyash 送金リンク（https://kyash.me/payments/…）を作り、「💳 Kyashで支払う」に貼る。
   入金が確認できると自動で実行が始まる。送り直し・作り直しは二重払いになるのでしない。注文は30分で期限切れ。
@@ -72,8 +77,10 @@ def system_prompt(A) -> str:
   「🆕 新規アカウントで」。「🐾 キャラを個別に解放」でキャラを名前か番号で指定し、レベル・＋値・形態・本能もまとめて指定できる。
 - ツムツム：アカウントは「メールアドレスでログイン（LINE に登録したメール）」「引き継ぎ番号」「新しいゲストアカウント」の3つ。
 - ぷにぷに：メールアドレスでログイン（LEVEL5 ID）か、アカウント作成・久垢作成（入力なし・1件）。
-- 選べるメニューと料金：
+- 選べるメニューと料金（割引前）：
 {_menu_prices(A)}
+- 割引など（いまの設定）：
+{_money()}
 - ツムツムの「メダル指定」は、選ぶと入力フォームにメダルの枚数（1〜1億枚）の欄が出る。料金は枚数に関係なく1件分。
 - Discord で選べないメニュー（イベントステージの個別指定・アイテムの数量の指定・ツムのコイン枚数指定・ぷにの周回など）は、いまは受け付けていない。
 - 前の Web のお店は閉じた。新しい注文は Discord だけ。
@@ -87,7 +94,7 @@ def status_text(free, uid: int, active) -> str:
     if free.unlimited(uid):
         lines.append("この人は管理者（いつでも無料）。")
     else:
-        lines.append("今日の無料：" + ("もう使った（100円以内でも Kyash 支払いになる）" if free.store.used_today(uid) else "まだ使える"))
+        lines.append("今日の無料：" + (f"もう使った（{core.FREE_MAX}円以内でも Kyash 支払いになる）" if free.store.used_today(uid) else "まだ使える"))
     if active:
         kind, ident = active
         if kind == "job":
