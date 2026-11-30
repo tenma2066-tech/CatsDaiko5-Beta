@@ -1,5 +1,6 @@
 """Discord の無料代行（discord_free.core）のテスト。お店のアプリの /run・/status を本物で通し、実行（別プロセス）だけ偽物にする。"""
 import os
+import time
 import stat
 import tempfile
 import unittest
@@ -1379,6 +1380,52 @@ class PayPayBilling(unittest.TestCase):
         self.assertIn("80日", text)
         self.assertNotIn("SECRETTOKEN", text)
         self.assertIn("admin_paypay", core.ADMIN_KINDS)
+
+
+class PayPayLoginFlow(unittest.TestCase):
+    """管理パネルからのログイン：SMS のリンクで止まり、渡すと取り込みまで進む。"""
+
+    def _wait(self, flow, want, secs=3):
+        end = time.time() + secs
+        while flow.state not in want and time.time() < end:
+            time.sleep(0.02)
+        return flow.state
+
+    def test_sms_then_done_and_failures(self):
+        from discord_free import paypay_login as L
+        seen = {}
+
+        def mint(phone, password, ask):
+            seen["link"] = ask()
+            return {"access_token": "a", "refresh_token": "r", "device_uuid": "d"}
+        flow = L.Flow(mint=mint, store_fn=lambda out: {"ok": True, "balance": 1234})
+        self.assertFalse(flow.give("x"))                          # 始める前は受け取らない
+        self.assertTrue(flow.start("09012345678", "pw"))
+        self.assertEqual(self._wait(flow, ("sms",)), "sms")
+        self.assertFalse(flow.start("09012345678", "pw"))         # 途中の二重開始はしない
+        self.assertTrue(flow.give("LINK"))
+        self.assertEqual(self._wait(flow, ("done", "failed")), "done")
+        self.assertEqual((seen["link"], flow.balance), ("LINK", 1234))
+
+        class Boom(Exception):
+            message = "パスワードが違います。"
+
+        def bad(phone, password, ask):
+            raise Boom
+        flow = L.Flow(mint=bad, store_fn=lambda out: {"ok": True})
+        flow.start("09012345678", "pw")
+        self.assertEqual(self._wait(flow, ("failed",)), "failed")
+        self.assertIn("パスワード", flow.message)
+        flow = L.Flow(mint=lambda p, w, ask: {}, store_fn=lambda out: {"ok": False, "reason": "S0001"})
+        flow.start("09012345678", "pw")
+        self.assertEqual(self._wait(flow, ("failed",)), "failed")
+        self.assertIn("S0001", flow.message)
+
+    def test_sms_link_shape(self):
+        from discord_free import paypay_login as L
+        self.assertFalse(L.link_ok("123456"))
+        self.assertFalse(L.link_ok(""))
+        self.assertTrue(L.link_ok("https://www.paypay.ne.jp/portal/oauth2/l?id=AbCd1234efgh"))
 
 
 if __name__ == "__main__":

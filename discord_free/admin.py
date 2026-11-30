@@ -753,7 +753,7 @@ def paypay_summary() -> str:
         life = f"・トークンの残り **{st['days_left']}日**" if st.get("days_left") is not None else ""
         conn = f"🔌 接続：**あり**（最後の更新 {_ago(st.get('refreshed_at') or st.get('imported_at'))}{life}）"
     else:
-        conn = "🔌 接続：**なし**（Mac で接続する手順が必要。Claude に「PayPay 接続して」と頼んでください）"
+        conn = "🔌 接続：**なし**（下の「🔑 PayPayに接続（ログイン）」から接続できます）"
     on = payments.paypay_billing() and payments.switches().get("paypay")
     recv = ("✅ 受付：**オン**（支払い画面に「🟥 PayPayで支払う」が出ます）" if on
             else "⛔ 受付：**オフ**（お客さんには PayPay を出していません）")
@@ -781,6 +781,7 @@ class PayPayView(discord.ui.View):
         _btn(self, "📜 最近の取引", "free:adm:pp:hist", "pp_hist", discord.ButtonStyle.primary, row=0)
         _btn(self, "🔌 接続を確かめる", "free:adm:pp:check", "pp_check", row=0)
         _btn(self, "🔎 取引番号で照合", "free:adm:pp:find", "pp_find", row=1)
+        _btn(self, "🔑 PayPayに接続（ログイン）", "free:adm:pp:login", "pp_login", discord.ButtonStyle.primary, row=1)
         _btn(self, "✅ 受付をオン", "free:adm:pp:on", "pp_on", discord.ButtonStyle.success, row=2)
         _btn(self, "⛔ 受付をオフ", "free:adm:pp:off", "pp_off", discord.ButtonStyle.danger, row=2)
 
@@ -845,6 +846,72 @@ async def _pp_find(ia):
     await ia.response.send_modal(FindTxnModal())
 
 
+# ---- ログイン（電話番号＋パスワード → SMS のリンク → 取り込み）。全部このパネルの中で終わる
+from . import paypay_login  # noqa: E402
+
+
+async def _login_result(ia, state: str):
+    flow = paypay_login.FLOW
+    if state == "sms":
+        return await _send(ia, "📩 PayPay から、その電話番号に **SMS** が届きます。\n"
+                               "SMS の中の**リンクを長押ししてコピー**し（開かなくてOK）、下のボタンから貼ってください（10分以内）。",
+                           view=SmsView())
+    if state == "done":
+        bal = f"（残高 {flow.balance:,}円）" if isinstance(flow.balance, int) else ""
+        on = payments.paypay_billing()
+        await _send(ia, f"✅ PayPay に接続しました{bal}。\n"
+                        + ("受付はオンのままです。" if on else "お客さんに出すには、「✅ 受付をオン」を押してください。"))
+        return await ia.client.refresh_panels(set(core.GAMES) | {"admin_paypay", "admin_prices", "shop"})
+    if state == "failed":
+        return await _send(ia, f"⚠️ {flow.message}\nもう一度「🔑 PayPayに接続（ログイン）」からやり直せます（お金は動きません）。")
+    await _send(ia, "⏳ まだ処理中です。1分ほど待って「🔌 接続を確かめる」を押してください。")
+
+
+class LoginModal(discord.ui.Modal, title="PayPay に接続（ログイン）"):
+    phone = discord.ui.TextInput(label="PayPay の電話番号（例 09012345678）", min_length=10, max_length=13)
+    password = discord.ui.TextInput(label="PayPay のパスワード（保存しません）", max_length=256)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        phone = str(self.phone.value).replace("-", "").replace(" ", "")
+        if not paypay_login.FLOW.start(phone, str(self.password.value)):
+            return await _send(interaction, "⏳ いまログインの途中です。SMS のリンクを入れるか、10分待ってからやり直してください。",
+                               view=SmsView() if paypay_login.FLOW.state == "sms" else discord.utils.MISSING)
+        await _login_result(interaction, await paypay_login.FLOW.wait(150))
+
+
+class SmsModal(discord.ui.Modal, title="SMS のリンク"):
+    link = discord.ui.TextInput(label="SMS に届いたリンク（まるごと貼る）", style=discord.TextStyle.paragraph, max_length=600)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        text = str(self.link.value).strip()
+        if not paypay_login.link_ok(text):
+            return await _send(interaction, "⚠️ SMS のリンクの形ではないようです。数字のコードではなく、**リンクをまるごと**貼ってください。",
+                               view=SmsView())
+        if not paypay_login.FLOW.give(text):
+            return await _send(interaction, "⚠️ 期限が切れました。「🔑 PayPayに接続（ログイン）」からやり直してください。")
+        await _login_result(interaction, await paypay_login.FLOW.wait(120))
+
+
+class SmsView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=paypay_login.SMS_WAIT)
+
+    @discord.ui.button(label="📩 SMSのリンクを入れる", style=discord.ButtonStyle.success)
+    async def enter(self, interaction: discord.Interaction, _b):
+        if not _guard(interaction):
+            return await interaction.response.send_message(DENIED, ephemeral=True)
+        await interaction.response.send_modal(SmsModal())
+
+
+async def _pp_login(ia):
+    if paypay_login.FLOW.state == "sms":
+        return await _send(ia, "📩 SMS のリンク待ちです。下のボタンから貼ってください。", view=SmsView())
+    await ia.response.send_modal(LoginModal())
+
+
+ACTIONS["pp_login"] = _pp_login
 TITLES["admin_paypay"] = "🟥 PayPay"
 VIEWS["admin_paypay"] = PayPayView
 ACTIONS.update({"pp_bal": _pp_bal, "pp_hist": _pp_hist, "pp_check": _pp_check, "pp_on": _pp_on, "pp_off": _pp_off,
