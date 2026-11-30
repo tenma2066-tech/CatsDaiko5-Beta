@@ -307,8 +307,11 @@ def build_wizard(bot: "FreeBot", game: str) -> Wizard:
             menus, mode = v.picked("menus"), (v.picked("mode") or ["line"])[0]
             if not menus:
                 return await interaction.response.send_message("先にメニューを1つ以上選んでください。", ephemeral=True)
+            values = core.tsum_value_menus(menus)
             if core.tsum_needs_login(mode, menus):
-                return await interaction.response.send_modal(LoginModal(v, mode))
+                return await interaction.response.send_modal(LoginModal(v, mode, values))
+            if values:
+                return await interaction.response.send_modal(ValueModal(v, mode, values))
             await bot.quote_and_confirm(interaction, v, core.tsum_body(mode, menus))
 
         v.add_button("▶️ 次へ", discord.ButtonStyle.primary, go)
@@ -397,22 +400,64 @@ class CatModal(discord.ui.Modal, title="にゃんこ：キャラを個別に解�
             ephemeral=True)
 
 
+def _value_inputs(modal: discord.ui.Modal, values) -> dict:
+    """数量の入力欄（メダルの枚数など）をフォームに足す。範囲はお店と同じ。最大3つ（フォームは5項目まで）。"""
+    boxes = {}
+    for key in list(values)[:3]:
+        low, high = tsum_service.value_limits(key)
+        unit = tsum_service.MENUS[key].get("unit", "")
+        box = discord.ui.TextInput(label=f"{tsum_service.menu_label(key)}（{unit}数・{low:,}〜{high:,}）"[:45], max_length=15)
+        modal.add_item(box)
+        boxes[key] = box
+    return boxes
+
+
+def _read_values(boxes: dict) -> tuple[dict, str]:
+    qty = {}
+    for key, box in boxes.items():
+        low, high = tsum_service.value_limits(key)
+        n, err = core.parse_value(str(box.value), low, high)
+        if err:
+            return {}, f"「{tsum_service.menu_label(key)}」は {err}"
+        qty[key] = n
+    return qty, ""
+
+
 class LoginModal(discord.ui.Modal):
     login = discord.ui.TextInput(label="ログインID", max_length=160)
     password = discord.ui.TextInput(label="パスワード", max_length=160)
 
-    def __init__(self, v: Wizard, mode: str):
+    def __init__(self, v: Wizard, mode: str, values=()):
         super().__init__(title=("ツムツム" if v.game == "tsum" else "ぷにぷに") + "：ログイン")
         self.v, self.mode = v, mode
         self.login.label = "引き継ぎ番号" if (v.game == "tsum" and mode == "guest") else "メールアドレス"
+        self.boxes = _value_inputs(self, values) if v.game == "tsum" else {}
 
     async def on_submit(self, interaction: discord.Interaction):
         v = self.v
         if v.game == "tsum":
-            body = core.tsum_body(self.mode, v.picked("menus"), str(self.login.value), str(self.password.value))
+            qty, err = _read_values(self.boxes)
+            if err:
+                return await interaction.response.send_message(f"⚠️ {err}\nもう一度「▶️ 次へ」から入れてください。", ephemeral=True)
+            body = core.tsum_body(self.mode, v.picked("menus"), str(self.login.value), str(self.password.value), qty)
         else:
             body = core.puni_body(v.picked("menus"), str(self.login.value), str(self.password.value))
         await v.bot.quote_and_confirm(interaction, v, body)
+
+
+class ValueModal(discord.ui.Modal):
+    """ログインが要らない（新しいゲストアカウント）ときの、数量だけのフォーム。"""
+
+    def __init__(self, v: Wizard, mode: str, values):
+        super().__init__(title="ツムツム：数量")
+        self.v, self.mode = v, mode
+        self.boxes = _value_inputs(self, values)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        qty, err = _read_values(self.boxes)
+        if err:
+            return await interaction.response.send_message(f"⚠️ {err}\nもう一度「▶️ 次へ」から入れてください。", ephemeral=True)
+        await self.v.bot.quote_and_confirm(interaction, self.v, core.tsum_body(self.mode, self.v.picked("menus"), qty=qty))
 
 
 class CaptchaModal(discord.ui.Modal, title="画像認証"):
@@ -510,6 +555,12 @@ class KyashLinkModal(discord.ui.Modal, title="Kyash の送金リンク"):
 
     async def on_submit(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True, thinking=True)
+        if not core.kyash_link_ok(str(self.link.value)):   # 送金リンク以外（請求リンク・プロフィールの URL など）はお店に送らない
+            return await interaction.followup.send(
+                "⚠️ これは Kyash の「**送金リンク**」ではないようです。\n"
+                "Kyash アプリで、お支払い金額ちょうどの**送金リンク**を作って、`https://kyash.me/payments/…` の形のリンクを貼ってください。\n"
+                "（「請求リンク」・プロフィールの URL・PayPay のリンクは使えません）",
+                ephemeral=True, view=PayView(self.bot, self.order, self.amount, self.body))
         kind, job, msg, data = await asyncio.to_thread(self.bot.free.pay, interaction.user.id, self.order, str(self.link.value))
         uid = interaction.user.id
         if kind == "done" and data.get("result"):   # チケット・支援・ソース：その場でお渡し
@@ -728,7 +779,7 @@ class FreeBot(discord.Client):
         label = dict(BUY_ITEMS)[key]
         await interaction.followup.send(
             f"🛒 **{label}**：**{created.amount:,}円**\n"
-            f"1. Kyash で **{created.amount:,}円ちょうど** の送金リンクを作ります。\n"
+            f"1. Kyash で **{created.amount:,}円ちょうど** の**送金リンク**を作ります（請求リンクではありません）。\n"
             "2. 下の「💳 Kyashで支払う」を押して、リンク（https://kyash.me/payments/…）を貼ってください。\n"
             "3. 入金を確認でき次第、ここでお渡しします（あなたにしか見えません）。\n"
             "⚠️ 送り直し・作り直しはしないでください（二重払いになります）。30分以内にお願いします。",
@@ -955,7 +1006,7 @@ class FreeBot(discord.Client):
         await interaction.followup.send(
             f"💳 この注文は **{q.amount:,}円** です（今日の無料は対象外）。\n"
             f"**お支払いの手順**\n"
-            f"1. Kyash で **{q.amount:,}円ちょうど** の送金リンクを作ります。\n"
+            f"1. Kyash で **{q.amount:,}円ちょうど** の**送金リンク**を作ります（請求リンクではありません）。\n"
             f"2. 下の「💳 Kyashで支払う」を押して、リンク（https://kyash.me/payments/…）を貼ってください。\n"
             f"3. 入金を確認でき次第、自動で実行します。\n"
             f"⚠️ 送り直し・作り直しはしないでください（二重払いになります）。30分以内にお願いします。",

@@ -286,6 +286,21 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-11-30（ツムツムのメダル指定・Kyash の送金リンク以外を受け付けない案内）
+
+- **ツムツムの「メダル指定」**（枚数を入れるメニュー）を Discord に追加。選ぶとログインのフォームに「メダル指定（枚数・1〜1億）」欄が増える
+  （新しいゲストアカウントのときは枚数だけのフォーム）。全角数字・カンマ可、漢数字の単位は不可。範囲はお店の `tsum_service.value_limits`、
+  最終の検査はお店の `/run`（validate_order）。料金は枚数に関係なく1件分（pricing.compute_tsum_amount）。数量欄の仕組みは
+  `core.tsum_value_menus`／`bot._value_inputs` で汎用にしてあるので、コイン・スコア指定なども同じ形で足せる。
+- **Kyash のリンクの間違い**：オーナーの報告「Kyash の請求リンクが 404」を調べたところ、20円の注文で貼られたリンクに `kyash.me/` が
+  含まれておらず、PayPay のリンクとして扱われ「受取側の PayPay 未接続（login_required）」で止まっていた（Mac は PayPay 未接続）。
+  お店が受け取れるのは Kyash の**送金リンク**（`https://kyash.me/payments/…`）だけで、請求リンク・プロフィールの URL は不可。
+  → 貼られたリンクが送金リンクでなければ、お店に送らずに「送金リンクを貼ってください」と案内する（`core.kyash_link_ok`）。
+  支払い画面の手順と AI のお問い合わせの説明文にも「請求リンクではない」と明記。
+  ※同じ日に Kyash 払いの注文（220円）は正常に完了している。「利用者情報」で何を見たかはオーナーに確認中。
+- テスト：`test_discord_free.py` 72件。
+- ファイル：`discord_free/core.py`・`discord_free/bot.py`・`discord_free/qa.py`、`test_discord_free.py`。
+
 ### 2026-11-30（お問い合わせ（AI）：鍵を設定して稼働）
 
 - ワークスペース内で作った通常の API キー（sk-ant-api03-）をオーナーにもらい、`~/.catsdaiko5.env` の ANTHROPIC_API_KEY に設定

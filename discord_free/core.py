@@ -26,7 +26,7 @@ FREE_COUPON_DAYS = 1    # 発行する無料クーポンの寿命（その場で
 
 # メニュー（Discord で選べるもの。数値・文字の入力が要らないものに絞る）
 TSUM_MENUS = ("tsum_coin_max", "tsum_tsum_lv", "tsum_all_lv", "tsum_box", "tsum_premium", "tsum_pickup",
-              "tsum_score_max", "tsum_medal_max", "tsum_level_max", "tsum_guest_create")
+              "tsum_score_max", "tsum_medal", "tsum_medal_max", "tsum_level_max", "tsum_guest_create")
 PUNI_MENUS = ("puni_account", "puni_aged", "puni_deck", "puni_coin_gacha", "puni_coin_gacha_normal",
               "puni_missions", "puni_presents", "puni_level_open")
 PUNI_SOLO_QTY = {"puni_account": 1, "puni_aged": 1}
@@ -176,11 +176,36 @@ def resolve_cats(text: str, catalog: list, parse_numbers) -> tuple[list[int], li
     return out, unknown
 
 
-def tsum_body(mode: str, menus, login="", password="") -> dict:
+def tsum_body(mode: str, menus, login="", password="", qty=None) -> dict:
     menus = [m for m in menus if m in TSUM_MENUS]
     if "tsum_guest_create" in menus:
         menus, mode = ["tsum_guest_create"], "new"
-    return {"tsum": {"mode": mode, "login": login.strip(), "password": password, "menus": menus, "qty": {}}}
+    qty = {k: v for k, v in (qty or {}).items() if k in menus}
+    return {"tsum": {"mode": mode, "login": login.strip(), "password": password, "menus": menus, "qty": qty}}
+
+
+def tsum_value_menus(menus) -> list[str]:
+    """数量の入力が要るメニュー（メダル指定など）。範囲はお店の tsum_service.value_limits と同じ。"""
+    import tsum_service
+    return [m for m in menus if m in TSUM_MENUS and tsum_service.value_limits(m)]
+
+
+def parse_value(raw: str, low: int, high: int) -> tuple[int | None, str]:
+    """「１,０００万」は読まない（漢数字の単位は不可）。全角数字・カンマ・空白はよい。戻り値 (数, エラー文)。"""
+    import unicodedata
+    t = unicodedata.normalize("NFKC", str(raw or "")).replace(",", "").replace(" ", "").strip()
+    if not t.isdigit() or len(t) > 12:
+        return None, f"{low:,}〜{high:,} の数字で入れてください。"
+    n = int(t)
+    if not low <= n <= high:
+        return None, f"{low:,}〜{high:,} の範囲で入れてください。"
+    return n, ""
+
+
+def kyash_link_ok(raw: str) -> bool:
+    """お店が受け取れる Kyash の「送金リンク」（https://kyash.me/payments/…）か。請求リンク・プロフィールの URL などは不可。"""
+    import kyash_gateway
+    return kyash_gateway.normalize_link(str(raw or "")) is not None
 
 
 def puni_body(menus, login="", password="") -> dict:

@@ -199,9 +199,10 @@ class ThroughApp(unittest.TestCase):
 
     def test_every_offered_menu_prices_and_validates(self):
         for m in core.TSUM_MENUS:
-            _menus, _q, err = tsum_service.validate_order([m], {})
+            qty = {k: tsum_service.value_limits(k)[0] for k in core.tsum_value_menus([m])}   # 数量が要るメニューには最小値
+            _menus, _q, err = tsum_service.validate_order([m], qty)
             self.assertFalse(err, (m, err))
-            self.assertIsNotNone(self.free.price(core.tsum_body("line", [m], "a@b.jp", "p")))
+            self.assertIsNotNone(self.free.price(core.tsum_body("line", [m], "a@b.jp", "p", qty)))
         for m in core.PUNI_MENUS:
             b = core.puni_body([m])["puni"]
             _menus, _q, _s, err = puni_service.validate_order(b["menus"], b["qty"], b["stages"])
@@ -721,6 +722,58 @@ class QA(unittest.TestCase):
             p = core.PanelStore(d + "/p.json")
             p.put(1, 10, "qa")
             self.assertEqual(p.all(), [(1, 10, "qa")])
+
+
+class MedalAndKyashLink(unittest.TestCase):
+    def test_parse_value(self):
+        self.assertEqual(core.parse_value("１，０００，０００", 1, 100000000), (1000000, ""))
+        self.assertEqual(core.parse_value(" 50000 ", 1, 100000000)[0], 50000)
+        self.assertIsNone(core.parse_value("0", 1, 100000000)[0])                  # 範囲外
+        self.assertIsNone(core.parse_value("1億", 1, 100000000)[0])                # 漢数字の単位は読まない
+        self.assertIsNone(core.parse_value("", 1, 100000000)[0])
+
+    def test_medal_body_and_value_menus(self):
+        self.assertEqual(core.tsum_value_menus(["tsum_box", "tsum_medal"]), ["tsum_medal"])
+        b = core.tsum_body("line", ["tsum_medal", "tsum_box"], "a@b.jp", "p", {"tsum_medal": 5000, "tsum_coin": 9})["tsum"]
+        self.assertEqual(b["qty"], {"tsum_medal": 5000})                           # 選んでいないメニューの数量は捨てる
+        _m, q, err = tsum_service.validate_order(b["menus"], b["qty"])
+        self.assertEqual((q, err), ({"tsum_medal": 5000}, ""))
+
+    def test_kyash_link_ok(self):
+        self.assertTrue(core.kyash_link_ok("https://kyash.me/payments/AbCdEf123"))
+        self.assertTrue(core.kyash_link_ok("送金します https://kyash.me/payments/AbCdEf123 よろしく"))
+        for bad in ("https://kyash.co/v/QyqeTMNBj3jB", "https://kyash.me/modecomet23", "https://pay.paypay.ne.jp/abcdef123456",
+                    "kyash.me/payments/AbCdEf123", ""):
+            self.assertFalse(core.kyash_link_ok(bad), bad)
+
+    def test_modals_have_value_boxes(self):
+        import asyncio
+        from types import SimpleNamespace
+
+        from discord_free import bot as B
+
+        async def run():
+            v = SimpleNamespace(game="tsum", bot=None)
+            m = B.LoginModal(v, "line", ["tsum_medal"])
+            self.assertEqual(len(m.children), 3)                                   # メール・パスワード・メダルの枚数
+            self.assertIn("メダル", m.children[2].label)
+            self.assertEqual(len(B.ValueModal(v, "new", ["tsum_medal"]).children), 1)
+            m.boxes["tsum_medal"]._value = "abc"
+            self.assertIn("メダル指定", B._read_values(m.boxes)[1])
+            m.boxes["tsum_medal"]._value = "３０００"
+            self.assertEqual(B._read_values(m.boxes), ({"tsum_medal": 3000}, ""))
+        asyncio.run(run())
+
+
+class ThroughAppMedal(ThroughApp):
+    def test_medal_order_prices_and_runs(self):
+        body = core.tsum_body("line", ["tsum_medal"], "a@example.com", "pw", {"tsum_medal": 12345})
+        self.assertEqual(self.free.price(body), A.PRICES["tsum_medal"])
+        q = self.free.quote(U1, body)
+        self.assertTrue(q.ok and q.amount == A.PRICES["tsum_medal"], q)
+        job, err = self.free.run_free(U2, core.tsum_body("line", ["tsum_medal"], "b@example.com", "pw", {"tsum_medal": 12345}))
+        self.assertTrue(job, err)
+        self.assertEqual(self.launched[-1][1][0]["qty"], {"tsum_medal": 12345})   # 枚数が実行まで届く
 
 
 if __name__ == "__main__":
