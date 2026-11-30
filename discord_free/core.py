@@ -49,6 +49,12 @@ def today() -> str:
 # ---------------------------------------------------------------- 1日1回の記録
 PAYPAY_ON = False   # 最後に見た「PayPay で受け付けられるか」（パネルの文に使う）
 KYASH_ON = True     # 同じく Kyash
+PAYPAY_MIN = 0      # PayPay で払える最低額（円。0 でなし）。管理パネル「🟥 PayPay」で変える。これ未満の注文は Kyash だけ
+
+
+def paypay_allowed(amount: int) -> bool:
+    """この金額の注文は、PayPay の最低額以上か（受付・接続は paypay_ready で別に見る）。"""
+    return int(amount) >= PAYPAY_MIN
 
 
 def pay_label() -> str:
@@ -489,6 +495,10 @@ class Free:
     def billing_link(self, user_id: int, order: str) -> tuple[str, str]:
         """この注文の金額ぶんの PayPay 請求リンクを作る。戻り値 (リンク, エラーの文)。"""
         self.remember(user_id)
+        if PAYPAY_MIN > 0:   # ボタンを出さないだけでなく、ここでも止める（古い画面のボタンから来ても通さない）
+            o = self.my_order(user_id, order)
+            if o is not None and int(o.get("amount") or 0) < PAYPAY_MIN:
+                return "", f"PayPay でのお支払いは {PAYPAY_MIN:,}円以上のご注文からです。"
         s, d, _ = self.shop._call(user_id, "post", f"/api/orders/{order}/billing")
         if s == 200 and d.get("link"):
             return str(d["link"]), ""

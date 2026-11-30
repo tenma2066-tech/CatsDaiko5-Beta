@@ -46,7 +46,8 @@ def panel_text(game: str, kyash_ready: bool) -> str:
         return (f"## {core.GAME_LABELS[game]}｜代行\n"
                 "# ⏸ ただいま受付を一時停止しています\n"
                 + (admin_ops.paused_message() or "再開までお待ちください。再開したら、このパネルでお知らせします。"))
-    paid = (f"・それを超える注文・2回目以降は **{core.pay_label()} で支払い**" if kyash_ready
+    paid = (f"・それを超える注文・2回目以降は **{core.pay_label()} で支払い**"
+            + (f"（PayPay は {core.PAYPAY_MIN:,}円以上）" if core.PAYPAY_ON and core.PAYPAY_MIN > 0 else "") if kyash_ready
             else "・それを超える注文・2回目以降は有料（お支払いは準備中）")
     return (f"## {core.GAME_LABELS[game]}｜代行\n"
             "「🎮 注文する」を押すと、**あなたにしか見えない画面**でメニューを選べます（スレッドは作りません）。\n"
@@ -615,7 +616,7 @@ class PayView(discord.ui.View):
     def __init__(self, bot: "FreeBot", order: str, amount: int, body: dict | None = None):
         super().__init__(timeout=VIEW_TIMEOUT)
         self.bot, self.order, self.amount, self.body = bot, order, amount, body
-        if bot.free.paypay_ready():
+        if bot.free.paypay_ready() and core.paypay_allowed(amount):
             pp = discord.ui.Button(label="🟥 PayPayで支払う", style=discord.ButtonStyle.danger)
             pp.callback = self._paypay
             self.add_item(pp)
@@ -751,7 +752,10 @@ def pay_steps(free, amount: int, tail: str) -> str:
         out += [f"**💳 Kyash**：Kyash で **{amount:,}円ちょうど** の**送金リンク**を作り（請求リンクではありません）、"
                 "下の「💳 Kyashで支払う」を押して、リンク（`https://kyash.me/payments/…` の形）を貼ってください。"]
     if free.paypay_ready():
-        out += ["**🟥 PayPay**：下の「🟥 PayPayで支払う」を押すと、お支払い用のリンクが出ます。払ったあと取引番号を入れてください。"]
+        if core.paypay_allowed(amount):
+            out += ["**🟥 PayPay**：下の「🟥 PayPayで支払う」を押すと、お支払い用のリンクが出ます。払ったあと取引番号を入れてください。"]
+        else:
+            out += [f"（PayPay は {core.PAYPAY_MIN:,}円以上のご注文で使えます）"]
     return "\n".join(out + [tail, "⚠️ 送り直し・二重払いはしないでください。30分以内にお願いします。"])
 
 

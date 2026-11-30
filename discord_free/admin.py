@@ -453,6 +453,9 @@ def apply_settings(settings) -> None:
     v = settings.get("free_max")
     if isinstance(v, int) and 0 <= v <= 100000:
         core.FREE_MAX = v
+    low = settings.get("paypay_min")
+    if isinstance(low, int) and 0 <= low <= 1000000:
+        core.PAYPAY_MIN = low
     off = settings.get("kyash_off_pct")
     if isinstance(off, int) and 0 <= off <= 90:
         payments.PAYPAY_OFF_PCT = off
@@ -780,7 +783,8 @@ def paypay_summary() -> str:
             else "⛔ 受付：**オフ**（お客さんには PayPay を出していません）")
     off = payments.PAYPAY_OFF_PCT
     note = (f"\n💡 受付オン・接続ありのあいだは「Kyash 払いの割引（{off}%）」は自動で止まります（PayPay休止中の割引のため）。" if off else "")
-    return "\n".join([conn, recv]) + note + "\n残高・取引は Mac から直接 PayPay に問い合わせます（お金は動きません）。"
+    low = f"\n🔻 PayPay の最低額：**{core.PAYPAY_MIN:,}円**（これ未満の注文は Kyash だけ）" if core.PAYPAY_MIN > 0 else "\n🔻 PayPay の最低額：なし"
+    return "\n".join([conn, recv]) + low + note + "\n残高・取引は Mac から直接 PayPay に問い合わせます（お金は動きません）。"
 
 
 def paypay_recent_text(limit: int = 15) -> str:
@@ -807,6 +811,7 @@ class PayPayView(discord.ui.View):
         _btn(self, "🔎 取引番号で照合", "free:adm:pp:find", "pp_find", row=1)
         _btn(self, "🔑 PayPayに接続（ログイン）", "free:adm:pp:login", "pp_login", discord.ButtonStyle.primary, row=1)
         _btn(self, "🧪 請求リンクを作ってみる", "free:adm:pp:try", "pp_try", row=1)
+        _btn(self, "🔻 PayPayの最低額", "free:adm:pp:min", "pp_min", row=2)
         _btn(self, "✅ 受付をオン", "free:adm:pp:on", "pp_on", discord.ButtonStyle.success, row=2)
         _btn(self, "⛔ 受付をオフ", "free:adm:pp:off", "pp_off", discord.ButtonStyle.danger, row=2)
 
@@ -1054,3 +1059,29 @@ async def _tickets(ia):
 
 
 ACTIONS["tickets"] = _tickets
+
+
+# ---- 🔻 PayPay の最低額（これ未満の注文には PayPay のボタンを出さない。Kyash はそのまま使える）
+class PayPayMinModal(discord.ui.Modal, title="PayPay の最低額"):
+    def __init__(self):
+        super().__init__()
+        self.yen = discord.ui.TextInput(label="この金額以上の注文だけ PayPay で払える（円。0 でなし）", max_length=7,
+                                        default=str(core.PAYPAY_MIN))
+        self.add_item(self.yen)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        n, err = core.parse_value(str(self.yen.value), 0, 1000000)
+        if err:
+            return await _send(interaction, f"⚠️ 金額は {err}")
+        core.PAYPAY_MIN = n
+        interaction.client.settings.set("paypay_min", n)
+        await _send(interaction, f"🔻 PayPay の最低額を **{n:,}円** にしました。{n:,}円未満の注文は Kyash だけになります。" if n
+                    else "🔻 PayPay の最低額をなくしました（どの金額でも PayPay で払えます）。")
+        await interaction.client.refresh_panels(set(core.GAMES) | {"admin_paypay"})
+
+
+async def _pp_min(ia):
+    await ia.response.send_modal(PayPayMinModal())
+
+
+ACTIONS["pp_min"] = _pp_min

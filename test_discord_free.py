@@ -1418,6 +1418,34 @@ class PayPayBilling(unittest.TestCase):
         self.assertIn("🟥 PayPayで支払う", asyncio.run(labels(True)))
         self.assertNotIn("🟥 PayPayで支払う", asyncio.run(labels(False)))
 
+    def test_paypay_minimum(self):
+        import asyncio
+        from types import SimpleNamespace
+
+        from discord_free import admin
+        from discord_free import bot as B
+        fake = SimpleNamespace(free=SimpleNamespace(paypay_ready=lambda: True, kyash_ready=lambda: True))
+
+        async def labels(amount):
+            return [c.label for c in B.PayView(fake, "O1", amount).children]
+        with patch.object(core, "PAYPAY_ON", True), patch.object(core, "PAYPAY_MIN", 300):
+            self.assertNotIn("🟥 PayPayで支払う", asyncio.run(labels(299)))       # 最低額未満 → Kyash だけ
+            self.assertIn("🟥 PayPayで支払う", asyncio.run(labels(300)))
+            self.assertIn("300円以上", B.pay_steps(fake.free, 299, "x"))
+            self.assertIn("PayPayで支払う", B.pay_steps(fake.free, 300, "x"))
+            with patch.object(self.free, "my_order", return_value={"amount": 200}), patch.object(self.free.shop, "_call") as call:
+                link, err = self.free.billing_link(U1, "O1")                       # 古い画面のボタンから来ても通さない
+            self.assertEqual(link, "")
+            self.assertIn("300円以上", err)
+            call.assert_not_called()
+        with patch.object(core, "PAYPAY_ON", True), patch.object(core, "PAYPAY_MIN", 0):
+            self.assertIn("🟥 PayPayで支払う", asyncio.run(labels(1)))
+        st = SimpleNamespace(get=lambda k, d=None: {"paypay_min": 500}.get(k, d))
+        with patch.object(core, "PAYPAY_MIN", 0):
+            admin.apply_settings(st)
+            self.assertEqual(core.PAYPAY_MIN, 500)                                   # 再起動しても設定が戻る
+        self.assertIn("pp_min", admin.ACTIONS)
+
     def test_admin_summary_never_shows_token(self):
         import paypay_gateway
 
