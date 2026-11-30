@@ -66,7 +66,7 @@ class Bodies(unittest.TestCase):
         self.assertFalse(core.tsum_needs_login("line", ["tsum_guest_create"]))
 
     def test_unknown_menus_dropped(self):
-        self.assertEqual(core.tsum_body("line", ["tsum_coin", "tsum_box"])["tsum"]["menus"], ["tsum_box"])
+        self.assertEqual(core.tsum_body("line", ["tsum_score", "tsum_box"])["tsum"]["menus"], ["tsum_box"])
         self.assertEqual(core.puni_body(["puni_hitodama", "puni_deck"])["puni"]["menus"], ["puni_deck"])
 
     def test_puni_solo_is_one_account(self):
@@ -74,6 +74,15 @@ class Bodies(unittest.TestCase):
         self.assertEqual((b["mode"], b["menus"], b["qty"], b["login"]), ("new", ["puni_account"], {"puni_account": 1}, ""))
         self.assertFalse(core.puni_needs_login(["puni_account"]))
         self.assertTrue(core.puni_needs_login(["puni_deck"]))
+
+    def test_tsum_coin(self):
+        self.assertIn("tsum_coin", core.TSUM_MENUS)
+        self.assertEqual(core.tsum_value_menus(["tsum_coin", "tsum_medal", "tsum_box"]), ["tsum_coin", "tsum_medal"])
+        b = core.tsum_body("line", ["tsum_coin"], "a@b.jp", "p", {"tsum_coin": 0})["tsum"]
+        self.assertEqual(b["qty"], {"tsum_coin": 0})                                     # 0枚にもできる
+        self.assertTrue(core.tsum_clash(["tsum_coin", "tsum_coin_max"]))
+        self.assertTrue(core.tsum_clash(["tsum_medal_max", "tsum_medal"]))
+        self.assertEqual(core.tsum_clash(["tsum_coin", "tsum_medal_max"]), "")
 
     def test_puni_laps(self):
         b = core.puni_body(["puni_deck", "puni_farm"], "x@y.jp", "pw", {"puni_farm": (29704006, 20)})["puni"]

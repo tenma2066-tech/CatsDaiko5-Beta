@@ -25,7 +25,7 @@ FREE_MAX = 100          # これ以下の注文だけ、1日1回の無料の対�
 FREE_COUPON_DAYS = 1    # 発行する無料クーポンの寿命（その場で使うので短くてよい）
 
 # メニュー（Discord で選べるもの。数値・文字の入力が要らないものに絞る）
-TSUM_MENUS = ("tsum_coin_max", "tsum_tsum_lv", "tsum_all_lv", "tsum_box", "tsum_premium", "tsum_pickup",
+TSUM_MENUS = ("tsum_coin", "tsum_coin_max", "tsum_tsum_lv", "tsum_all_lv", "tsum_box", "tsum_premium", "tsum_pickup",
               "tsum_score_max", "tsum_medal", "tsum_medal_max", "tsum_level_max", "tsum_guest_create")
 PUNI_MENUS = ("puni_account", "puni_aged", "puni_farm", "puni_unlimited", "puni_deck", "puni_coin_gacha",
               "puni_coin_gacha_normal", "puni_missions", "puni_presents", "puni_level_open")
@@ -250,6 +250,18 @@ def tsum_value_menus(menus) -> list[str]:
     """数量の入力が要るメニュー（メダル指定など）。範囲はお店の tsum_service.value_limits と同じ。"""
     import tsum_service
     return [m for m in menus if m in TSUM_MENUS and tsum_service.value_limits(m)]
+
+
+TSUM_CLASH = (("tsum_coin", "tsum_coin_max"), ("tsum_medal", "tsum_medal_max"))   # 同じ値を2通りに決めるので、どちらか1つ
+
+
+def tsum_clash(menus) -> str:
+    """一緒に選べない組み合わせ（指定とMAX）があればエラー文。両方だと後のMAXが勝ち、料金も2件分になるため。"""
+    import tsum_service
+    for a, b in TSUM_CLASH:
+        if a in menus and b in menus:
+            return f"「{tsum_service.menu_label(a)}」と「{tsum_service.menu_label(b)}」は、どちらか1つだけ選んでください。"
+    return ""
 
 
 def parse_value(raw: str, low: int, high: int) -> tuple[int | None, str]:

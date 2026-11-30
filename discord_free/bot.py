@@ -393,6 +393,9 @@ def build_wizard(bot: "FreeBot", game: str) -> Wizard:
             menus, mode = v.picked("menus"), (v.picked("mode") or ["line"])[0]
             if not menus:
                 return await interaction.response.send_message("先にメニューを1つ以上選んでください。", ephemeral=True)
+            clash = core.tsum_clash(menus)
+            if clash:
+                return await interaction.response.send_message(f"⚠️ {clash}", ephemeral=True)
             values = core.tsum_value_menus(menus)
             if core.tsum_needs_login(mode, menus):
                 return await interaction.response.send_modal(LoginModal(v, mode, values))
