@@ -2017,5 +2017,40 @@ class InteractiveShell(unittest.TestCase):
         self.assertEqual(SH.to_input("Echo “a”"), 'echo "a"\n')
 
 
+class ConsoleSudo(unittest.TestCase):
+    """sudo：パスワードを聞かれたら、打った1行はそのまま渡し、チャンネルから消して記録しない。"""
+
+    def test_prompt_detection(self):
+        from discord_free import shell as SH
+        self.assertTrue(SH.asks_password("ls\nfoo\nPassword:"))
+        self.assertTrue(SH.asks_password("Password: "))
+        self.assertTrue(SH.asks_password("[sudo] password for toshiro: "))
+        self.assertFalse(SH.asks_password("Password: ok\n~ $ "))                 # 答えた後はもう聞かれていない
+        self.assertFalse(SH.asks_password("~ $ "))
+
+    def test_password_line_is_hidden(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+
+        from discord_free import bot as B
+        from discord_free import shell as SH
+        written = []
+        screen = SH.Screen()
+        screen.feed("~ $ sudo ls\nPassword:")
+        sess = SimpleNamespace(channel_id=10, owner=OWNER, alive=lambda: True, write=written.append,
+                               take_into=lambda sc: None)
+        fake = SimpleNamespace(console=sess, screen=screen, console_live=lambda: True)
+        msg = SimpleNamespace(author=SimpleNamespace(bot=False, id=OWNER), guild=object(), channel=SimpleNamespace(id=10),
+                              content="my-secret-pass", delete=AsyncMock(), add_reaction=AsyncMock())
+        audits = []
+        with patch("discord_free.console.audit", side_effect=lambda who, what: audits.append(what)):
+            asyncio.run(B.FreeBot.on_message(fake, msg))
+        self.assertEqual(written, ["my-secret-pass\n"])
+        msg.delete.assert_awaited()                                                  # チャンネルからすぐ消す
+        self.assertTrue(all("my-secret-pass" not in a for a in audits))             # 記録に中身を残さない
+        self.assertFalse(screen.pushed_down)
+
+
 if __name__ == "__main__":
     unittest.main()

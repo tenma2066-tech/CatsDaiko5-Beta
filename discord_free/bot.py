@@ -1025,8 +1025,9 @@ class FreeBot(discord.Client):
             if sess is None:
                 break
             out = sess.take()
-            if out:
-                text = self.screen.feed(out)
+            if out or self.screen.dirty:
+                text = self.screen.feed(out) if out else self.screen.view()
+                self.screen.dirty = False
                 try:
                     ch = self.get_channel(sess.channel_id) or await self.fetch_channel(sess.channel_id)
                     if self.screen.message is None or self.screen.pushed_down:
@@ -1605,6 +1606,15 @@ class FreeBot(discord.Client):
             return
         if (self.console_live() and message.channel.id == self.console.channel_id and message.author.id == self.console.owner
                 and message.content):
+            self.console.take_into(self.screen)                    # まだ画面に出していない出力も見て、パスワードを聞かれているか判断
+            if shell.asks_password(self.screen.transcript):      # sudo などのパスワード → そのまま渡し、メッセージはすぐ消す・記録しない
+                self.console.write(message.content.strip("\n") + "\n")
+                try:
+                    await message.delete()
+                except discord.HTTPException:
+                    pass
+                admin.console.audit(message.author.id, "パスワードを入力（中身は記録しない）")
+                return
             self.console.write(shell.to_input(message.content))   # コンソールのチャンネルに打った文字 → シェルへ
             self.screen.pushed_down = True                          # 画面を一番下に出し直す（打った文字の下に結果が来る）
             admin.console.audit(message.author.id, "入力：" + message.content[:200])

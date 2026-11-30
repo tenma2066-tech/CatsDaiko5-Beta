@@ -6,6 +6,9 @@
   オフのときは「⌨️ 入力」ボタン（フォーム）から入れる（どちらでも同じ）。
 - 出力は「画面」のメッセージにまとめて書き足す（1.5秒ごと。長くなったら次のメッセージへ）。色などの制御文字は取り除く。
 - 特別な入力：`^C`（中断）・`^D`（入力の終わり）・`^Z`。ボタン：「⛔ Ctrl+C」「⏹ 閉じる」。
+- sudo：ふつうに `sudo …` と打つと、Mac のパスワードを聞かれる。そのとき打った1行はパスワードとして扱い、
+  チャンネルからすぐ消し、記録にも残さない（画面の「🔐 パスワード」フォームからでもよい）。パスワードはどこにも保存しない
+  （sudo が5分ほど覚えるだけ）。
 - 守り：シェルに渡す環境変数から、トークン・鍵・パスワードらしいものを抜く（`env` で漏れない）。15分さわらなければ自動で閉じる。
   全画面のプログラム（vim・top など）は表示が崩れる（行ごとの出力向け）。
 """
@@ -24,6 +27,14 @@ CHUNK = 1800
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b[@-Z\\-_]|\r")
 _SECRET_ENV = re.compile(r"TOKEN|SECRET|PASSWORD|PASSWD|_KEY$|^KEY|API_KEY|PIN$|ENCRYPTION", re.I)
 SPECIAL = {"^C": "\x03", "^D": "\x04", "^Z": "\x1a", "^\\": "\x1c"}
+
+
+_PW_PROMPT = re.compile(r"(?:^|\n)[^\n]*(?:[Pp]assword|パスワード)[^\n]*:\s*$")
+
+
+def asks_password(transcript: str) -> bool:
+    """いまパスワードを聞かれているか（sudo の「Password:」など。出力の最後の行で見る）。"""
+    return bool(_PW_PROMPT.search(transcript[-300:]))
 
 
 def clean(text: str) -> str:
@@ -110,6 +121,13 @@ class Session:
             text, self._buf = "".join(self._buf), []
         return clean(text)
 
+    def take_into(self, screen: "Screen") -> None:
+        """たまっている出力を画面の控えに移す（画面の書き換えは次の更新で）。"""
+        out = self.take()
+        if out:
+            screen.feed(out)
+            screen.dirty = True
+
     def write(self, text: str) -> None:
         self.last_used = time.time()
         os.write(self.master, text.encode())
@@ -153,6 +171,7 @@ class Screen:
         self.transcript = ""
         self.message = None
         self.pushed_down = False   # 打った文字が画面より下に来た → 画面を出し直す
+        self.dirty = False         # 控えは増えたが、まだ画面に出していない
 
     def feed(self, new: str) -> str:
         self.transcript = (self.transcript + new)[-TRANSCRIPT_MAX:]

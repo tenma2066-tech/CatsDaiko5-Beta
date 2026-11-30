@@ -1165,7 +1165,7 @@ def console_panel_text(bot) -> str:
             f"2️⃣ {typing}（python や質問してくるプログラムにも答えられます）\n"
             "3️⃣ 画面の下のボタン：⛔ 止める（Ctrl+C）・↩️ Enter・📄 全部の出力・⏹ 閉じる\n"
             "よく使う操作（ログ・ディスク・再起動など）は「🧰 操作メニュー」から選ぶだけ。\n"
-            f"-# 暗証番号：{pin}・15分さわらないと自動で閉じる・sudo は使えない・操作は全部記録"
+            f"-# 暗証番号：{pin}・15分さわらないと自動で閉じる・sudo も使える（パスワードを聞かれたら、打った1行はすぐ消して記録しない）・操作は全部記録"
             "・iPhone の自動変換（“ ” や — など）は自動で戻します")
 
 
@@ -1190,6 +1190,7 @@ class ScreenView(discord.ui.View):
         _btn(self, "⛔ 止める", "free:adm:con:ctrlc", "con_ctrlc", discord.ButtonStyle.danger, row=0)
         _btn(self, "↩️ Enter", "free:adm:con:enter", "con_enter", row=0)
         _btn(self, "⌨️ 入力", "free:adm:con:input", "con_input", discord.ButtonStyle.primary, row=0)
+        _btn(self, "🔐 パスワード", "free:adm:con:pw", "con_pw", row=1)
         _btn(self, "📄 全部", "free:adm:con:full", "con_full", row=1)
         _btn(self, "⏹ 閉じる", "free:adm:con:close2", "con_close", discord.ButtonStyle.danger, row=1)
 
@@ -1379,6 +1380,24 @@ async def _con_enter(ia):
     await ia.client.console_input(ia, "")
 
 
+class PasswordModal(discord.ui.Modal, title="Mac のパスワード（sudo 用）"):
+    pw = discord.ui.TextInput(label="パスワード（チャンネルには出ません・保存しません）", max_length=200)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        bot = interaction.client
+        if not bot.console_live() or interaction.user.id != bot.console.owner:
+            return await _send(interaction, "⚪ コンソールが開いていないか、開いた本人ではありません。")
+        bot.console.write(str(self.pw.value) + "\n")       # 中身は記録しない
+        console.audit(interaction.user.id, "パスワードを入力（中身は記録しない）")
+        await interaction.response.defer()
+
+
+async def _con_pw(ia):
+    if not ia.client.console_live():
+        return await _send(ia, "⚪ コンソールは閉じています。")
+    await ia.response.send_modal(PasswordModal())
+
+
 async def _con_menu(ia):
     await _send(ia, "🧰 **操作メニュー**（選ぶだけ）", view=OpsMenu())
 
@@ -1399,4 +1418,4 @@ async def _con_close(ia):
 ACTIONS.update({f"con_{k}": _fixed(k) for k in console.FIXED})
 ACTIONS.update({"con_cmd": _con_cmd, "con_pin": _con_pin, "con_open": _con_open, "con_input": _con_input,
                 "con_ctrlc": _con_ctrlc, "con_close": _con_close, "con_enter": _con_enter, "con_menu": _con_menu,
-                "con_full": _con_full})
+                "con_full": _con_full, "con_pw": _con_pw})
