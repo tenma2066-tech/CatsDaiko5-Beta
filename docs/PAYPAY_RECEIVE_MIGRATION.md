@@ -286,6 +286,16 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-11-30（Mac の無人起動：切り替え完了）
+- オーナーがコンソールから `sudo sh ~/catsdaiko-host/unattended/install.sh` を実行（23:29〜23:31）。4つとも ✅：
+  ネットの見張り（root・/Library/Application Support/TNShop/netguard.sh）・Tor・お店・Claude Code Remote Control が LaunchDaemon で稼働。
+- 確認：各 LaunchDaemon が running・古い LaunchAgent は止まって backup/agents に退避・各サービス1つずつ（二重起動なし）・
+  サービスは root ではなく利用者で動く（ネットの見張りだけ root）・認証ファイル 600・ログに秘密なし・1回きりの cutover は片付け済み・
+  Remote Control の作業場所 ID は切り替え前と同じ（iPhone から新しい会話でつながった）。
+- 注意：MacBook は電池があるので、停電後の自動起動（autorestart）の設定は効かない（項目が無い）。電池が切れたあと電源が戻っても、
+  自動では起動しない機種。電池が残っていれば動き続ける。
+- 残り：Wi-Fi の見張りの実地テスト・再起動テスト（ログインせずに全部動くか）。どちらもオーナーの承認待ち。
+
 ### 2026-11-30（Mac の無人起動（ログイン前に全サービス起動）：準備まで完了・切り替えはオーナーの sudo 待ち）
 - 目的：再起動後、だれもログインしなくても Tor・お店（Discord ボット）・Claude Code Remote Control が動く。自動ログインは使わない・パスワードは変えない。
 - 置き場所（リポジトリ外）：`~/catsdaiko-host/unattended/`。`daemons/`（LaunchDaemon 3つ。UserName＝ふつうの利用者・KeepAlive・Throttle 15秒）、
