@@ -799,7 +799,28 @@ def _history_flatten(item: dict) -> dict:
     return flat
 
 
-async def verify_by_history(order_no: str, amount: int, pages: int = 5) -> dict:
+async def history_snapshot() -> list:
+    """いまの取引履歴（新しい方から1ページ）の取引番号。請求リンクを出す直前に控えておき、照合のとき
+    「これより前からあった取引」を入金として認めないために使う（昔の支払い・返金の番号の使い回しを防ぐ）。"""
+    status, body = await _mobile_post(MOBILE_HISTORY, {"payPayLang": "ja"}, {"pageSize": 20})
+    header = body.get("header") if isinstance(body, dict) else None
+    if status in (401, 403) or (isinstance(header, dict) and header.get("resultCode") in ("S0001", "S0002")):
+        raise PayPayError("mobile_login_required", "PayPay（モバイル）の接続が切れました。管理画面で接続し直してください。")
+    if not isinstance(header, dict) or header.get("resultCode") != "S0000":
+        raise PayPayError("billing_create_failed", "PayPay の取引履歴を確認できませんでした。少し待ってからお試しください。")
+    ids = [_history_item_id(_history_flatten(raw) or {}) for raw in _history_items(body.get("payload") or {})]
+    return [i for i in ids if i]
+
+
+def billing_used_by(code: str, exclude_order_id: str = "") -> str | None:
+    """この "bill:取引番号" を、台帳の上で別の注文がもう使っていれば、その注文番号（注文の記録が消えた後でも分かる）。"""
+    digest = hashlib.sha256(code.encode()).hexdigest()
+    with _ledger() as db:
+        row = db.execute("SELECT order_id FROM links WHERE digest=?", (digest,)).fetchone()
+    return row[0] if row and row[0] != exclude_order_id else None
+
+
+async def verify_by_history(order_no: str, amount: int, pages: int = 5, known=None) -> dict:
     """取引番号（お客さんが入れる注文ID）が、お店の取引履歴にあり、金額が一致して受け取り済みか確かめる。
     戻り値は {verified, reason, order_id, amount}。履歴を読むだけ（受け取りPOSTはしない）。
     PayPay の版で項目名が揺れるため候補を多めに許容し、見つからないときは実際の項目キーを reason に添える
@@ -831,6 +852,9 @@ async def verify_by_history(order_no: str, amount: int, pages: int = 5) -> dict:
             if not sample_keys:
                 sample_keys = sorted(item.keys())[:16]
             iid = _history_item_id(item)
+            if known is not None and iid in known:   # 請求リンクを出す前からあった取引 → ここから先は全部それより古い
+                return {"verified": False, "reason": "まだ入金が確認できません（取引番号が違うか、反映待ちです）。"
+                        if not _id_match(order_no, iid) else "この取引は、このご注文より前のものです。今回のお支払いの取引番号を入れてください。"}
             if iid and _id_match(order_no, iid):
                 amt = _history_item_amount(item)
                 status_name = _history_item_status(item)

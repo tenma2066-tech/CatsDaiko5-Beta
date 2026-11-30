@@ -460,7 +460,8 @@ class Free:
         if s == 200:
             self._track(str(data.get("job") or ""))
             return "done", str(data.get("job") or ""), "", data
-        return "error", "", str(data.get("error") or "入金を確認できませんでした。"), data
+        msg = str(data.get("error") or "入金を確認できませんでした。").split("（履歴", 1)[0]   # 中の項目名はお客さんに見せない
+        return "error", "", msg, data
 
     def pay(self, user_id: int, order: str, link: str) -> tuple[str, str, str, dict]:
         """Kyash の送金リンクで支払う。戻り値 (kind, job, message, data)。kind: done/waiting/error。

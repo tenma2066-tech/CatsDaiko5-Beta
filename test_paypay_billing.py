@@ -197,6 +197,23 @@ class Billing(unittest.TestCase):
         self.assertTrue(any("createP2PCode" in u for u in urls))
         self.assertTrue(any("getPaymentHistory" in u for u in urls))
 
+    def test_verify_rejects_transactions_older_than_the_link(self):
+        # 請求リンクを出す前からあった取引（昔の支払い・返金）の番号は、入金として認めない
+        page = history([item("PAY-NEW-00001", 300), item("PAY-OLD-00009", 300), item("PAY-OLDER-0008", 300)])
+        seen = {"PAY-OLD-00009", "PAY-OLDER-0008"}
+        self.assertTrue(self.run_with(MFake(gets=[], posts=[page]), G.verify_by_history("PAY-NEW-00001", 300, known=seen))["verified"])
+        for old in ("PAY-OLD-00009", "PAY-OLDER-0008"):   # 控えに当たった所で止まる（その先は見ない）
+            res = self.run_with(MFake(gets=[], posts=[page]), G.verify_by_history(old, 300, known=seen))
+            self.assertFalse(res["verified"])
+        # 控えが空（履歴が無かった）なら、いまある取引は全部「後から来たもの」
+        self.assertTrue(self.run_with(MFake(gets=[], posts=[page]), G.verify_by_history("PAY-OLD-00009", 300, known=set()))["verified"])
+
+    def test_history_snapshot_lists_ids(self):
+        page = history([item("PAY-A-000001", 300), item("PAY-B-000002", 500)])
+        self.assertEqual(self.run_with(MFake(gets=[], posts=[page]), G.history_snapshot()), ["PAY-A-000001", "PAY-B-000002"])
+        with self.assertRaises(G.PayPayError):
+            self.run_with(MFake(gets=[], posts=[{"header": {"resultCode": "S9999"}}]), G.history_snapshot())
+
     def test_refresh_runs_when_token_is_stale(self):
         acc = G.mobile_account()
         G._write_mobile(dict(acc, refreshed_at=time.time() - G.MOBILE_REFRESH_AFTER - 10))   # 古い → 使う前に更新
@@ -232,6 +249,13 @@ class BillingLedger(unittest.TestCase):
         rows = self._links("ORD-1")
         self.assertEqual(len(rows), 1)
         self.assertEqual((rows[0]["state"], rows[0]["amount"], rows[0]["provider"]), ("paid", 300, "paypay"))
+
+    def test_used_by_survives_without_the_order(self):
+        # 注文の記録が消えた後でも、台帳で「この取引番号は使用済み」と分かる
+        self.assertIsNone(G.billing_used_by("bill:PAY-TXN-0001"))
+        G.record_billing_paid("ORD-1", "bill:PAY-TXN-0001", 300)
+        self.assertEqual(G.billing_used_by("bill:PAY-TXN-0001", "ORD-2"), "ORD-1")
+        self.assertIsNone(G.billing_used_by("bill:PAY-TXN-0001", "ORD-1"))   # 同じ注文のやり直しは可
 
     def test_idempotent_same_order_and_txn(self):
         G.record_billing_paid("ORD-1", "bill:PAY-TXN-0001", 300)

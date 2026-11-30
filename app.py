@@ -5200,7 +5200,14 @@ def order_billing_link(order_id: str):
         if order["state"] not in ("unpaid", "hold"):
             return jsonify(error="この注文は、いま請求リンクを作れる状態ではありません。", code="bad_state"), 409
         amount = int(order["amount"])
+        need_seen = order.get("bill_seen") is None
     try:
+        if need_seen:   # 最初の1回だけ：いまある取引を控える（照合で「前からあった取引」を入金と認めないため）
+            seen = asyncio.run(paypay_gateway.history_snapshot())
+            with _orders_lock:
+                if order.get("bill_seen") is None:
+                    order["bill_seen"] = seen
+            _persist_orders()
         res = asyncio.run(paypay_gateway.create_billing_link(amount))
     except paypay_gateway.PayPayError as exc:
         return jsonify(error=exc.message, code=exc.code), 402
@@ -5492,14 +5499,22 @@ def _billing_txn_used_by(txn: str, exclude_order_id: str):
         for oid, o in _orders.items():
             if oid != exclude_order_id and o.get("link_code") == code and o["state"] in ("paid", "starting", "started", "done"):
                 return oid
-    return None
+    try:   # 注文の記録が消えた後でも、台帳には残る
+        return paypay_gateway.billing_used_by(code, exclude_order_id)
+    except Exception:  # noqa: BLE001  台帳が読めないときは、使われている扱いにはしない（上の確認は済んでいる）
+        _log_orders.exception("billing ledger lookup failed")
+        return None
 
 
 def _pay_order_billing(order_id: str, order: dict, billing_no: str, prev_state: str):
     """請求リンク方式の照合。お店の取引履歴に、この取引番号・金額の入金があれば支払い済みにして開始する。
     受け取りPOST（S9999）は使わない。照合できなければ元の状態に戻す。"""
+    if order.get("bill_seen") is None:   # 請求リンクを出していない注文（控えが無い）は照合しない
+        with _orders_lock:
+            order["state"] = prev_state
+        return jsonify(error="先に「PayPayで支払う」からお支払い用のリンクを出して、そこにお支払いください。", code="billing_no_link"), 400
     try:
-        res = asyncio.run(paypay_gateway.verify_by_history(billing_no, order["amount"]))
+        res = asyncio.run(paypay_gateway.verify_by_history(billing_no, order["amount"], known=set(order["bill_seen"])))
     except paypay_gateway.PayPayError as exc:
         with _orders_lock:
             order["state"] = prev_state

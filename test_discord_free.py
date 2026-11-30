@@ -1358,6 +1358,19 @@ class PayPayBilling(unittest.TestCase):
             self.assertIn("入金", msg)
         self.assertEqual(calls[1], ("post", "/api/orders/O1/pay", {"order_no": "GOOD123"}))
 
+    def test_txn_without_link_is_refused(self):
+        """請求リンクを出していない注文に取引番号だけ入れても照合しない（昔の取引の番号の使い回し防止）。"""
+        order = {"state": "paying", "amount": 300}
+        with A.app.test_request_context(), patch.object(A.paypay_gateway, "verify_by_history") as verify:
+            resp, status = A._pay_order_billing("O1", order, "PAY-OLD-00009", "unpaid")
+        self.assertEqual((status, order["state"]), (400, "unpaid"))
+        verify.assert_not_called()
+
+    def test_error_hides_internal_keys(self):
+        with patch.object(self.free.shop, "_call", return_value=(402, {"error": "まだ入金が確認できません（履歴3件を確認。項目キー: a, b）"}, None)):
+            msg = self.free.pay_billing(U1, "O1", "PAY-000001")[2]
+        self.assertNotIn("項目キー", msg)
+
     def test_pay_view_button_only_when_ready(self):
         import asyncio
         from types import SimpleNamespace
