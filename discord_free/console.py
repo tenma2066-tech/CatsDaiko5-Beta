@@ -202,7 +202,9 @@ FIXED = {
     "tor": ("🧅 Tor を再起動", "brew services restart tor", False),
     "trim": ("🧹 ログを小さくする（最後の5000行だけ残す）",
              f"tail -n 5000 '{LOG_FILE}' > '{LOG_FILE}.tmp' && cat '{LOG_FILE}.tmp' > '{LOG_FILE}' && rm '{LOG_FILE}.tmp' && echo 完了", False),
-    "restart_bot": ("🔄 お店のボットを再起動", "launchctl kickstart -k gui/$(id -u)/com.tnshop.discordfree", True),
+    "restart_bot": ("🔄 お店のボットを再起動", # 元の方式（LaunchAgent）なら kickstart、無人起動（LaunchDaemon・root の持ち物）ならプロセスを止める → launchd が15秒で起動し直す
+                    "launchctl kickstart -k gui/$(id -u)/com.tnshop.discordfree 2>/dev/null"
+                    " || pkill -f 'catsdaiko5-beta/.venv/bin/python app.py'", True),
     "reboot": ("🔁 Mac を再起動", "osascript -e 'tell application \"System Events\" to restart'", True),
 }
 DETACHED = ("restart_bot", "reboot")   # 自分（ボット）も止まる操作：返事をしてから、少し待って別のプロセスで動かす
