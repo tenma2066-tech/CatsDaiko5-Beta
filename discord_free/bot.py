@@ -1362,7 +1362,7 @@ class FreeBot(discord.Client):
         await interaction.response.send_message(embed=e, ephemeral=True)
 
     REVIEW_SAVE_TRIES = 2   # 保存がこの回数続けて失敗したら、書けなかった人にも結果を渡す（お店の不調で止めない。Web と同じ）
-    REVIEW_REJECT_TRIES = 3   # 同じ注文の感想がこの回数弾かれたら、感想は載せずに結果は渡す（AI の判定が厳しすぎたときの逃げ道）
+    REVIEW_REJECT_TRIES = 3   # 同じ注文の感想がこの回数弾かれたら、書き方のコツとチケットの案内を出す（結果は感想が通るまで渡さない）
 
     async def result_view(self, uid: int, key: str, shop: str, secret: str, must_review: bool = True):
         """完了した結果の渡し方。感想がまだなら、書いてから結果を出す（管理者・もう書いた人は、そのまま見られる）。"""
@@ -1409,13 +1409,11 @@ class FreeBot(discord.Client):
         if not ok:
             tries = self._review_rejects.get(key, 0) + 1
             self._review_rejects[key] = tries
-            if reveal and tries >= self.REVIEW_REJECT_TRIES:   # 何度も弾かれた → 感想は載せずに結果は渡す（お客さんを止めない）
-                return await interaction.followup.send(
-                    f"⚠️ {why}\n感想は実績に載せられませんでしたが、結果をお渡しします。\n\n" + reveal[:1700], ephemeral=True)
-            v = discord.ui.View(timeout=None)
+            v = discord.ui.View(timeout=None)   # 感想は必須：通るまで結果は渡さない（何度でも書き直せる）
             v.add_item(review_button(key, shop, reveal, label="⭐ もう一度書く"))
-            left = f"（あと{self.REVIEW_REJECT_TRIES - tries}回書き直すと、感想なしでも結果をお渡しします）" if reveal else ""
-            return await interaction.followup.send(f"⚠️ {why}{left}", ephemeral=True, view=v)
+            hint = ("\n💡 どこが良かったか・速さ・また使いたいか などを、具体的に20文字以上で書くと通りやすいです。"
+                    "どうしても通らないときは「🎫 チケット」で管理者にご相談ください。") if tries >= self.REVIEW_REJECT_TRIES else ""
+            return await interaction.followup.send(f"⚠️ {why}{hint}", ephemeral=True, view=v)
         try:
             saved = await asyncio.to_thread(records.add, key, shop, n, clean)
         except Exception:  # noqa: BLE001  保存の不調（台帳が書けない等）
@@ -1588,7 +1586,7 @@ class FreeBot(discord.Client):
             if status == "done" or core.has_delivery(st):
                 shop = st.get("mode") if st.get("mode") in ("tsum", "puni") else "nyanko"
                 head, v = await self.result_view(interaction.user.id, "dc:" + job_id, shop,
-                                                 core.result_text(st) + core.coupon_line(o), must_review=status == "done")
+                                                 core.result_text(st) + core.coupon_line(o), must_review=True)
                 if status != "done":
                     head = "⚠️ 途中で止まりましたが、受け取れる情報があります。"
                 return await self._reply(interaction, head, ephemeral=True, view=v)

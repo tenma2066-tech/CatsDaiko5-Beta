@@ -911,18 +911,19 @@ class ReviewFirst(unittest.TestCase):
                 self.assertIn("LOOKED", ia.followup.send.await_args.args[0])
         asyncio.run(run())
 
-    def test_rejected_three_times_still_delivers(self):
+    def test_rejected_never_delivers_without_review(self):
+        """感想は必須：何回弾かれても、感想が通るまで結果は渡さない（3回目からは書き方のコツとチケットの案内）。"""
         import asyncio
 
         async def run():
             sends = []
-            for _ in range(3):
+            for _ in range(5):
                 ia = self._ia()
                 await self.B.FreeBot.review_submit(self.fake, ia, "dc:J9", "nyanko", "5", "短い", reveal="NEWCODE")
                 sends.append(ia.followup.send.await_args.args[0])
-            self.assertNotIn("NEWCODE", sends[0])
-            self.assertIn("あと2回", sends[0])
-            self.assertIn("NEWCODE", sends[2])                                          # 3回目は結果を渡す
+            self.assertTrue(all("NEWCODE" not in x for x in sends))
+            self.assertNotIn("チケット", sends[0])
+            self.assertIn("チケット", sends[2])
         asyncio.run(run())
 
     def test_save_failures_still_deliver(self):
