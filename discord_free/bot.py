@@ -1603,7 +1603,10 @@ class FreeBot(discord.Client):
                                   f"注文の受付は元に戻しました。\n```\n{admin.console.clip(out, 300)}\n```")
             return
         await self.notify(f"🔄 実行中の注文がなくなったので、ボットを再起動します（頼んだ人：{p.get('by')}）。15秒ほどで戻ります。")
-        admin.console.detach(admin.console.FIXED["restart_bot"][1])
+        admin.console.audit(0, "安全再起動：プロセスを終了（launchd が起動し直す）")
+        # 再起動の対象は自分自身。子プロセス（pkill）経由だと、自分を殺す側のプロセスごと取りこぼして効かないことがあるため、
+        # 少し待って（通知を送り切ってから）自分で終了する。launchd（KeepAlive）が15秒で起動し直す。
+        threading.Timer(2.0, lambda: os._exit(0)).start()
 
     # ---- 📈 日報（毎晩。くわしくは ops.py）
     def report_now(self) -> str:

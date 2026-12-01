@@ -2678,19 +2678,29 @@ class OpsTools(unittest.TestCase):
         busy = [[{"state": "started"}]]
         fake.busy_now = lambda: busy[0]
         fake.restart_pending = lambda: B.FreeBot.restart_pending(fake)
-        detached = []
+        exits = []
+
+        class FakeTimer:   # 本当に終了させない・2秒待たない：関数だけ捕まえる
+            def __init__(self, delay, fn):
+                self.fn = fn
+
+            def start(self):
+                exits.append(self.fn)
         with patch.object(ops, "RESTART_FILE", Path(tempfile.mkdtemp()) / "restart.request"), \
-                patch.object(B.admin.console, "detach", side_effect=detached.append):
+                patch.object(B.threading, "Timer", FakeTimer), patch.object(B.os, "_exit"), \
+                patch.object(B.admin.console, "audit"):
             ops.RESTART_FILE.write_text("")                                   # Claude が頼む（ファイル）
             asyncio.run(B.FreeBot.restart_tick(fake))
-            self.assertEqual(detached, [])                                     # 実行中 → まだ再起動しない
+            self.assertEqual(exits, [])                                        # 実行中 → まだ再起動しない
             self.assertGreater(A_fake._drain_until, time.time())               # 新しい実行は始めない
             busy[0] = []
             asyncio.run(B.FreeBot.restart_tick(fake))
-            self.assertEqual(len(detached), 1)                                 # 終わった → 再起動
+            self.assertEqual(len(exits), 1)                                    # 終わった → 自分で終了（launchd が起動し直す）
+            exits[0]()                                                         # タイマーが呼ぶ関数＝os._exit（モック）
+            B.os._exit.assert_called_once_with(0)
             self.assertFalse(ops.RESTART_FILE.exists())
             asyncio.run(B.FreeBot.restart_tick(fake))
-            self.assertEqual(len(detached), 1)                                 # 2回目はしない
+            self.assertEqual(len(exits), 1)                                    # 2回目はしない
 
     def test_admin_buttons_have_actions(self):
         from discord_free import admin
