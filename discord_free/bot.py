@@ -183,11 +183,11 @@ class ReviewModal(discord.ui.Modal, title="感想を書く"):
                                                self.reveal, lookup=self.lookup)
 
 
-_SHOP_CODE = {"nyanko": "n", "tsum": "t", "puni": "p"}
+_SHOP_CODE = {"nyanko": "n", "tsum": "t", "puni": "p", "ai": "a"}
 _CODE_SHOP = {v: k for k, v in _SHOP_CODE.items()}
 
 
-class ReviewButton(discord.ui.DynamicItem[discord.ui.Button], template=r"rv:(?P<m>[mn]):(?P<s>[ntp]):(?P<id>[^:]{1,80})"):
+class ReviewButton(discord.ui.DynamicItem[discord.ui.Button], template=r"rv:(?P<m>[mn]):(?P<s>[ntpa]):(?P<id>[^:]{1,80})"):
     """感想ボタン。注文の番号をボタン自体に持たせるので、Bot の再起動や時間がたった後でも押せる
     （以前は1時間・再起動で無効になり「感想の欄が出ない」と言われた）。結果の文は持たせず、送信のときに注文から探す。"""
 
@@ -217,6 +217,18 @@ def review_button(key: str, shop: str, reveal: str | None = None, label: str = "
 REVIEW_FIRST = ("✅ 完了しました！\n"
                 "結果（引継ぎコードなど）は、**星と感想（20文字以上）**を書くと表示されます。"
                 "感想は代行実績に載ります（お名前や注文の内容は出ません）。")
+
+
+AI_REVIEW_FIRST = ("✅ お支払いを確認しました。\n"
+                   "AIチャットの回数は、**星と感想（20文字以上）**を書くと追加されます。"
+                   "感想は実績に載ります（お名前や注文の内容は出ません）。")
+
+
+def ai_review_view(order_ids: list[str]) -> discord.ui.View:
+    v = discord.ui.View(timeout=None)
+    for oid in order_ids[:5]:
+        v.add_item(review_button("dc:" + oid, "ai", reveal="1", label="⭐ 感想を書いて回数を受け取る"))
+    return v
 
 
 # ================================================================ 購入パネル（チケット・支援BOX・ソースコード）
@@ -1476,8 +1488,11 @@ class FreeBot(discord.Client):
                 await self.dm(uid, watch.started_text(r), v)
         elif kind == "paid_new":
             res = r.get("result") or {}
-            if uid and r.get("product") == "ai" and isinstance(res, dict) and self.ai_grant(r["order"], uid, res):
-                await self.dm(uid, "✅ お支払いを確認しました。\n" + aichat.result_line(res))   # Kyash の確認待ちのあとに入金が分かったとき
+            if uid and r.get("product") == "ai" and isinstance(res, dict):   # Kyash の確認待ちのあとに入金が分かったとき
+                if self.ai_grant(r["order"], uid, res):
+                    await self.dm(uid, "✅ お支払いを確認しました。\n" + aichat.result_line(res))
+                elif not self.ai_store.granted(r["order"]):
+                    await self.dm(uid, AI_REVIEW_FIRST, ai_review_view([r["order"]]))
             await self.purchase_alert(r)
 
     def heartbeat_info(self) -> dict:
@@ -1755,8 +1770,9 @@ class FreeBot(discord.Client):
 
     async def send_product(self, interaction: discord.Interaction, order_id: str, result: dict):
         """買ったもの（クーポンコード・ソースの zip）を本人にだけ渡す。"""
-        if result.get("product") == "ai":
-            self.ai_grant(order_id, interaction.user.id, result)
+        if result.get("product") == "ai" and not self.ai_grant(order_id, interaction.user.id, result) \
+                and not self.ai_store.granted(order_id):   # 感想を書いてから回数を足す
+            return await self._reply(interaction, AI_REVIEW_FIRST, ephemeral=True, view=ai_review_view([order_id]))
         text = "✅ お支払いを確認しました。\n\n" + core.result_text({"result": result})
         view = None
         if result.get("product") == "source":
@@ -1775,21 +1791,36 @@ class FreeBot(discord.Client):
 
     # ---- 🤖 AIに相談（回数を買う・自分だけのスレッドで話す。くわしくは aichat.py）
     def ai_grant(self, order_id: str, uid: int, res: dict) -> bool:
+        """回数を足す（感想を書いた注文だけ。管理者はそのまま）。戻り値：いま足したか。"""
+        if not self.free.unlimited(uid) and not records.has("dc:" + order_id):
+            return False
         return self.ai_store.grant(order_id, uid, str(res.get("plan") or ""), int(res.get("turns") or 0), int(res.get("files") or 0))
 
-    def ai_sync(self, uid: int) -> None:
-        """払い終わった AI の注文で、まだ足していないものを足す（画面を閉じてしまった・再起動した、など）。"""
+    def ai_sync(self, uid: int) -> list[str]:
+        """払い終わった AI の注文で、まだ足していないものを足す（画面を閉じてしまった・再起動した、など）。
+        戻り値：払ったが、感想がまだで足せていない注文。"""
+        waiting = []
         for o in self.free.recent_orders(uid, 30):
             res = o.get("result")
             if o.get("product") == "ai" and o.get("state") == "done" and isinstance(res, dict):
-                self.ai_grant(o["order"], uid, res)
+                if not self.ai_grant(o["order"], uid, res) and not self.ai_store.granted(o["order"]):
+                    waiting.append(o["order"])
+        return waiting
+
+    async def ai_waiting(self, interaction: discord.Interaction, waiting: list[str]) -> bool:
+        """感想待ちの購入があれば、書くボタンを出す（出したら True）。"""
+        if not waiting:
+            return False
+        await self._reply(interaction, AI_REVIEW_FIRST, ephemeral=True, view=ai_review_view(waiting))
+        return True
 
     async def ai_buy(self, interaction: discord.Interaction):
         if self.is_blocked(interaction.user.id):
             return await interaction.response.send_message(BLOCKED_MSG, ephemeral=True)
         if not aichat.enabled():
             return await interaction.response.send_message("いまは AI を準備中です。少し待ってからお試しください。", ephemeral=True)
-        await asyncio.to_thread(self.ai_sync, interaction.user.id)
+        if await self.ai_waiting(interaction, await asyncio.to_thread(self.ai_sync, interaction.user.id)):
+            return
         t, f = self.ai_store.bought_today(interaction.user.id)
         left_t, left_f = max(0, aichat.DAY_TURNS - t), max(0, aichat.DAY_FILES - f)
         if left_t <= 0:
@@ -1822,7 +1853,8 @@ class FreeBot(discord.Client):
 
     async def ai_left(self, interaction: discord.Interaction, uid: int | None = None):
         uid = uid or interaction.user.id
-        await asyncio.to_thread(self.ai_sync, uid)
+        if uid == interaction.user.id and await self.ai_waiting(interaction, await asyncio.to_thread(self.ai_sync, uid)):
+            return
         turns, files = self.ai_store.left(uid)
         tid = self.ai_store.thread_of(uid)
         extra = f"\nあなたのスレッド：<#{tid}>" if tid else ""
@@ -1834,8 +1866,10 @@ class FreeBot(discord.Client):
         if self.is_blocked(uid):
             return await interaction.response.send_message(BLOCKED_MSG, ephemeral=True)
         await interaction.response.defer(ephemeral=True, thinking=True)
-        await asyncio.to_thread(self.ai_sync, uid)
+        waiting = await asyncio.to_thread(self.ai_sync, uid)
         turns, _files = self.ai_store.left(uid)
+        if not turns and await self.ai_waiting(interaction, waiting):
+            return
         if not turns:
             return await interaction.followup.send("会話の残りがありません。「🛒 回数を買う」からどうぞ。", ephemeral=True)
         old = self.ai_store.thread_of(uid)
@@ -2267,6 +2301,8 @@ class FreeBot(discord.Client):
             v = discord.ui.View(timeout=None)
             v.add_item(review_button(key, shop, reveal, label="⭐ もう一度書く"))
             return await interaction.followup.send("⚠️ 感想を保存できませんでした。少し待ってもう一度お試しください。", ephemeral=True, view=v)
+        if shop == "ai":   # AI の回数は、感想を書いたこのときに足す（結果の文より先に）
+            await asyncio.to_thread(self.ai_sync, interaction.user.id)
         head = "⭐ ありがとうございます！感想は実績に載ります。" if saved else "この注文の感想は、もういただいています。ありがとうございました！"
         await interaction.followup.send(head + ("\n\n" + reveal[:1800] if reveal else ""), ephemeral=True)
         if saved:

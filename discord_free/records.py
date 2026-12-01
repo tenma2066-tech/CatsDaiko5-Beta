@@ -16,7 +16,7 @@ import paypay_gateway as G
 
 JST = ZoneInfo("Asia/Tokyo")
 SHOP_KEYS = {"にゃんこ代行": "nyanko", "ツムツム代行": "tsum", "ぷにぷに代行": "puni"}
-LABELS = {"nyanko": "🐱 にゃんこ", "tsum": "🟢 ツムツム", "puni": "👻 ぷにぷに"}
+LABELS = {"nyanko": "🐱 にゃんこ", "tsum": "🟢 ツムツム", "puni": "👻 ぷにぷに", "ai": "🤖 AI相談"}
 
 
 def stars(n: int) -> str:

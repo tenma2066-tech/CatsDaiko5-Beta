@@ -123,6 +123,10 @@ class Store:
             self._save()
             return True
 
+    def granted(self, order_id: str) -> bool:
+        with self._lock:
+            return order_id in self._d["granted"]
+
     def bought_today(self, uid: int) -> tuple[int, int]:
         with self._lock:
             b = (self._d["users"].get(str(uid)) or {}).get("bought", {}).get(core.today()) or {}
@@ -293,7 +297,7 @@ def panel_text() -> str:
             "-# レベルは AI の賢さの目安です（高いほど難しい質問に強く、返事は少し遅くなります）。\n"
             f"-# 1回＝あなたの1メッセージと、AIの返事1つ。買えるのは1人1日 会話{DAY_TURNS}回・ファイル{DAY_FILES}個まで。\n"
             "-# 返事が作れなかったときは、回数を戻します。会話の中身は、返事を作るためだけに使います。\n"
-            "**使い方**：「🛒 回数を買う」→ お支払い →「💬 話す」でスレッドが開きます。")
+            "**使い方**：「🛒 回数を買う」→ お支払い → ⭐ 星と感想を書く（回数が追加されます）→「💬 話す」でスレッドが開きます。")
 
 
 def left_text(turns: dict, files: int, bought: tuple[int, int]) -> str:

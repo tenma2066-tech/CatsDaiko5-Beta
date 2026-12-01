@@ -661,7 +661,7 @@ class Verify(unittest.TestCase):
             ia = SimpleNamespace(client=c)
             for b in support.VerifyPanel().children + B.RecordPanel().children:
                 await b.callback(ia)
-            self.assertEqual((c.verify_begin.await_count, c.show_terms.await_count, c.show_records.await_count), (1, 1, 4))   # 実績はもっと見る＋3部門
+            self.assertEqual((c.verify_begin.await_count, c.show_terms.await_count, c.show_records.await_count), (1, 1, 5))   # 実績はもっと見る＋4部門（AI 相談を含む）
             from discord_free import admin
             ids = {x.custom_id for x in admin.ServerView().children}
             self.assertTrue({"free:admin:gate", "free:admin:ungate"} <= ids)
@@ -1014,7 +1014,7 @@ class RecordLook(unittest.TestCase):
             c = SimpleNamespace(show_records=AsyncMock())
             for b in B.RecordPanel().children:
                 await b.callback(SimpleNamespace(client=c))
-            self.assertEqual([a.args[1] for a in c.show_records.await_args_list], [None, "nyanko", "tsum", "puni"])
+            self.assertEqual([a.args[1] for a in c.show_records.await_args_list], [None, "nyanko", "tsum", "puni", "ai"])
         asyncio.run(run())
 
 
@@ -2465,3 +2465,25 @@ class AIChatBot(unittest.TestCase):
         self.assertIn("ai", core.PANEL_KINDS)
         ids = {c.custom_id for c in B.AIPanel().children} | {c.custom_id for c in B.AIThreadView().children}
         self.assertTrue({"ai:buy", "ai:talk", "ai:left", "ai:t:plan", "ai:t:write", "ai:t:end"} <= ids)
+
+
+class AIReviewGate(unittest.TestCase):
+    def test_credits_only_after_review(self):
+        from types import SimpleNamespace
+
+        from discord_free import aichat, records
+        from discord_free import bot as B
+        store = aichat.Store(None)
+        orders = [{"order": "o9", "product": "ai", "state": "done", "result": {"product": "ai", "plan": "haiku", "turns": 3, "files": 0}}]
+        fake = SimpleNamespace(ai_store=store, free=SimpleNamespace(unlimited=lambda u: u == OWNER,
+                                                                    recent_orders=lambda u, n: orders))
+        fake.ai_grant = lambda o, u, r: B.FreeBot.ai_grant(fake, o, u, r)
+        with patch.object(records, "has", return_value=False):
+            self.assertEqual(B.FreeBot.ai_sync(fake, U1), ["o9"])             # 感想がまだ → 足さない
+            self.assertEqual(store.left(U1), ({}, 0))
+            self.assertTrue(B.FreeBot.ai_grant(fake, "o8", OWNER, orders[0]["result"]))   # 管理者はそのまま
+        with patch.object(records, "has", return_value=True):
+            self.assertEqual(B.FreeBot.ai_sync(fake, U1), [])
+        self.assertEqual(store.left(U1), ({"haiku": 3}, 0))
+        self.assertIn("ai", records.LABELS)
+        self.assertEqual(B.ai_review_view(["o9"]).children[0].custom_id, "rv:m:a:o9")
