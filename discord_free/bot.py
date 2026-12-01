@@ -1474,9 +1474,10 @@ class FreeBot(discord.Client):
             self.settings.set("restart_pending", p)
         return p
 
-    async def request_restart(self, by: str) -> str:
-        """再起動を予約する。新しい実行の開始は止め（お客さんには「アップデート中・数分で続きます」）、いまのが終わったら再起動。"""
-        self.settings.set("restart_pending", {"at": time.time(), "by": by})
+    async def request_restart(self, by: str, kind: str = "bot") -> str:
+        """再起動を予約する。新しい実行の開始は止め（お客さんには「アップデート中・数分で続きます」）、いまのが終わったら再起動。
+        kind："bot"＝お店のボットだけ／"mac"＝Mac ごと（遠隔操作の「🔁 Mac を再起動」）。"""
+        self.settings.set("restart_pending", {"at": time.time(), "by": by, "kind": kind})
         self.free.A._drain_until = time.time() + 1800
         n = len(await asyncio.to_thread(self.busy_now))
         await self.restart_tick()
@@ -1507,6 +1508,16 @@ class FreeBot(discord.Client):
             ops.RESTART_FILE.unlink()
         except OSError:
             pass
+        if p.get("kind") == "mac":
+            await self.notify(f"🔁 実行中の注文がなくなったので、**Mac を再起動します**（頼んだ人：{p.get('by')}）。"
+                              "数分で戻ります（戻らなければ5分後に VPS の緊急用ボットが入ります）。")
+            admin.console.audit(0, "Mac を再起動（予約していたもの）")
+            code, out = await admin.console.run_shell(admin.console.FIXED["reboot"][1], 30)
+            if code != 0:   # 画面にだれもログインしていない（無人起動のあと）などで、再起動を頼めなかった
+                self.cancel_restart()
+                await self.notify("⚠️ **Mac を再起動できませんでした**（ログインしていない状態では、この方法では再起動できません）。"
+                                  f"注文の受付は元に戻しました。\n```\n{admin.console.clip(out, 300)}\n```")
+            return
         await self.notify(f"🔄 実行中の注文がなくなったので、ボットを再起動します（頼んだ人：{p.get('by')}）。15秒ほどで戻ります。")
         admin.console.detach(admin.console.FIXED["restart_bot"][1])
 

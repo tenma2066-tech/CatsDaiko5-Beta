@@ -1373,12 +1373,12 @@ class ConfirmRun(discord.ui.View):
             return await interaction.response.send_message(DENIED, ephemeral=True)
         self.stop()
         await interaction.response.edit_message(content=f"▶️ 実行します：{self.label[:200]}", view=None)
-        if self.key in console.DETACHED:
-            await _con_record(interaction, self.label)
-            await interaction.followup.send(f"🔄 **{self.label}** を数秒後に始めます。"
-                                            + ("1分ほどで戻ります（パネルは自動で最新になります）。" if self.key == "restart_bot"
-                                               else "Mac が立ち上がると、ボットも自動で戻ります（数分）。"), ephemeral=True)
-            console.detach(self.cmd)
+        if self.key in console.DETACHED:   # ボット・Mac の再起動：実行中の注文が終わるのを待ってから（すぐには止めない）
+            await _con_record(interaction, self.label + "（予約）")
+            msg = await interaction.client.request_restart(f"<@{interaction.user.id}>", "mac" if self.key == "reboot" else "bot")
+            await interaction.followup.send(f"🛟 **{self.label}** を予約しました。{msg}\n"
+                                            "待っているあいだ、新しい実行は始めません。やめるときは管理パネル「✖ 再起動の予約をやめる」。",
+                                            ephemeral=True)
             return
         await _con_run(interaction, self.label, self.cmd)
 

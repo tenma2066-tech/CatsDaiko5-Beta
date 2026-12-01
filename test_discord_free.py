@@ -2711,3 +2711,39 @@ class ThroughAppKujiLimit(ThroughApp):
         s, d, _ = self.free.shop._call(U1, "post", "/api/kuji/order", {})
         self.assertEqual(s, 400)
         self.assertIn("1日", d["error"])
+
+
+class SafeMacReboot(unittest.TestCase):
+    def test_mac_reboot_waits_and_reports_failure(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from discord_free import bot as B
+        from discord_free import ops
+        from discord_free import support as S
+        st = S.Settings(os.path.join(tempfile.mkdtemp(), "s.json"))
+        A_fake = SimpleNamespace(_drain_until=0.0)
+        fake = SimpleNamespace(settings=st, free=SimpleNamespace(A=A_fake), notify=AsyncMock())
+        busy = [[{"state": "started"}]]
+        fake.busy_now = lambda: busy[0]
+        fake.restart_pending = lambda: B.FreeBot.restart_pending(fake)
+        fake.restart_tick = lambda: B.FreeBot.restart_tick(fake)
+        fake.cancel_restart = lambda: B.FreeBot.cancel_restart(fake)
+        ran = []
+
+        async def shell(cmd, timeout=60):
+            ran.append(cmd)
+            return 1, "System Events got an error"
+        with patch.object(ops, "RESTART_FILE", Path(tempfile.mkdtemp()) / "r"), \
+                patch.object(B.admin.console, "run_shell", shell), patch.object(B.admin.console, "detach") as det:
+            msg = asyncio.run(B.FreeBot.request_restart(fake, "<@1>", "mac"))
+            self.assertIn("1件", msg)
+            self.assertEqual(ran, [])                                          # 実行中 → まだ再起動しない
+            busy[0] = []
+            asyncio.run(B.FreeBot.restart_tick(fake))
+            self.assertEqual(ran, [B.admin.console.FIXED["reboot"][1]])        # 終わった → Mac を再起動
+            det.assert_not_called()                                            # ボットの再起動ではない
+            self.assertIn("再起動できませんでした", fake.notify.await_args.args[0])   # 失敗したら知らせて
+            self.assertEqual(A_fake._drain_until, 0.0)                          # 受付を戻す
+            self.assertFalse(st.get("restart_pending"))
