@@ -4631,7 +4631,7 @@ def _qa_live(shop: str) -> dict:
 
 # ---------------------------------------------------------------- 10. チケット・支援BOX・ソースコード購入（docs/TICKETS.md）
 PRODUCT_LABELS = {"ticket_once": "1回なんでも無料チケット", "ticket_period": "期間無料チケット", "support": "支援BOX",
-                  "source": "ソースコード一式", "ai": "AIチャットの回数", "kuji": "TNくじ"}
+                  "source": "ソースコード一式", "ai": "AIチャットの回数", "kuji": "TNくじ", "psp": "プロスピ代行"}
 
 
 def _period_label(days: int) -> str:
@@ -4661,7 +4661,7 @@ def _create_product_order(product: dict, amount: int, summary: str):
         breakdown = [{"label": summary, "count": 1, "unit": amount}]
         base_amount = amount
         # PayPay が使えないあいだの全品割引。支援BOXは金額をお客さんが決める（お礼の気持ち）ので割り引かない
-        off_pct = payments.paypay_off_pct() if product.get("type") not in ("support", "ai", "kuji") else 0   # AI は値段を決めて案内している
+        off_pct = payments.paypay_off_pct() if product.get("type") not in ("support", "ai", "kuji", "psp") else 0   # AI は値段を決めて案内している
         if off_pct and amount > 0:
             discounted = amount * (100 - off_pct) // 100
             breakdown.append({"label": f"{payments.PAYPAY_OFF_LABEL}（{off_pct}%引き）", "count": 1, "unit": discounted - amount,
@@ -4687,6 +4687,17 @@ def _deliver_product(order: dict):
         with _orders_lock:
             order["state"] = "paid"
         return jsonify(error="注文が見つかりません。画面を開き直してください。", code="order_missing"), 404
+    if p["type"] == "psp":   # プロスピ代行：発行するクーポンは無い。受け付けて「作業待ち」にするだけ（実行はボット側）
+        result = {"product": "psp", "ref": p.get("ref"), "product_key": p.get("product_key"), "laps": int(p.get("laps") or 0),
+                  "energy": bool(p.get("energy"))}
+        with _orders_lock:
+            order.update(state="done", result=result, diag=f"プロスピ受付 {time.strftime('%m/%d %H:%M')}")
+        try:
+            paypay_gateway.mark_used(order.get("link_code"))
+        except Exception:
+            _log_orders.exception("mark_used failed")
+        _persist_orders()
+        return jsonify(order=order_id, state="done", result=result)
     if p["type"] == "kuji":   # TNくじ：引いた結果は注文に残す（発行に失敗してやり直しても、引き直さない）
         from discord_free import kuji
         with _orders_lock:
@@ -4880,6 +4891,26 @@ def _ai_today_counts(owner: str) -> tuple[int, int]:
                 turns += int(p.get("turns") or 0)
                 files += int(p.get("files") or 0)
     return turns, files
+
+
+@app.post("/api/psp/order")
+def psp_order():
+    """プロスピ代行（Discord のボットから）。引き継ぎ情報は入れない（ref だけ）。"""
+    from discord_free import psp
+    data = _json_body()
+    product = str(data.get("product") or "")
+    ref = str(data.get("ref") or "")
+    try:
+        laps = int(data.get("laps") or 0)
+    except (TypeError, ValueError):
+        laps = 0
+    energy = bool(data.get("energy"))
+    if product not in psp.PRODUCTS or not re.fullmatch(r"[A-Za-z0-9_-]{6,64}", ref):
+        return jsonify(error="注文の内容が正しくありません。", code="bad_product"), 400
+    amount = psp.price(product, laps)
+    label = f"{PRODUCT_LABELS['psp']}（{psp.product_label(product, laps)}" + ("・エナジー有" if energy else "") + "）"
+    return _create_product_order({"type": "psp", "ref": ref, "product_key": product, "laps": laps, "energy": energy},
+                                 amount, label)
 
 
 @app.post("/api/kuji/order")

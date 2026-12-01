@@ -109,7 +109,7 @@ class DailyStore:
 
 
 ADMIN_KINDS = ("admin_orders", "admin_users", "admin_server", "admin_info", "admin_prices", "admin_paypay", "admin_emergency")   # 管理パネル（同じチャンネルに4枚まとめて置く）
-PANEL_KINDS = GAMES + ("ticket", "admin", "status", "shop", "record", "verify", "qa", "news", "console", "ai", "kuji") + ADMIN_KINDS   # "admin" は前の1枚（起動時に4枚へ置き換える）
+PANEL_KINDS = GAMES + ("ticket", "admin", "status", "shop", "record", "verify", "qa", "news", "console", "ai", "kuji", "psp") + ADMIN_KINDS   # "admin" は前の1枚（起動時に4枚へ置き換える）
 
 
 class UserIndex:
@@ -608,6 +608,9 @@ def result_text(st: dict) -> str:
     if isinstance(res, dict) and res.get("product") == "ai":
         from . import aichat
         parts.append(aichat.result_line(res))
+    if isinstance(res, dict) and res.get("product") == "psp":
+        from . import psp as _psp
+        parts.append(_psp.result_line(res))
     if isinstance(res, dict) and res.get("product") == "source":
         parts.append("📦 **ソースコード**：下の「📦 ダウンロード」から受け取れます（あなたにしか見えません）。")
     if isinstance(res, dict):

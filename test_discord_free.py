@@ -2747,3 +2747,77 @@ class SafeMacReboot(unittest.TestCase):
             self.assertIn("再起動できませんでした", fake.notify.await_args.args[0])   # 失敗したら知らせて
             self.assertEqual(A_fake._drain_until, 0.0)                          # 受付を戻す
             self.assertFalse(st.get("restart_pending"))
+
+
+class Psp(unittest.TestCase):
+    """プロスピ代行：料金・入力確認・引き継ぎ情報の暗号化預かり。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_price_and_check(self):
+        from discord_free import psp
+        self.assertEqual((psp.price("rank"), psp.price("m10"), psp.price("m20"), psp.price("m30")), (250, 550, 1100, 1650))
+        self.assertEqual(psp.price("mcustom", 10), 550)
+        self.assertEqual(psp.price("mcustom", 11), 1100)       # 10周ごと切り上げ
+        self.assertEqual(psp.price("mcustom", 30), 1650)
+        self.assertEqual(psp.laps_of("mcustom", 25), 25)
+        self.assertEqual(psp.laps_of("m20"), 20)
+        self.assertEqual(psp.check_order("m10", "ABCD1234", "pw"), "")
+        self.assertIn("8文字", psp.check_order("m10", "ABC", "pw"))
+        self.assertIn("パスワード", psp.check_order("m10", "ABCD1234", ""))
+        self.assertIn("周回数", psp.check_order("mcustom", "ABCD1234", "pw", 5))
+        self.assertIn("商品", psp.check_order("xxx", "ABCD1234", "pw"))
+        self.assertIn("★M 20周", psp.product_label("mcustom", 20))
+        self.assertIn("プロスピ", psp.panel_text())
+
+    def test_cred_store_encrypts_and_forgets(self):
+        from discord_free import psp
+        path = os.path.join(self.tmp.name, "psp.json")
+        s = psp.CredStore(path)
+        s.put("ref1", U1, "m10", 10, "ABCD1234", "secretpw")
+        raw = open(path, encoding="utf-8").read()
+        self.assertNotIn("secretpw", raw)                      # 平文で保存しない
+        self.assertNotIn("ABCD1234", raw)
+        self.assertEqual(os.path.getsize(os.path.join(self.tmp.name, "psp.key")), 32)
+        again = psp.CredStore(path)                            # 再起動しても復号できる
+        c = again.get("ref1")
+        self.assertEqual((c["trans_cd"], c["password"], c["product"], c["uid"]), ("ABCD1234", "secretpw", "m10", U1))
+        again.forget("ref1")
+        self.assertIsNone(psp.CredStore(path).get("ref1"))
+
+    def test_engine_off_by_default(self):
+        from discord_free import psp
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PSP_ENGINE_ON", None)
+            self.assertFalse(psp.engine_on())
+
+    def test_panel_and_modal_wiring(self):
+        from discord_free import bot as B
+        from discord_free import psp
+        self.assertIn("psp", core.PANEL_KINDS)
+        ids = [c.custom_id for c in B.PspPanel().children]
+        self.assertTrue(all(f"psp:buy:{k}" in ids for k in psp.PRODUCTS))
+        self.assertIn("free:history", ids)                     # 🧾 購入履歴も付く
+        m = B.PspModal(None, "mcustom")
+        self.assertEqual(len(m.children), 3)                   # コード・パスワード・周回数
+        self.assertEqual(len(B.PspModal(None, "m10").children), 2)
+
+
+class ThroughAppPsp(ThroughApp):
+    def test_psp_order_and_delivery(self):
+        ref = "psptest123456"
+        r = self.free.shop._call(U1, "post", "/api/psp/order", {"product": "m20", "ref": ref, "laps": 20, "energy": False})
+        self.assertEqual(r[0], 200, r[1])
+        self.assertEqual(r[1]["amount"], 1100)
+        o = A._orders[r[1]["order"]]
+        o["state"] = "paid"
+        with A.app.test_request_context():
+            A._start_paid_order(o)
+        self.assertEqual(o["state"], "done")
+        self.assertEqual(o["result"], {"product": "psp", "ref": ref, "product_key": "m20", "laps": 20, "energy": False})
+        self.assertEqual(self.free.shop._call(U1, "post", "/api/psp/order", {"product": "xxx", "ref": ref})[0], 400)
+        self.assertEqual(self.free.shop._call(U1, "post", "/api/psp/order", {"product": "m10", "ref": "bad ref!"})[0], 400)

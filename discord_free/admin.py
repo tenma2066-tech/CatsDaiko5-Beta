@@ -85,6 +85,7 @@ class OrdersView(discord.ui.View):
         _btn(self, "📈 きょうの日報", "free:adm:report", "report", discord.ButtonStyle.primary, row=1)
         _btn(self, "🤖 AIの原価", "free:adm:aicost", "aicost", row=1)
         _btn(self, "🎰 くじの履歴", "free:adm:kujihist", "kujihist", row=1)
+        _btn(self, "🎌 プロスピ作業待ち", "free:adm:psp", "psp_wait", row=1)
 
 
 class UsersView(discord.ui.View):
@@ -1164,8 +1165,46 @@ async def _cancel_restart(ia):
     await _send(ia, "✖ 再起動の予約をやめました。新しい実行の受付も元に戻しました。")
 
 
+async def _psp_wait(ia):
+    """プロスピ代行で、入金済み・まだ引き継ぎ情報を消していない注文の一覧（管理者が手作業で代行するとき）。"""
+    await _thinking(ia)
+    from discord_free import bot as B
+    from discord_free import psp as P
+    rows = await asyncio.to_thread(ia.client.free.recent_orders, None, 300)
+    out, v = [], discord.ui.View(timeout=900)
+    for r in rows:
+        res = r.get("result") if isinstance(r.get("result"), dict) else {}
+        if r.get("product") != "psp" or res.get("product") != "psp":
+            continue
+        ref = res.get("ref", "")
+        if not ia.client.psp_creds.get(ref):   # 完了して消した注文は出さない
+            continue
+        when = time.strftime("%m/%d %H:%M", time.localtime(float(r.get("created") or 0)))
+        who = f"<@{r['user']}>" if r.get("user") else "（不明）"
+        out.append(f"`{when}` {P.product_label(res.get('product_key',''), int(res.get('laps') or 0))}"
+                   + ("・エナジー有" if res.get("energy") else "") + f"　{who}")
+        if len(v.children) < 20:
+            v.add_item(B.psp_cred_button(ref))
+            v.add_item(psp_done_button(ref))
+    if not out:
+        return await _send(ia, "🎌 作業待ちのプロスピ代行はありません。", title="🎌 プロスピ作業待ち")
+    await _send(ia, "\n".join(out[:15]) + "\n-# 🔑 で引き継ぎ情報・✅ で完了（情報を消す）。", title="🎌 プロスピ作業待ち", view=v)
+
+
+def psp_done_button(ref: str) -> discord.ui.Button:
+    b = discord.ui.Button(label="✅ 完了にする", style=discord.ButtonStyle.success)
+
+    async def cb(ia):
+        if not _guard(ia):
+            return await ia.response.send_message(DENIED, ephemeral=True)
+        await asyncio.to_thread(ia.client.psp_creds.forget, ref)
+        await ia.response.send_message("✅ 完了にしました。預かっていた引き継ぎ情報を消しました。", ephemeral=True)
+    b.callback = cb
+    return b
+
+
 ACTIONS.update({"report": _report, "aicost": _aicost, "kujihist": _kujihist, "safe_restart": _safe_restart,
-                "cancel_restart": _cancel_restart})
+                "cancel_restart": _cancel_restart, "psp_wait": _psp_wait})
 
 
 # ================================================================ 🛟 緊急用（7枚目）：Mac が止まっても、同じボタンが VPS の緊急用ボットで動く

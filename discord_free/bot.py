@@ -15,6 +15,7 @@ import base64
 import io
 import logging
 import os
+import secrets
 import threading
 import time
 
@@ -24,7 +25,7 @@ from discord import app_commands
 import puni_service
 import tsum_service
 import admin_ops
-from discord_free import admin, aichat, core, kuji, ops, machealth, maclink, qa, records, shell, support, terms, watch
+from discord_free import admin, aichat, core, kuji, ops, psp as psp_mod, machealth, maclink, qa, records, shell, support, terms, watch
 from discord_shop.bot import load_config
 
 log = logging.getLogger("discord_free")
@@ -308,6 +309,25 @@ class AIPanel(discord.ui.View):
         return cb
 
 
+def psp_cred_button(ref: str) -> discord.ui.Button:
+    """管理者だけ：預かった引き継ぎ情報を、本人にしか見えない形で出す。"""
+    b = discord.ui.Button(label="🔑 引き継ぎ情報を見る", style=discord.ButtonStyle.danger, custom_id=f"psp:cred:{ref}")
+
+    async def cb(ia: discord.Interaction):
+        if ia.user.id not in ia.client.cfg.owners:
+            return await ia.response.send_message(DENIED, ephemeral=True)
+        c = await asyncio.to_thread(ia.client.psp_creds.get, ref)
+        if not c:
+            return await ia.response.send_message("情報が見つかりません（代行が終わって消したか、期限切れ）。", ephemeral=True)
+        await ia.response.send_message(
+            f"🔑 **引き継ぎ情報**（あなたにしか見えません）\n"
+            f"商品：{psp_mod.product_label(c.get('product',''), int(c.get('laps') or 0))}\n"
+            f"引き継ぎコード：`{c.get('trans_cd','')}`\nパスワード：`{c.get('password','')}`\n"
+            "-# 代行が終わったら、管理パネルから「✅ 完了にする」で情報を消してください。", ephemeral=True)
+    b.callback = cb
+    return b
+
+
 def history_button() -> discord.ui.Button:
     """「🧾 購入履歴」（購入・AI・くじのパネルで共通の custom_id）。"""
     b = discord.ui.Button(label="🧾 購入履歴", style=discord.ButtonStyle.secondary, custom_id="free:history")
@@ -316,6 +336,54 @@ def history_button() -> discord.ui.Button:
         await ia.client.show_history(ia)
     b.callback = cb
     return b
+
+
+class PspPanel(discord.ui.View):
+    """🎌 プロスピ代行のパネル（置く用・常駐用で共通）。商品ごとにボタン → 引き継ぎ情報のモーダル。"""
+
+    def __init__(self):
+        super().__init__(timeout=None)
+        for key in ("rank", "rank_energy", "m10", "m20", "m30", "mcustom"):
+            label = psp_mod.PRODUCTS[key][0]
+            b = discord.ui.Button(label=f"{label}（{psp_mod.price(key):,}円〜）" if psp_mod.PRODUCTS[key][4]
+                                  else f"{label}（{psp_mod.price(key):,}円）",
+                                  style=discord.ButtonStyle.success if key.startswith("rank") else discord.ButtonStyle.primary,
+                                  custom_id=f"psp:buy:{key}")
+            b.callback = self._mk(key)
+            self.add_item(b)
+        self.add_item(history_button())
+
+    @staticmethod
+    def _mk(key):
+        async def cb(interaction: discord.Interaction):
+            await interaction.client.psp_buy(interaction, key)
+        return cb
+
+
+class PspModal(discord.ui.Modal):
+    """引き継ぎコード・パスワード（＋カスタムは周回数）。中身は暗号化して預かる。"""
+
+    def __init__(self, bot: "FreeBot", product: str):
+        super().__init__(title=f"プロスピ代行：{psp_mod.PRODUCTS[product][0][:30]}")
+        self.bot, self.product = bot, product
+        self.trans_cd = discord.ui.TextInput(label="引き継ぎコード（英数字8文字）", min_length=8, max_length=8)
+        self.password = discord.ui.TextInput(label="引き継ぎパスワード", max_length=64)
+        self.add_item(self.trans_cd)
+        self.add_item(self.password)
+        self.laps = None
+        if psp_mod.PRODUCTS[product][4]:   # カスタム
+            self.laps = discord.ui.TextInput(label="周回数（10〜100・10周ごと）", max_length=3, default="10")
+            self.add_item(self.laps)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        laps = 0
+        if self.laps is not None:
+            raw = str(self.laps.value).strip()
+            if not raw.isdigit():
+                return await interaction.response.send_message("⚠️ 周回数は数字で入れてください。", ephemeral=True)
+            laps = int(raw)
+        await self.bot.psp_create(interaction, self.product, str(self.trans_cd.value).strip(),
+                                  str(self.password.value), laps)
 
 
 class KujiPanel(discord.ui.View):
@@ -1099,6 +1167,7 @@ class FreeBot(discord.Client):
         self._review_fails: dict[str, int] = {}
         self._review_rejects: dict[str, int] = {}
         self.login_guard = watch.LoginGuard()
+        self._psp_announced: set[str] = set(self.settings.get("psp_announced") or [])   # プロスピの受付を二重に知らせない
         self._seen: dict[str, str] | None = None     # 見張り：注文 → 前に見た状態（None＝まだ一度も見ていない）
         self._alerted: dict[str, float] = {}          # 同じ異常を何度も知らせない（種類 → 最後に知らせた時刻）
         self._captcha_told: set[str] = set()          # DM で知らせた画像認証（同じものは1回だけ）
@@ -1106,6 +1175,7 @@ class FreeBot(discord.Client):
         self.health: dict = {}                        # 最後の健康診断（machealth.collect の結果）
         base = os.environ.get("PAYPAY_DATA_DIR")
         self.ai_store = aichat.Store(os.path.join(base, "discord_free_ai.json") if base else None)   # AIチャットの残り回数・スレッド
+        self.psp_creds = psp_mod.CredStore(os.path.join(base, "discord_free_psp.json") if base else None)   # プロスピの引き継ぎ情報（暗号化）
         self._ai_busy: set[int] = set()               # 返事を作っているスレッド
 
     async def setup_hook(self):
@@ -1217,6 +1287,12 @@ class FreeBot(discord.Client):
             await self.place_panel(interaction, "ai", "AIに相談パネル",
                                    note="\n会話は、このチャンネルに作る本人だけのスレッド（非公開）で行います。"
                                         "ボットに「非公開スレッドの作成」「スレッドでメッセージを送信」の権限が要ります。")
+
+        @self.tree.command(name="psp-setup", description="プロスピ代行パネルを、いまのチャンネルに置く（管理者だけ）")
+        async def psp_setup(interaction: discord.Interaction):
+            if interaction.user.id not in self.cfg.owners:
+                return await interaction.response.send_message(DENIED, ephemeral=True)
+            await self.place_panel(interaction, "psp", "プロスピ代行パネル")
 
         @self.tree.command(name="news-setup", description="お知らせパネルを、いまのチャンネルに置く（管理者だけ）")
         async def news_setup(interaction: discord.Interaction):
@@ -1646,6 +1722,8 @@ class FreeBot(discord.Client):
                 await self.dm(uid, watch.started_text(r), v)
         elif kind == "paid_new":
             res = r.get("result") or {}
+            if r.get("product") == "psp" and isinstance(res, dict):
+                await self.psp_announce(r["order"], res, int(r["user"]) if r.get("user") else None)
             if uid and r.get("product") == "kuji" and isinstance(res, dict) and res.get("coupon"):   # 確認待ちのあとに入金が分かった
                 await self.dm(uid, "✅ お支払いを確認しました。\n\n" + kuji.result_line(res))
             if r.get("product") == "kuji" and isinstance(res, dict) and int(res.get("rank") or 9) <= 2:
@@ -1769,6 +1847,8 @@ class FreeBot(discord.Client):
             return aichat.panel_text(), AIPanel()
         if kind == "kuji":
             return kuji.panel_text(), KujiPanel()
+        if kind == "psp":
+            return psp_mod.panel_text(), PspPanel()
         if kind == "console":
             return admin.console_panel_text(self), admin.ConsoleView(self.console_live())
         if kind == "verify":
@@ -1938,6 +2018,8 @@ class FreeBot(discord.Client):
         if result.get("product") == "ai" and not self.ai_grant(order_id, interaction.user.id, result) \
                 and not self.ai_store.granted(order_id):   # 感想を書いてから回数を足す
             return await self._reply(interaction, AI_REVIEW_FIRST, ephemeral=True, view=ai_review_view([order_id]))
+        if result.get("product") == "psp":
+            return await self.psp_announce(order_id, result, interaction.user.id, interaction)
         text = "✅ お支払いを確認しました。\n\n" + core.result_text({"result": result})
         view = None
         if result.get("product") == "source":
@@ -2002,6 +2084,59 @@ class FreeBot(discord.Client):
         await interaction.response.defer(ephemeral=True, thinking=True)
         text = await asyncio.to_thread(self.history_text, interaction.user.id)
         await interaction.followup.send("🧾 **あなたの購入履歴**（新しい順・あなたにしか見えません）\n" + text[:1850], ephemeral=True)
+
+    # ---- 🎌 プロスピ代行（くわしくは psp.py。受付・支払い・引き継ぎ情報の預かり）
+    async def psp_buy(self, interaction: discord.Interaction, product: str):
+        if self.is_blocked(interaction.user.id):
+            return await interaction.response.send_message(BLOCKED_MSG, ephemeral=True)
+        if product not in psp_mod.PRODUCTS:
+            return await interaction.response.send_message("商品が見つかりません。", ephemeral=True)
+        await interaction.response.send_modal(PspModal(self, product))
+
+    async def psp_create(self, interaction: discord.Interaction, product: str, trans_cd: str, password: str, laps: int):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        err = psp_mod.check_order(product, trans_cd, password, laps)
+        if err:
+            return await interaction.followup.send(f"⚠️ {err}", ephemeral=True)
+        if not await asyncio.to_thread(self.free.pay_ready):
+            return await interaction.followup.send("いまはお支払いを受け付けていません。少し時間をおいてお試しください。", ephemeral=True)
+        uid = interaction.user.id
+        self.free.remember(uid)
+        ref = "psp" + secrets.token_urlsafe(12)
+        await asyncio.to_thread(self.psp_creds.put, ref, uid, product, psp_mod.laps_of(product, laps), trans_cd, password)
+        s, d, _r = await asyncio.to_thread(self.free.shop._call, uid, "post", "/api/psp/order",
+                                           {"product": product, "ref": ref, "laps": psp_mod.laps_of(product, laps),
+                                            "energy": psp_mod.PRODUCTS[product][3]})
+        if s != 200 or not d.get("order"):
+            await asyncio.to_thread(self.psp_creds.forget, ref)
+            return await interaction.followup.send(f"⚠️ {d.get('error') or '注文を作れませんでした。'}", ephemeral=True)
+        amount = int(d.get("amount") or 0)
+        await interaction.followup.send(
+            f"🎌 **プロスピ代行：{psp_mod.product_label(product, laps)}**：**{amount:,}円**\n"
+            + pay_steps(self.free, amount, "引き継ぎ情報は暗号化して預かりました（管理者だけが扱います）。入金を確認でき次第、受け付けます。"),
+            ephemeral=True, view=PayView(self, str(d["order"]), amount))
+
+    async def psp_announce(self, order_id: str, res: dict, uid: int | None, interaction=None) -> None:
+        """プロスピの入金を確認したとき（同期の支払い・あとからの入金の両方から呼ぶ。同じ注文は1回だけ）。"""
+        product, laps = res.get("product_key", ""), int(res.get("laps") or 0)
+        if interaction is not None:   # 支払い直後：その場で受付を見せる
+            await self._reply(interaction, psp_mod.queued_text(product, laps), ephemeral=True)
+        if order_id in self._psp_announced:
+            return
+        self._psp_announced.add(order_id)
+        self.settings.set("psp_announced", sorted(self._psp_announced)[-1000:])
+        if uid and interaction is None:   # あとから入金が分かった → DM で受付を知らせる
+            await self.dm(uid, psp_mod.queued_text(product, laps))
+        extra = "🤖 エンジン接続済み：自動で代行します。" if psp_mod.engine_on() else "✋ オーナー作業待ち：手作業で代行してください。"
+        who = f"・<@{uid}>" if uid else ""
+        v = discord.ui.View(timeout=None)
+        v.add_item(psp_cred_button(res.get("ref", "")))
+        await self.notify(f"🎌 **プロスピ代行の入金**：{psp_mod.product_label(product, laps)}"
+                          + ("・エナジー有" if res.get("energy") else "") + who + f"\n{extra}")
+        label = psp_mod.product_label(product, laps)
+        for o in self.cfg.owners:
+            await self.dm(int(o), f"🎌 **プロスピ代行 作業待ち**：{label}" + who + f"\n{extra}\n"
+                          "下のボタンで引き継ぎ情報を見られます（管理パネル「🧾 注文」→「🎌 プロスピ作業待ち」からも）。", v)
 
     # ---- 🎰 TNくじ（くわしくは kuji.py。引くのはお店が入金を確認したとき）
     async def kuji_buy(self, interaction: discord.Interaction):
