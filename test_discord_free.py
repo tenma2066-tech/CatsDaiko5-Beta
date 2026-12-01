@@ -2280,3 +2280,188 @@ class FreeEnded(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AIChat(unittest.TestCase):
+    """🤖 AIに相談：値段・1日の上限・回数の足し引き・ファイル・AI の返事。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_price_and_limits(self):
+        from discord_free import aichat
+        self.assertEqual(aichat.price("haiku", 10, 0), 100)
+        self.assertEqual(aichat.price("sonnet", 10, 0), 200)
+        self.assertEqual(aichat.price("opus", 10, 0), 400)
+        self.assertEqual(aichat.price("opus", 1, 5), 90)
+        self.assertEqual(aichat.check_order("haiku", 10, 5), "")
+        self.assertTrue(aichat.check_order("haiku", 11, 0))
+        self.assertTrue(aichat.check_order("haiku", 0, 0))
+        self.assertTrue(aichat.check_order("haiku", 1, 6))
+        self.assertTrue(aichat.check_order("gpt", 1, 0))
+        self.assertTrue(aichat.check_order("haiku", 4, 0, used_turns=7))     # きょう7回買った → あと3回
+        self.assertEqual(aichat.check_order("haiku", 3, 0, used_turns=7), "")
+        self.assertTrue(aichat.check_order("haiku", 1, 2, used_files=4))
+
+    def test_store_grant_once_use_and_give_back(self):
+        from discord_free import aichat
+        path = os.path.join(self.tmp.name, "ai.json")
+        s = aichat.Store(path)
+        self.assertTrue(s.grant("o1", U1, "opus", 3, 2))
+        self.assertFalse(s.grant("o1", U1, "opus", 3, 2))                    # 同じ注文は1回だけ
+        self.assertEqual(s.left(U1), ({"opus": 3}, 2))
+        self.assertEqual(s.bought_today(U1), (3, 2))
+        self.assertTrue(s.use(U1, "haiku"))                                   # 残りのないレベルは使えない
+        self.assertEqual(s.use(U1, "opus", 1), "")
+        self.assertTrue(s.use(U1, "opus", 5))                                 # ファイルが足りない → 何も減らさない
+        s.give_back(U1, "opus", 1)
+        again = aichat.Store(path)                                            # 再起動しても残る
+        self.assertEqual(again.left(U1), ({"opus": 3}, 2))
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+        with patch.object(core, "today", return_value="2099-01-01"):
+            self.assertEqual(again.bought_today(U1), (0, 0))                  # 次の日はまた買える
+
+    def test_threads_and_history(self):
+        from discord_free import aichat
+        s = aichat.Store(None)
+        s.open_thread(500, U1, "haiku")
+        s.open_thread(501, U1, "sonnet")                                      # 1人1つ（古いのは忘れる）
+        self.assertIsNone(s.thread(500))
+        self.assertEqual(s.thread_of(U1), 501)
+        for i in range(10):
+            s.add_hist(501, f"q{i}", f"a{i}")
+        self.assertEqual(len(s.thread(501)["hist"]), aichat.HISTORY)
+        s.set_plan(501, "opus")
+        self.assertEqual(s.thread(501)["plan"], "opus")
+        s.reset(501)
+        self.assertEqual(s.thread(501)["hist"], [])
+        s.close_thread(501)
+        self.assertIsNone(s.thread_of(U1))
+
+    def test_file_blocks(self):
+        from discord_free import aichat
+        b, e = aichat.file_block("a.png", "image/png", b"\x89PNG....")
+        self.assertEqual((b["type"], e), ("image", ""))
+        b, e = aichat.file_block("a.py", None, "print('こんにちは')".encode())
+        self.assertIn("こんにちは", b["text"])
+        pdf = b"%PDF-1.4 " + b"<< /Type /Pages >> " + b"<< /Type /Page >> " * 3
+        self.assertEqual(aichat.pdf_pages(pdf), 3)
+        self.assertEqual(aichat.file_block("x.pdf", "application/pdf", pdf)[0]["type"], "document")
+        self.assertTrue(aichat.file_block("big.pdf", "application/pdf", b"<< /Type /Page >>" * 21)[1])
+        self.assertTrue(aichat.file_block("a.exe", "application/octet-stream", b"MZ")[1])
+        self.assertTrue(aichat.file_block("a.png", "image/png", b"0" * (aichat.IMAGE_MAX + 1))[1])
+
+    def test_ask_and_split(self):
+        from types import SimpleNamespace
+
+        from discord_free import aichat
+        sent = {}
+
+        def resp(stop, text):
+            return SimpleNamespace(stop_reason=stop, content=[SimpleNamespace(type="text", text=text)])
+
+        class FakeClient:
+            def __init__(self, r):
+                self.messages = SimpleNamespace(create=lambda **kw: (sent.update(kw), r)[1])
+        ok, out = aichat.ask("opus", [{"role": "user", "text": "前"}, {"role": "assistant", "text": "答え"}], "質問", [],
+                             FakeClient(resp("end_turn", "こたえ")))
+        self.assertEqual((ok, out), (True, "こたえ"))
+        self.assertEqual(sent["model"], "claude-opus-5-5")
+        self.assertEqual(len(sent["messages"]), 3)
+        self.assertFalse(aichat.ask("haiku", [], "x", [], FakeClient(resp("refusal", "")))[0])
+        self.assertIn("切れました", aichat.ask("haiku", [], "x", [], FakeClient(resp("max_tokens", "途中")))[1])
+
+        class Broken:
+            messages = SimpleNamespace(create=lambda **kw: (_ for _ in ()).throw(RuntimeError("x")))
+        self.assertFalse(aichat.ask("sonnet", [], "x", [], Broken())[0])
+        parts = aichat.split("あ" * 5000)
+        self.assertTrue(all(len(p) <= 1900 for p in parts) and "".join(parts) == "あ" * 5000)
+
+    def test_texts(self):
+        from discord_free import aichat
+        t = aichat.panel_text()
+        for word in ("10円", "20円", "40円", "100円", "200円", "400円", "低レベル", "中レベル", "高レベル"):
+            self.assertIn(word, t)
+        self.assertIn("会話 **3回**", core.result_text({"result": {"product": "ai", "plan": "opus", "turns": 3, "files": 1}}))
+
+
+class ThroughAppAI(ThroughApp):
+    def test_ai_order_limit_and_delivery(self):
+        r = self.free.shop._call(U1, "post", "/api/ai/order", {"plan": "sonnet", "turns": 7, "files": 2})
+        self.assertEqual(r[0], 200, r[1])
+        self.assertEqual(r[1]["amount"], 7 * 20 + 2 * 10)
+        r2 = self.free.shop._call(U1, "post", "/api/ai/order", {"plan": "haiku", "turns": 10, "files": 0})
+        self.assertEqual(r2[0], 200, r2[1])                                  # 払っていない前の注文は置き換え
+        self.assertNotIn(r[1]["order"], A._orders)
+        o = A._orders[r2[1]["order"]]
+        o["state"] = "paid"
+        with A.app.test_request_context():
+            A._start_paid_order(o)
+        self.assertEqual(o["state"], "done")
+        self.assertEqual(o["result"], {"product": "ai", "plan": "haiku", "turns": 10, "files": 0})
+        r3 = self.free.shop._call(U1, "post", "/api/ai/order", {"plan": "haiku", "turns": 1, "files": 0})
+        self.assertEqual(r3[0], 400)                                          # きょうはもう10回
+        self.assertEqual(self.free.shop._call(U2, "post", "/api/ai/order", {"plan": "opus", "turns": 11})[0], 400)
+        row = next(x for x in self.free.recent_orders(U1) if x["order"] == r2[1]["order"])
+        self.assertEqual(row["product"], "ai")
+
+
+class AIChatBot(unittest.TestCase):
+    def test_answer_uses_and_gives_back(self):
+        import asyncio
+        from types import SimpleNamespace
+
+        from discord_free import aichat
+        from discord_free import bot as B
+        store = aichat.Store(None)
+        store.grant("o1", U1, "haiku", 2, 1)
+        store.open_thread(700, U1, "haiku")
+        sent = []
+
+        class Ch:
+            id = 700
+
+            async def send(self, text, **kw):
+                sent.append(text)
+
+            def typing(self):
+                return _Typing()
+
+        class _Typing:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                return False
+
+        class Att:
+            filename, content_type, size = "a.txt", "text/plain", 5
+
+            async def read(self):
+                return b"hello"
+        fake = SimpleNamespace(ai_store=store, _ai_busy=set(), content_intent=True)
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "x"}), \
+                patch.object(aichat, "ask", return_value=(True, "こたえ @everyone")):
+            asyncio.run(B.FreeBot.ai_answer(fake, Ch(), U1, "しつもん", [Att()]))
+        self.assertIn("こたえ", sent[-1])
+        self.assertEqual(store.left(U1), ({"haiku": 1}, 0))                   # 1回とファイル1個を使った
+        self.assertEqual(len(store.thread(700)["hist"]), 2)
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "x"}), \
+                patch.object(aichat, "ask", return_value=(False, "失敗しました")):
+            asyncio.run(B.FreeBot.ai_answer(fake, Ch(), U1, "もう一回", []))
+        self.assertEqual(store.left(U1), ({"haiku": 1}, 0))                   # 失敗 → 戻した
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "x"}), \
+                patch.object(aichat, "ask", return_value=(True, "ok")):
+            asyncio.run(B.FreeBot.ai_answer(fake, Ch(), U1, "a", []))
+            asyncio.run(B.FreeBot.ai_answer(fake, Ch(), U1, "b", []))           # 残りなし → 使わない
+        self.assertIn("残りがありません", sent[-1])
+        self.assertEqual(store.left(U1), ({}, 0))
+
+    def test_panel_registered(self):
+        from discord_free import bot as B
+        self.assertIn("ai", core.PANEL_KINDS)
+        ids = {c.custom_id for c in B.AIPanel().children} | {c.custom_id for c in B.AIThreadView().children}
+        self.assertTrue({"ai:buy", "ai:talk", "ai:left", "ai:t:plan", "ai:t:write", "ai:t:end"} <= ids)

@@ -4626,7 +4626,7 @@ def _qa_live(shop: str) -> dict:
 
 # ---------------------------------------------------------------- 10. チケット・支援BOX・ソースコード購入（docs/TICKETS.md）
 PRODUCT_LABELS = {"ticket_once": "1回なんでも無料チケット", "ticket_period": "期間無料チケット", "support": "支援BOX",
-                  "source": "ソースコード一式"}
+                  "source": "ソースコード一式", "ai": "AIチャットの回数"}
 
 
 def _period_label(days: int) -> str:
@@ -4656,7 +4656,7 @@ def _create_product_order(product: dict, amount: int, summary: str):
         breakdown = [{"label": summary, "count": 1, "unit": amount}]
         base_amount = amount
         # PayPay が使えないあいだの全品割引。支援BOXは金額をお客さんが決める（お礼の気持ち）ので割り引かない
-        off_pct = payments.paypay_off_pct() if product.get("type") != "support" else 0
+        off_pct = payments.paypay_off_pct() if product.get("type") not in ("support", "ai") else 0   # AI は値段を決めて案内している
         if off_pct and amount > 0:
             discounted = amount * (100 - off_pct) // 100
             breakdown.append({"label": f"{payments.PAYPAY_OFF_LABEL}（{off_pct}%引き）", "count": 1, "unit": discounted - amount,
@@ -4682,6 +4682,16 @@ def _deliver_product(order: dict):
         with _orders_lock:
             order["state"] = "paid"
         return jsonify(error="注文が見つかりません。画面を開き直してください。", code="order_missing"), 404
+    if p["type"] == "ai":   # AIチャットの回数（Discord のボットが、この結果を見て注文ごとに1回だけ足す）
+        result = {"product": "ai", "plan": p.get("plan"), "turns": int(p.get("turns") or 0), "files": int(p.get("files") or 0)}
+        with _orders_lock:
+            order.update(state="done", result=result, diag=f"購入 AI {time.strftime('%m/%d %H:%M')}")
+        try:
+            paypay_gateway.mark_used(order.get("link_code"))
+        except Exception:
+            _log_orders.exception("mark_used failed")
+        _persist_orders()
+        return jsonify(order=order_id, state="done", result=result)
     if p["type"] == "source":   # クーポンではなく、ダウンロードの権利を渡す（購入から30日は番号で呼び戻せる）
         result = {"product": "source", "download": True, "version": APP_VERSION,
                   "expires": int(order["created"] + SOURCE_KEEP_DAYS * 86400)}
@@ -4822,6 +4832,46 @@ def support_order():
     if not SUPPORT_MIN <= amount <= SUPPORT_MAX:
         return jsonify(error=f"支援は {SUPPORT_MIN}円〜{SUPPORT_MAX:,}円でお願いします。", code="bad_amount"), 400
     return _create_product_order({"type": "support"}, amount, f"{PRODUCT_LABELS['support']}（{amount}円）")
+
+
+def _ai_today_counts(owner: str) -> tuple[int, int]:
+    """この人がきょう（日本時間）注文した AI の回数・ファイル数（払っていない注文も含む）。"""
+    from zoneinfo import ZoneInfo
+    tz = ZoneInfo("Asia/Tokyo")
+    today = datetime.datetime.now(tz).date()
+    turns = files = 0
+    with _orders_lock:
+        for o in _orders.values():
+            p = o.get("product") or {}
+            if o.get("owner") == owner and p.get("type") == "ai" and \
+                    datetime.datetime.fromtimestamp(float(o.get("created") or 0), tz).date() == today:
+                turns += int(p.get("turns") or 0)
+                files += int(p.get("files") or 0)
+    return turns, files
+
+
+@app.post("/api/ai/order")
+def ai_order():
+    """AIチャットの回数（Discord のボットから）。1人1日 会話10回・ファイル5個まで。"""
+    from discord_free import aichat
+    data = _json_body()
+    plan = str(data.get("plan") or "")
+    try:
+        turns, files = int(data.get("turns")), int(data.get("files") or 0)
+    except (TypeError, ValueError, OverflowError):
+        return jsonify(error="回数を選んでください。", code="bad_amount"), 400
+    me = _owner()
+    with _orders_lock:   # 同じ人の払っていない AI の注文は、新しい注文に置き換える（上限の数え方が重ならないように）
+        for k in [k for k, o in _orders.items() if o.get("owner") == me and o.get("state") == "unpaid"
+                  and (o.get("product") or {}).get("type") == "ai" and not o.get("link_code")]:
+            _orders.pop(k, None)
+    used_t, used_f = _ai_today_counts(me)
+    err = aichat.check_order(plan, turns, files, used_t, used_f)
+    if err:
+        return jsonify(error=err, code="limit"), 400
+    label = f"{PRODUCT_LABELS['ai']}（{aichat.plan_label(plan)} {turns}回" + (f"・ファイル{files}個" if files else "") + "）"
+    return _create_product_order({"type": "ai", "plan": plan, "turns": turns, "files": files},
+                                 aichat.price(plan, turns, files), label)
 
 
 # ---------------------------------------------------------------- 実績（星と感想）

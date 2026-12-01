@@ -24,7 +24,7 @@ from discord import app_commands
 import puni_service
 import tsum_service
 import admin_ops
-from discord_free import admin, core, machealth, maclink, qa, records, shell, support, terms, watch
+from discord_free import admin, aichat, core, machealth, maclink, qa, records, shell, support, terms, watch
 from discord_shop.bot import load_config
 
 log = logging.getLogger("discord_free")
@@ -271,6 +271,148 @@ class AmountModal(discord.ui.Modal, title="支援BOX"):
         if not raw.isdigit():
             return await interaction.response.send_message("⚠️ 金額は数字で入れてください。", ephemeral=True)
         await interaction.client.buy_create(interaction, "support", int(raw))
+
+
+# ================================================================ 🤖 AIに相談（くわしくは aichat.py）
+class AIPanel(discord.ui.View):
+    """AIチャットのパネル（置く用・常駐用で共通）。"""
+
+    def __init__(self):
+        super().__init__(timeout=None)
+        for cid, label, style in (("ai:buy", "🛒 回数を買う", discord.ButtonStyle.primary),
+                                  ("ai:talk", "💬 話す", discord.ButtonStyle.success),
+                                  ("ai:left", "📊 残り回数", discord.ButtonStyle.secondary)):
+            b = discord.ui.Button(label=label, style=style, custom_id=cid)
+            b.callback = self._mk(cid)
+            self.add_item(b)
+
+    @staticmethod
+    def _mk(cid):
+        async def cb(interaction: discord.Interaction):
+            bot = interaction.client
+            await {"ai:buy": bot.ai_buy, "ai:talk": bot.ai_talk, "ai:left": bot.ai_left}[cid](interaction)
+        return cb
+
+
+class AIBuyView(discord.ui.View):
+    """① AIの種類 → ② 会話の回数（1〜10）→ ③ ファイルの数（0〜5）→ 支払いへ。選ぶたびに金額を書き直す。"""
+
+    def __init__(self, bot: "FreeBot", left_turns: int, left_files: int):
+        super().__init__(timeout=VIEW_TIMEOUT)
+        self.bot, self.plan, self.turns, self.files = bot, None, None, 0
+        self.left_turns, self.left_files = left_turns, left_files
+        p = discord.ui.Select(placeholder="① AIのレベルを選ぶ", options=[
+            discord.SelectOption(label=f"{lv}レベル（{name}）", value=k, description=f"1回 {unit}円")
+            for k, (_m, name, lv, unit) in aichat.PLANS.items()])
+        p.callback = self._pick("plan", p)
+        self.add_item(p)
+        t = discord.ui.Select(placeholder=f"② 会話の回数（きょうはあと{left_turns}回まで）", options=[
+            discord.SelectOption(label=f"{n}回", value=str(n)) for n in range(1, left_turns + 1)])
+        t.callback = self._pick("turns", t)
+        self.add_item(t)
+        if left_files > 0:
+            f = discord.ui.Select(placeholder=f"③ 添付するファイルの数（1個{aichat.FILE_PRICE}円・なしでもOK）", options=[
+                discord.SelectOption(label="ファイルなし" if n == 0 else f"{n}個", value=str(n)) for n in range(0, left_files + 1)])
+            f.callback = self._pick("files", f)
+            self.add_item(f)
+        go = discord.ui.Button(label="💳 支払いへ", style=discord.ButtonStyle.success, row=4)
+        go.callback = self._go
+        self.add_item(go)
+
+    def text(self) -> str:
+        rows = ["🛒 **AIチャットの回数を買う**（あなたにしか見えません）",
+                f"① レベル：{aichat.plan_label(self.plan) if self.plan else '（未選択）'}",
+                f"② 会話：{f'{self.turns}回' if self.turns else '（未選択）'}",
+                f"③ ファイル：{self.files}個"]
+        if self.plan and self.turns:
+            rows.append(f"**合計：{aichat.price(self.plan, self.turns, self.files):,}円**")
+        rows.append(f"-# 1人1日 会話{aichat.DAY_TURNS}回・ファイル{aichat.DAY_FILES}個まで。ファイルは、あとで会話の中で添付すると1個ずつ使います。")
+        return "\n".join(rows)
+
+    def _pick(self, key, sel):
+        async def cb(interaction: discord.Interaction):
+            v = sel.values[0] if sel.values else None
+            if key == "plan":
+                self.plan = v
+            elif key == "turns":
+                self.turns = int(v) if v else None
+            else:
+                self.files = int(v or 0)
+            await interaction.response.edit_message(content=self.text(), view=self)
+        return cb
+
+    async def _go(self, interaction: discord.Interaction):
+        if not self.plan or not self.turns:
+            return await interaction.response.send_message("① レベルと ② 回数を選んでください。", ephemeral=True)
+        await self.bot.ai_buy_create(interaction, self.plan, self.turns, self.files)
+
+
+class AIWriteModal(discord.ui.Modal, title="AIに送る"):
+    body = discord.ui.TextInput(label="AIへのメッセージ", style=discord.TextStyle.paragraph, max_length=aichat.TEXT_IN_MAX)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await interaction.response.send_message(f"📝 {interaction.user.mention}：\n{str(self.body.value)[:1800]}",
+                                                allowed_mentions=discord.AllowedMentions.none())
+        await interaction.client.ai_answer(interaction.channel, interaction.user.id, str(self.body.value), [])
+
+
+class AIThreadView(discord.ui.View):
+    """スレッドの最初に出す操作（再起動後も押せる）。"""
+
+    def __init__(self):
+        super().__init__(timeout=None)
+        sel = discord.ui.Select(custom_id="ai:t:plan", placeholder="🔀 AIのレベルを切り替える", options=[
+            discord.SelectOption(label=f"{lv}レベル（{name}）", value=k) for k, (_m, name, lv, _u) in aichat.PLANS.items()])
+        sel.callback = self._plan(sel)
+        self.add_item(sel)
+        for cid, label, style in (("ai:t:write", "✏️ 文章で送る", discord.ButtonStyle.primary),
+                                  ("ai:t:left", "📊 残り回数", discord.ButtonStyle.secondary),
+                                  ("ai:t:reset", "🧹 話をリセット", discord.ButtonStyle.secondary),
+                                  ("ai:t:end", "🗑 スレッドを閉じる", discord.ButtonStyle.danger)):
+            b = discord.ui.Button(label=label, style=style, custom_id=cid)
+            b.callback = self._mk(cid)
+            self.add_item(b)
+
+    @staticmethod
+    def _mine(interaction: discord.Interaction) -> dict | None:
+        t = interaction.client.ai_store.thread(interaction.channel_id)
+        if t and (t["uid"] == interaction.user.id or interaction.user.id in interaction.client.cfg.owners):
+            return t
+        return None
+
+    def _plan(self, sel):
+        async def cb(interaction: discord.Interaction):
+            t = self._mine(interaction)
+            if not t:
+                return await interaction.response.send_message("このスレッドの持ち主だけが使えます。", ephemeral=True)
+            plan = sel.values[0]
+            interaction.client.ai_store.set_plan(interaction.channel_id, plan)
+            turns, _f = interaction.client.ai_store.left(t["uid"])
+            await interaction.response.send_message(
+                f"🔀 これからは **{aichat.plan_label(plan)}** で答えます（残り {turns.get(plan, 0)}回）。", ephemeral=True)
+        return cb
+
+    def _mk(self, cid):
+        async def cb(interaction: discord.Interaction):
+            bot = interaction.client
+            t = self._mine(interaction)
+            if not t:
+                return await interaction.response.send_message("このスレッドの持ち主だけが使えます。", ephemeral=True)
+            if cid == "ai:t:write":
+                return await interaction.response.send_modal(AIWriteModal())
+            if cid == "ai:t:left":
+                return await bot.ai_left(interaction, t["uid"])
+            if cid == "ai:t:reset":
+                bot.ai_store.reset(interaction.channel_id)
+                return await interaction.response.send_message("🧹 これまでの話を忘れました。新しい話題からどうぞ（回数は使いません）。")
+            bot.ai_store.close_thread(interaction.channel_id)
+            await interaction.response.send_message("🗑 スレッドを閉じます（残り回数はそのまま）。5秒後に削除します。")
+            await asyncio.sleep(5)
+            try:
+                await interaction.channel.delete()
+            except discord.HTTPException:
+                log.exception("free: ai thread delete failed")
+        return cb
 
 
 class _PanelBase(discord.ui.View):
@@ -918,6 +1060,9 @@ class FreeBot(discord.Client):
         self._captcha_told: set[str] = set()          # DM で知らせた画像認証（同じものは1回だけ）
         self._watch_task = None
         self.health: dict = {}                        # 最後の健康診断（machealth.collect の結果）
+        base = os.environ.get("PAYPAY_DATA_DIR")
+        self.ai_store = aichat.Store(os.path.join(base, "discord_free_ai.json") if base else None)   # AIチャットの残り回数・スレッド
+        self._ai_busy: set[int] = set()               # 返事を作っているスレッド
 
     async def setup_hook(self):
         self.add_view(PersistentPanel())
@@ -929,6 +1074,8 @@ class FreeBot(discord.Client):
         self.add_view(RecordPanel())
         self.add_view(support.VerifyPanel())
         self.add_view(QAPanel())
+        self.add_view(AIPanel())
+        self.add_view(AIThreadView())
         self.add_view(admin.ConsoleView(False))   # 遠隔操作（開く／閉じる の両方の形）と、コンソールの画面の下のボタン
         self.add_view(admin.ConsoleView(True))
         self.add_view(admin.ScreenView())
@@ -1007,6 +1154,14 @@ class FreeBot(discord.Client):
             self.settings.set("console_channel", interaction.channel_id)
             await self.place_panel(interaction, "console", "遠隔操作パネル",
                                    note="\nこのチャンネルは管理者とボットだけに見えるようにしました。")
+
+        @self.tree.command(name="ai-setup", description="AIに相談（Claude・回数を買って話す）パネルを、いまのチャンネルに置く（管理者だけ）")
+        async def ai_setup(interaction: discord.Interaction):
+            if interaction.user.id not in self.cfg.owners:
+                return await interaction.response.send_message(DENIED, ephemeral=True)
+            await self.place_panel(interaction, "ai", "AIに相談パネル",
+                                   note="\n会話は、このチャンネルに作る本人だけのスレッド（非公開）で行います。"
+                                        "ボットに「非公開スレッドの作成」「スレッドでメッセージを送信」の権限が要ります。")
 
         @self.tree.command(name="news-setup", description="お知らせパネルを、いまのチャンネルに置く（管理者だけ）")
         async def news_setup(interaction: discord.Interaction):
@@ -1320,6 +1475,9 @@ class FreeBot(discord.Client):
                 v.add_item(status_button())
                 await self.dm(uid, watch.started_text(r), v)
         elif kind == "paid_new":
+            res = r.get("result") or {}
+            if uid and r.get("product") == "ai" and isinstance(res, dict) and self.ai_grant(r["order"], uid, res):
+                await self.dm(uid, "✅ お支払いを確認しました。\n" + aichat.result_line(res))   # Kyash の確認待ちのあとに入金が分かったとき
             await self.purchase_alert(r)
 
     def heartbeat_info(self) -> dict:
@@ -1430,6 +1588,8 @@ class FreeBot(discord.Client):
             return "", RecordPanel()   # 中身は埋め込み（panel_embed）
         if kind == "news":
             return "", None            # 中身は埋め込み（panel_embed）
+        if kind == "ai":
+            return aichat.panel_text(), AIPanel()
         if kind == "console":
             return admin.console_panel_text(self), admin.ConsoleView(self.console_live())
         if kind == "verify":
@@ -1595,6 +1755,8 @@ class FreeBot(discord.Client):
 
     async def send_product(self, interaction: discord.Interaction, order_id: str, result: dict):
         """買ったもの（クーポンコード・ソースの zip）を本人にだけ渡す。"""
+        if result.get("product") == "ai":
+            self.ai_grant(order_id, interaction.user.id, result)
         text = "✅ お支払いを確認しました。\n\n" + core.result_text({"result": result})
         view = None
         if result.get("product") == "source":
@@ -1610,6 +1772,165 @@ class FreeBot(discord.Client):
             view.add_item(b)
         kw = {"view": view} if view else {}
         await self._reply(interaction, text[:1900], ephemeral=True, **kw)
+
+    # ---- 🤖 AIに相談（回数を買う・自分だけのスレッドで話す。くわしくは aichat.py）
+    def ai_grant(self, order_id: str, uid: int, res: dict) -> bool:
+        return self.ai_store.grant(order_id, uid, str(res.get("plan") or ""), int(res.get("turns") or 0), int(res.get("files") or 0))
+
+    def ai_sync(self, uid: int) -> None:
+        """払い終わった AI の注文で、まだ足していないものを足す（画面を閉じてしまった・再起動した、など）。"""
+        for o in self.free.recent_orders(uid, 30):
+            res = o.get("result")
+            if o.get("product") == "ai" and o.get("state") == "done" and isinstance(res, dict):
+                self.ai_grant(o["order"], uid, res)
+
+    async def ai_buy(self, interaction: discord.Interaction):
+        if self.is_blocked(interaction.user.id):
+            return await interaction.response.send_message(BLOCKED_MSG, ephemeral=True)
+        if not aichat.enabled():
+            return await interaction.response.send_message("いまは AI を準備中です。少し待ってからお試しください。", ephemeral=True)
+        await asyncio.to_thread(self.ai_sync, interaction.user.id)
+        t, f = self.ai_store.bought_today(interaction.user.id)
+        left_t, left_f = max(0, aichat.DAY_TURNS - t), max(0, aichat.DAY_FILES - f)
+        if left_t <= 0:
+            return await interaction.response.send_message(
+                f"きょうの分（会話{aichat.DAY_TURNS}回）は買い終わっています。明日（日本時間0時から）また買えます。", ephemeral=True)
+        v = AIBuyView(self, left_t, left_f)
+        await interaction.response.send_message(v.text(), view=v, ephemeral=True)
+
+    async def ai_buy_create(self, interaction: discord.Interaction, plan: str, turns: int, files: int):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        if not await asyncio.to_thread(self.free.pay_ready):
+            return await interaction.followup.send("いまはお支払いを受け付けていません。少し時間をおいてお試しください。", ephemeral=True)
+        uid = interaction.user.id
+        t, f = self.ai_store.bought_today(uid)
+        err = aichat.check_order(plan, turns, files, t, f)
+        if err:
+            return await interaction.followup.send(f"⚠️ {err}", ephemeral=True)
+        self.free.remember(uid)
+        s, d, _r = await asyncio.to_thread(self.free.shop._call, uid, "post", "/api/ai/order",
+                                           {"plan": plan, "turns": turns, "files": files})
+        if s != 200 or not d.get("order"):
+            return await interaction.followup.send(f"⚠️ {d.get('error') or '注文を作れませんでした。少し待ってからお試しください。'}",
+                                                   ephemeral=True)
+        amount = int(d.get("amount") or 0)
+        what = f"{aichat.plan_label(plan)} 会話{turns}回" + (f"・ファイル{files}個" if files else "")
+        await interaction.followup.send(
+            f"🛒 **AIチャット**（{what}）：**{amount:,}円**\n"
+            + pay_steps(self.free, amount, "入金を確認でき次第、回数を足します（あなたにしか見えません）。"),
+            ephemeral=True, view=PayView(self, str(d["order"]), amount))
+
+    async def ai_left(self, interaction: discord.Interaction, uid: int | None = None):
+        uid = uid or interaction.user.id
+        await asyncio.to_thread(self.ai_sync, uid)
+        turns, files = self.ai_store.left(uid)
+        tid = self.ai_store.thread_of(uid)
+        extra = f"\nあなたのスレッド：<#{tid}>" if tid else ""
+        await interaction.response.send_message(aichat.left_text(turns, files, self.ai_store.bought_today(uid)) + extra,
+                                                ephemeral=True)
+
+    async def ai_talk(self, interaction: discord.Interaction):
+        uid = interaction.user.id
+        if self.is_blocked(uid):
+            return await interaction.response.send_message(BLOCKED_MSG, ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        await asyncio.to_thread(self.ai_sync, uid)
+        turns, _files = self.ai_store.left(uid)
+        if not turns:
+            return await interaction.followup.send("会話の残りがありません。「🛒 回数を買う」からどうぞ。", ephemeral=True)
+        old = self.ai_store.thread_of(uid)
+        if old and interaction.guild:
+            ch = interaction.guild.get_thread(old)
+            if ch is None:
+                try:
+                    ch = await self.fetch_channel(old)
+                except discord.HTTPException:
+                    ch = None
+            if ch is not None:
+                try:
+                    if getattr(ch, "archived", False):
+                        await ch.edit(archived=False)
+                    await ch.add_user(interaction.user)
+                except discord.HTTPException:
+                    pass
+                return await interaction.followup.send(f"💬 あなたのスレッドはこちら → {ch.mention}", ephemeral=True)
+        if not isinstance(interaction.channel, discord.TextChannel):
+            return await interaction.followup.send("パネルのあるチャンネルで押してください。", ephemeral=True)
+        plan = next(k for k in reversed(list(aichat.PLANS)) if turns.get(k))   # 残りがある中で、いちばん上のレベル
+        try:
+            th = await interaction.channel.create_thread(
+                name=f"🤖 AI-{interaction.user.display_name}"[:90], type=discord.ChannelType.private_thread,
+                invitable=False, auto_archive_duration=1440, reason=f"TN SHOP: AIチャット {uid}")
+            await th.add_user(interaction.user)
+        except discord.HTTPException:
+            log.exception("free: ai thread create failed")
+            return await interaction.followup.send(
+                "スレッドを作れませんでした（ボットの権限が足りません）。管理者にお伝えください。", ephemeral=True)
+        self.ai_store.open_thread(th.id, uid, plan)
+        await th.send(f"{interaction.user.mention} 🤖 **AIチャット**（あなたと管理者だけが見られます）\n"
+                      f"いまのレベル：**{aichat.plan_label(plan)}**（下のメニューで切り替え）\n"
+                      "ここにメッセージを書くと、AI が答えます（1メッセージ＝1回）。画像・PDF・テキストのファイルも添付できます（1個につきファイル1つ分）。\n"
+                      "-# 書いても反応しないときは「✏️ 文章で送る」から送ってください。",
+                      view=AIThreadView())
+        await interaction.followup.send(f"💬 スレッドを作りました → {th.mention}", ephemeral=True)
+
+    async def ai_answer(self, channel, uid: int, text: str, attachments: list, message: discord.Message | None = None):
+        """スレッドに書かれた1メッセージに答える（回数・ファイルを使う。失敗したら戻す）。"""
+        none = discord.AllowedMentions.none()
+        t = self.ai_store.thread(channel.id)
+        if t is None:
+            return
+        text = (text or "").strip()[:aichat.TEXT_IN_MAX]
+        if not text and not attachments:
+            if message is not None and not self.content_intent:
+                await channel.send("⚠️ いまはメッセージを直接読めません。「✏️ 文章で送る」から送ってください。")
+            return
+        if channel.id in self._ai_busy:
+            return await channel.send("⏳ 前の返事を作っています。終わってから送ってください（いまのメッセージは使っていません）。")
+        if len(attachments) > aichat.DAY_FILES:
+            return await channel.send(f"⚠️ ファイルは1回に{aichat.DAY_FILES}個までです（回数は使っていません）。")
+        plan = t["plan"]
+        if not aichat.enabled():
+            return await channel.send("いまは AI を準備中です。少し待ってからどうぞ（回数は使っていません）。")
+        self._ai_busy.add(channel.id)
+        try:
+            blocks, errs = [], []
+            for a in attachments:
+                if a.size > aichat.PDF_MAX:
+                    errs.append(f"{a.filename}：大きすぎます（8MBまで）。")
+                    continue
+                blk, err = aichat.file_block(a.filename, a.content_type, await a.read())
+                errs.append(err) if err else blocks.append(blk)
+            if errs:
+                return await channel.send("⚠️ " + "\n".join(errs) + "\n（回数は使っていません。ファイルを直して送り直してください）")
+            err = self.ai_store.use(uid, plan, len(blocks))
+            if err:
+                turns, files = self.ai_store.left(uid)
+                other = [aichat.plan_label(k) for k in aichat.PLANS if turns.get(k)]
+                hint = (f"上のメニューで {'・'.join(other)} に切り替えられます。" if other and not turns.get(plan)
+                        else "パネルの「🛒 回数を買う」からどうぞ。")
+                return await channel.send(f"⚠️ {err}{hint}")
+            async with channel.typing():
+                ok, out = await asyncio.to_thread(aichat.ask, plan, t.get("hist") or [], text, blocks)
+            if not ok:
+                self.ai_store.give_back(uid, plan, len(blocks))
+                return await channel.send(f"⚠️ {out}")
+            note = (f"\n［添付：{', '.join(a.filename for a in attachments)}］" if attachments else "")
+            self.ai_store.add_hist(channel.id, (text or "（ファイルを送った）") + note, out)
+            turns, files = self.ai_store.left(uid)
+            foot = f"\n-# {aichat.plan_label(plan)}・残り {turns.get(plan, 0)}回" + (f"・ファイル {files}個" if files else "")
+            parts = aichat.split(out)
+            if len(parts[-1]) + len(foot) <= 1990:
+                parts[-1] += foot
+            else:
+                parts.append(foot.strip())
+            for i, part in enumerate(parts):
+                if i == 0 and message is not None:
+                    await message.reply(part, allowed_mentions=none, mention_author=False)
+                else:
+                    await channel.send(part, allowed_mentions=none)
+        finally:
+            self._ai_busy.discard(channel.id)
 
     async def show_terms(self, interaction: discord.Interaction):
         parts = terms.chunks()
@@ -1726,6 +2047,12 @@ class FreeBot(discord.Client):
                 await message.add_reaction("⌨️")
             except discord.HTTPException:
                 pass
+            return
+        ai = getattr(self, "ai_store", None)
+        t = ai.thread(message.channel.id) if ai else None
+        if t is not None:
+            if message.author.id == t["uid"]:
+                await self.ai_answer(message.channel, t["uid"], message.content, list(message.attachments), message)
             return
         side = self._ticket_side(message.channel.id, message.author.id)
         if side is None:
