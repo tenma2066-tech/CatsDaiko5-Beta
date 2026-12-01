@@ -32,7 +32,7 @@ log = logging.getLogger("discord_free")
 VIEW_TIMEOUT = 900
 DENIED = "この操作は管理者だけができます。"
 BLOCKED_MSG = "現在ご利用いただけません。ご不明な点は「🎫 チケット」から管理者にお問い合わせください。"
-PAID_SOON = "💳 この注文は **{amount:,}円** です。有料のお支払いは**準備中**です（もうすぐ対応します）。\n100円以内の注文なら、1日1回まで無料で試せます。"
+PAID_SOON = "💳 この注文は **{amount:,}円** です。お支払いは**準備中**です（もうすぐ対応します）。"
 
 
 def _options(keys, label_of, limit=25):
@@ -46,12 +46,14 @@ def panel_text(game: str, kyash_ready: bool) -> str:
         return (f"## {core.GAME_LABELS[game]}｜代行\n"
                 "# ⏸ ただいま受付を一時停止しています\n"
                 + (admin_ops.paused_message() or "再開までお待ちください。再開したら、このパネルでお知らせします。"))
-    paid = (f"・それを超える注文・2回目以降は **{core.pay_label()} で支払い**"
+    head = "・それを超える注文・2回目以降は" if core.FREE_MAX > 0 else "・ご注文は"
+    paid = (f"{head} **{core.pay_label()} でお支払い**"
             + (f"（PayPay は {core.PAYPAY_MIN:,}円以上）" if core.PAYPAY_ON and core.PAYPAY_MIN > 0 else "") if kyash_ready
-            else "・それを超える注文・2回目以降は有料（お支払いは準備中）")
+            else f"{head}有料（お支払いは準備中）")
+    free = (f"・**{core.free_rule()}**（日本時間0時に戻ります）\n" if core.FREE_MAX > 0 else "")   # 無料をやめたら、無料の行は出さない
     return (f"## {core.GAME_LABELS[game]}｜代行\n"
             "「🎮 注文する」を押すと、**あなたにしか見えない画面**でメニューを選べます（スレッドは作りません）。\n"
-            f"・**{core.free_rule()}**" + ("（日本時間0時に戻ります）\n" if core.FREE_MAX > 0 else "\n") +
+            + free +
             f"{paid}\n"
             "・引継ぎコードやパスワードは、あなたにしか見えない形でやり取りします\n"
             "・進み具合は「🔄 自分の状況」で確認できます\n"
@@ -218,14 +220,14 @@ REVIEW_FIRST = ("✅ 完了しました！\n"
 
 
 # ================================================================ 購入パネル（チケット・支援BOX・ソースコード）
-BUY_ITEMS = (("once", "🎫 1回無料チケット"), ("period", "📅 期間チケット"), ("support", "💝 支援BOX"), ("source", "📦 ソースコード"))
+BUY_ITEMS = (("once", "🎫 1回チケット"), ("period", "📅 期間チケット"), ("support", "💝 支援BOX"), ("source", "📦 ソースコード"))
 
 
 def buy_text(A) -> str:
     from pricing import SUPPORT_COUPON_PCT, SUPPORT_MAX, SUPPORT_MIN, TICKET_MAX_DAYS, TICKET_ONCE_DAYS, ticket_period_price
     P = A.PRICES
     return (f"## 🛒 チケット・支援の購入（{core.pay_label()} でお支払い）\n"
-            f"・🎫 **1回無料チケット**：{P['ticket_once']:,}円（どのメニューでも1回0円・{TICKET_ONCE_DAYS}日有効）\n"
+            f"・🎫 **1回チケット**：{P['ticket_once']:,}円（どのメニューでも1回0円・{TICKET_ONCE_DAYS}日有効）\n"
             f"・📅 **期間チケット**：1日 {ticket_period_price(1):,}円〜（{TICKET_MAX_DAYS}日まで）・無制限 {ticket_period_price(0):,}円"
             "（期間中は何度でも0円）\n"
             f"・💝 **支援BOX**：{SUPPORT_MIN:,}円〜{SUPPORT_MAX:,}円（お礼に{SUPPORT_COUPON_PCT}%引きクーポン）\n"
@@ -1963,7 +1965,7 @@ class FreeBot(discord.Client):
             return await interaction.response.send_message(
                 "⏸ " + (admin_ops.paused_message() or f"{core.GAME_LABELS[game]}は、ただいま受付を一時停止しています。再開までお待ちください。"),
                 ephemeral=True)
-        used = not self.free.unlimited(uid) and self.free.store.used_today(uid)
+        used = core.FREE_MAX > 0 and not self.free.unlimited(uid) and self.free.store.used_today(uid)
         if not used:   # ふつうはここ（確認なしですぐ返事できる）
             return await interaction.response.send_message(f"{core.GAME_LABELS[game]} のメニューを選んでください。",
                                                            view=build_wizard(self, game), ephemeral=True)
@@ -1993,9 +1995,10 @@ class FreeBot(discord.Client):
         q = await asyncio.to_thread(self.free.quote, interaction.user.id, body)
         if not q.ok:
             return await interaction.followup.send(f"⚠️ {q.error}\n選び直してお試しください。", ephemeral=True)
+        note = "（今日の無料は対象外）" if core.FREE_MAX > 0 else ""
         await interaction.followup.send(
-            (f"💳 この注文は 通常 {amount:,}円 → **{q.amount:,}円**（割引後）です（今日の無料は対象外）。\n" if q.amount < amount else
-             f"💳 この注文は **{q.amount:,}円** です（今日の無料は対象外）。\n") +
+            (f"💳 この注文は 通常 {amount:,}円 → **{q.amount:,}円**（割引後）です{note}。\n" if q.amount < amount else
+             f"💳 この注文は **{q.amount:,}円** です{note}。\n") +
             "**お支払いの手順**\n" + pay_steps(self.free, q.amount, "入金を確認でき次第、自動で実行します。"),
             ephemeral=True, view=PayView(self, q.order, q.amount, body))
 

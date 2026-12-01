@@ -38,7 +38,7 @@ GAME_LABELS = {"nyanko": "🐱 にゃんこ大戦争", "tsum": "🟢 ツムツ�
 def free_rule() -> str:
     """無料のルールの一文（パネル・規約・AI の説明で使う）。"""
     if FREE_MAX <= 0:
-        return "いまは無料枠はお休みしています（すべて有料）"
+        return "無料枠なし（すべて有料）"
     return f"合計{FREE_MAX:,}円以内の注文は、1人1日1回まで無料"
 
 
@@ -585,7 +585,7 @@ class Free:
 
 
 # ---------------------------------------------------------------- 結果の文章
-PRODUCT_LABELS = {"ticket_once": "1回無料チケット", "ticket_period": "期間チケット", "support": "支援BOXのお礼（30%引き）"}
+PRODUCT_LABELS = {"ticket_once": "1回チケット", "ticket_period": "期間チケット", "support": "支援BOXのお礼（30%引き）"}
 
 
 def result_text(st: dict) -> str:

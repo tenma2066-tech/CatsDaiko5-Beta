@@ -3,6 +3,7 @@
 Discord のメッセージ本文は2000文字までなので、埋め込み（説明欄は4096文字まで）で出す。
 規約を直すときはここだけ直せばよい（再起動で反映）。
 """
+import re
 
 TITLE = "📜 TN SHOP 代行サービス 利用規約"
 UPDATED = "最終更新日：2026年11月29日"
@@ -14,13 +15,7 @@ _TEMPLATE = """TN SHOP（以下「当店」）が Discord で提供する代行�
 2. 当店は各ゲームの運営会社とは一切関係がなく、運営会社の公認・許可を受けたものではありません。
 3. 提供するメニュー・料金・内容は、予告なく変更・追加・終了することがあります。
 
-**第2条（無料枠）**
-1. {free_line}
-2. {paid_rule}
-3. 実行がエラーで終わり、何もお渡しできなかった回は、回数に数えません。
-4. 無料枠の内容は、当店の判断で変更・停止することがあります。
-
-**第3条（料金と支払い）**
+{free_section}**第3条（料金と支払い）**
 1. {pay_rule}
 2. 金額が違う・期限が切れた・受け取れないリンクでは実行できません。
 3. 送金のし直しやリンクの作り直しは、二重払いの原因になるためおやめください。
@@ -38,7 +33,7 @@ _TEMPLATE = """TN SHOP（以下「当店」）が Discord で提供する代行�
 4. 本サービスは、ご自身が所有するアカウントに対してのみご利用ください。
 
 **第6条（お預かりする情報）**
-1. 当店が記録するのは、Discord のユーザーID、注文の内容・日時・状態、無料枠を使った日です。
+1. 当店が記録するのは、Discord のユーザーID、注文の内容・日時・状態{free_record}です。
 2. 引継ぎコード・パスワードなどのログイン情報は暗号化して保存し、注文が完了した時点で削除します。完了しなかった注文の情報も、最長7日で削除します。
 3. ログイン情報や結果（新しい引継ぎコードなど）は、Discord のチャンネルには表示せず、ご本人にしか見えない形でやり取りします。お渡しした結果は、完了から数日間記録に残ります。
 4. 法令に基づく場合を除き、お預かりした情報を第三者に提供することはありません。
@@ -68,22 +63,38 @@ _TEMPLATE = """TN SHOP（以下「当店」）が Discord で提供する代行�
 📩 **お問い合わせ**：このサーバーの「💬 お問い合わせ」で質問するか、「🎫 チケット」で管理者に直接ご相談ください。"""
 
 
+FREE_SECTION = """**第2条（無料枠）**
+1. {free_line}
+2. {paid_rule}
+3. 実行がエラーで終わり、何もお渡しできなかった回は、回数に数えません。
+4. 無料枠の内容は、当店の判断で変更・停止することがあります。
+
+"""
+
+
+def _renumber(text: str) -> str:
+    """「第N条」を上から順に振り直す（無料枠の条を外したときに番号が飛ばないように）。"""
+    n = iter(range(1, 100))
+    return re.sub(r"第\d+条", lambda _m: f"第{next(n)}条", text)
+
+
 def body() -> str:
-    """いまの無料のルール（管理パネルで変えられる）を入れた本文。"""
+    """いまの無料のルール（管理パネルで変えられる）を入れた本文。無料が0円（お休み）なら、無料の条・記述は出さない。"""
     from discord_free import core
-    if core.FREE_MAX > 0:
-        line = f"{core.free_rule()}です（日本時間の0時に回数が戻ります）。"
-        paid = f"{core.FREE_MAX:,}円を超える注文、またはその日2回目以降の注文は有料です。"
-    else:
-        line = "現在、無料枠はお休みしています。"
-        paid = "すべての注文が有料です。"
     ways = []
     if core.PAYPAY_ON:
         ways.append("PayPay（当店が出すお支払い用リンクに支払い、取引番号を入力）")
     if core.KYASH_ON or not ways:
         ways.append("Kyash（表示された金額ちょうどの送金リンクを作成して貼り付け）")
-    pay = "有料の注文は、" + "、または ".join(ways) + " でお支払いいただきます。"
-    return _TEMPLATE.replace("{free_line}", line).replace("{paid_rule}", paid).replace("{pay_rule}", pay)
+    pay = "ご注文は、" + "、または ".join(ways) + " でお支払いいただきます。"
+    if core.FREE_MAX > 0:
+        free = FREE_SECTION.replace("{free_line}", f"{core.free_rule()}です（日本時間の0時に回数が戻ります）。").replace(
+            "{paid_rule}", f"{core.FREE_MAX:,}円を超える注文、またはその日2回目以降の注文は有料です。")
+        record = "、無料枠を使った日"
+    else:
+        free, record = "", ""
+    text = _TEMPLATE.replace("{free_section}", free).replace("{pay_rule}", pay).replace("{free_record}", record)
+    return _renumber(text)
 
 
 def chunks(limit: int = 4000) -> list[str]:

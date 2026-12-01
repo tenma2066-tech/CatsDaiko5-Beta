@@ -519,7 +519,7 @@ class ThroughAppMore(ThroughApp):
     def test_product_result_text(self):
         t = core.result_text({"result": {"product": "ticket_once", "coupon": "FR-AAAA-BBBB", "expires": 1800000000}})
         self.assertIn("FR-AAAA-BBBB", t)
-        self.assertIn("1回無料チケット", t)
+        self.assertIn("1回チケット", t)
         self.assertIn("無制限", core.result_text({"result": {"product": "ticket_period", "coupon": "PS-A", "unlimited": True}}))
         self.assertIn("ダウンロード", core.result_text({"result": {"product": "source", "download": True}}))
 
@@ -539,7 +539,7 @@ class BuyPanelButtons(unittest.TestCase):
             for c in v.children:
                 await c.callback(SimpleNamespace(client=client))
             self.assertEqual([a.args[1] for a in client.buy.await_args_list], ["once", "period", "support", "source"])
-            self.assertIn("1回無料チケット", B.buy_text(A))
+            self.assertIn("1回チケット", B.buy_text(A))
         asyncio.run(run())
         with _t.TemporaryDirectory() as d:
             p = core.PanelStore(d + "/p.json")
@@ -1221,8 +1221,8 @@ class PricesPanel(unittest.TestCase):
             self.assertEqual((core.FREE_MAX, payments.PAYPAY_OFF_PCT), (200, 0))
             fr.yen._value = "0"
             await fr.on_submit(ia)
-            self.assertIn("お休み", core.free_rule())
-            self.assertIn("すべての注文が有料", terms.body())
+            self.assertIn("無料枠なし", core.free_rule())
+            self.assertNotIn("無料枠", terms.body())                         # 無料をやめたら、規約から無料の条を外す
             f = core.Free(A, core.DailyStore(os.path.join(self.tmp.name, "f.json")))
             self.assertFalse(f.free_eligible(U1, 0))                                 # お休み中は無料にならない
         asyncio.run(run())
@@ -1587,7 +1587,7 @@ class PayWordingNewsTidy(unittest.TestCase):
         from discord_free import terms
         with patch.object(core, "PAYPAY_ON", True), patch.object(core, "KYASH_ON", True):
             self.assertEqual(core.pay_label(), "PayPay・Kyash")
-            self.assertIn("PayPay・Kyash で支払い", B.panel_text("nyanko", True))
+            self.assertIn("PayPay・Kyash でお支払い", B.panel_text("nyanko", True))
             self.assertIn("PayPay・Kyash でお支払い", B.buy_text(A))
             self.assertIn("PayPay（", terms.body())
             self.assertIn("Kyash（", terms.body())
@@ -2255,6 +2255,27 @@ class ConsoleClean(unittest.TestCase):
         with patch("discord_free.console.audit"):
             asyncio.run(admin._con_clean(ia))
         self.assertEqual(removed, [2, 3])                                          # 開いているコンソールの画面も残す
+
+
+class FreeEnded(unittest.TestCase):
+    """無料期間の終了（FREE_MAX=0）：お客さんに見える所から無料の言葉を消す。"""
+
+    def test_no_free_wording_when_off(self):
+        from discord_free import bot as B
+        from discord_free import qa, terms
+        with patch.object(core, "FREE_MAX", 0), patch.object(core, "PAYPAY_ON", True), patch.object(core, "KYASH_ON", True):
+            panel = B.panel_text("nyanko", True)
+            self.assertNotIn("無料", panel)
+            self.assertIn("ご注文は **PayPay・Kyash でお支払い**", panel)
+            body = terms.body()
+            self.assertNotIn("無料枠", body)
+            self.assertIn("第2条（料金と支払い）", body)                     # 条番号が詰まる
+            self.assertIn("第10条（準拠法）", body)
+            self.assertNotIn("1回無料", B.buy_text(A))
+            self.assertIn("終了", qa._price_rule())
+        with patch.object(core, "FREE_MAX", 100):
+            self.assertIn("第2条（無料枠）", terms.body())                    # 無料を戻せば、条も戻る
+            self.assertIn("無料", B.panel_text("nyanko", True))
 
 
 if __name__ == "__main__":

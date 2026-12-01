@@ -26,6 +26,15 @@ SHOP = site_config.SHOP_NAME
 FALLBACK = ("いまは AI がお答えできません。下の「🎫 人に相談（チケット）」から、管理者に直接ご相談ください。")
 
 
+def _price_rule() -> str:
+    """料金の決まり（AI の説明用）。無料をやめたら、無料のことは書かない（聞かれても「無料の受付は終了した」と答える）。"""
+    if core.FREE_MAX > 0:
+        return (f"{core.free_rule()}（日本時間0時に回数が戻る）。それを超える注文や、その日2回目以降は有料"
+                f"（いま使える支払い方法：{core.pay_label()}）。無料で始めて、エラーで何も受け取れなかった回は数えない。")
+    return (f"すべて有料（いま使える支払い方法：{core.pay_label()}）。以前の「1日1回無料」は終了した。"
+            "無料について聞かれたら、終了したことだけを伝える。")
+
+
 def _menu_prices(A) -> str:
     P = A.PRICES
     tsum = "・".join(f"{tsum_service.menu_label(m)} {P.get(tsum_service.MENUS[m]['price'], 0)}円" for m in core.TSUM_MENUS)
@@ -57,8 +66,7 @@ def system_prompt(A) -> str:
 【お店の仕組み（Discord）】
 - 注文は各ゲームのチャンネルのパネルから。「🎮 注文する」を押すと、本人にしか見えない画面でメニューを選べる（専用のスレッドは作らない）。
   ゲームは にゃんこ大戦争・LINE：ディズニー ツムツム・妖怪ウォッチ ぷにぷに の3つ。
-- 料金：{core.free_rule()}（日本時間0時に回数が戻る）。それを超える注文や、その日2回目以降は有料（いま使える支払い方法：{core.pay_label()}）。
-  無料で始めて、エラーで何も受け取れなかった回は数えない。
+- 料金：{_price_rule()}
 - Kyash の支払い：確認画面の金額ちょうどの Kyash 送金リンク（`https://kyash.me/payments/…` の形。回答に書くときも必ずバッククォートで囲み、リンクにしない）を作り、「💳 Kyashで支払う」に貼る。
   入金が確認できると自動で実行が始まる。送り直し・作り直しは二重払いになるのでしない。注文は30分で期限切れ。
   使えるのは「送金リンク」だけで、Kyash の「請求リンク」・プロフィールの URL・PayPay のリンクは使えない。
@@ -67,7 +75,7 @@ def system_prompt(A) -> str:
   同じリンクに2回払わない。払ってすぐは反映が遅れることがあるので、通らなければ1分待ってもう一度。
 - クーポン：支払い画面の「🎟 クーポンを使う」にコードを入れる。1回無料（FR-）・期間チケット（PS-）は0円で実行、10%引き（NK-）・
   支援の30%引き（SP-）は割り引いた金額で支払う。前の Web のお店で買った・もらったクーポンもそのまま使える。
-- 購入パネル（🛒）：1回無料チケット {P['ticket_once']:,}円（{TICKET_ONCE_DAYS}日有効）、期間チケット 1日 {ticket_period_price(1):,}円〜
+- 購入パネル（🛒）：1回チケット {P['ticket_once']:,}円（{TICKET_ONCE_DAYS}日有効）、期間チケット 1日 {ticket_period_price(1):,}円〜
   （{TICKET_MAX_DAYS}日まで・無制限 {ticket_period_price(0):,}円・期間中は何度でも0円）、支援BOX {SUPPORT_MIN:,}〜{SUPPORT_MAX:,}円
   （お礼に{SUPPORT_COUPON_PCT}%引きクーポン）、ソースコード {P['source_code']:,}円。Kyash で払うと、コードが本人にだけ表示される。
 - 進み具合：パネルの「🔄 自分の状況」か「🔄 状況を見る」を押すと表示される（自動では流れてこない）。
@@ -103,7 +111,8 @@ def status_text(free, uid: int, active) -> str:
     if free.unlimited(uid):
         lines.append("この人は管理者（いつでも無料）。")
     else:
-        lines.append("今日の無料：" + (f"もう使った（{core.FREE_MAX}円以内でも Kyash 支払いになる）" if free.store.used_today(uid) else "まだ使える"))
+        if core.FREE_MAX > 0:
+            lines.append("今日の無料：" + (f"もう使った（{core.FREE_MAX}円以内でも有料になる）" if free.store.used_today(uid) else "まだ使える"))
     if active:
         kind, ident = active
         if kind == "job":
