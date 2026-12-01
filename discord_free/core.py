@@ -216,13 +216,36 @@ class PanelStore:
 
 
 # ---------------------------------------------------------------- 注文内容の組み立て（ウェブの /run と同じ形）
-def nyanko_body(items, subs, others, transfer="", confirm="", chars="", cat_settings=None) -> dict:
-    """cat_settings：{表示番号: {base_level, plus_level, form, talents_all}}（ウェブの /run と同じ形）。"""
-    body = {"items": list(items), "subs": list(subs), "others": list(others),
+def nyanko_body(items, subs, others, transfer="", confirm="", chars="", cat_settings=None, qty=None) -> dict:
+    """cat_settings：{表示番号: {base_level, plus_level, form, talents_all}}（ウェブの /run と同じ形）。
+    qty：{アイテム: 個数}。個数を決めたアイテムは qty にだけ入れる（items は「MAXにする」アイテム）。"""
+    qty = {k: int(v) for k, v in (qty or {}).items()}
+    body = {"items": [x for x in items if x not in qty], "subs": list(subs), "others": list(others),
             "transfer": transfer.strip(), "confirm": confirm.strip(), "chars": chars.strip()}
+    if qty:
+        body["qty"] = {k: str(v) for k, v in qty.items()}
     if cat_settings:
         body["cat_settings"] = {str(k): dict(v) for k, v in cat_settings.items()}
     return body
+
+
+def item_limit(name: str) -> int:
+    import engine
+    return int(engine.QUANTITY_ITEM_LIMITS.get(name, 999))
+
+
+def nyanko_summary(items, qty: dict, subs, others, chars) -> str:
+    """選んだ内容の一覧（お客さんに見せる）。"""
+    rows = []
+    for it in items:
+        rows.append(f"・{it}：" + (f"**{qty[it]:,}**" if it in qty else f"MAX（{item_limit(it):,}）"))
+    if subs:
+        rows.append("・キャラ・ステージ：" + "、".join(subs))
+    if others:
+        rows.append("・そのほか：" + "、".join(others))
+    if chars:
+        rows.append(f"・キャラを個別に：{len(chars)}体")
+    return "\n".join(rows) or "（まだ何も選んでいません）"
 
 
 def resolve_cats(text: str, catalog: list, parse_numbers) -> tuple[list[int], list[str]]:
@@ -427,8 +450,9 @@ class Free:
             cat_nums, _err = self.A.parse_cat_numbers(str(body.get("chars") or ""))
             raw = body.get("cat_settings") or {}
             settings = {int(k) - self.A.DB_OFFSET: v for k, v in raw.items()} or None   # /run と同じ（内部番号に直す）
+            qty = {k: int(v) for k, v in (body.get("qty") or {}).items()}
             return int(compute_amount(body.get("items") or [], body.get("subs") or [], body.get("others") or [],
-                                      {}, cat_nums or [], False, False, settings)[0])
+                                      qty, cat_nums or [], False, False, settings)[0])
         except Exception:  # noqa: BLE001
             return None
 

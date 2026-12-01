@@ -155,6 +155,21 @@ class ThroughApp(unittest.TestCase):
         self.assertTrue(self.free.price(core.tsum_body("line", ["tsum_box"], "a@b.jp", "p")) <= core.FREE_MAX)
         self.assertTrue(self.free.price(core.tsum_body("line", ["tsum_all_lv"], "a@b.jp", "p")) > core.FREE_MAX)
 
+    def test_nyanko_amounts_reach_the_shop(self):
+        """にゃんこのアイテムの個数：お店の /run まで届き、金額は個数に関係なく1件分（MAX と同じ）。"""
+        mx = core.nyanko_body(["猫缶", "XP"], [], [])
+        some = core.nyanko_body(["猫缶", "XP"], [], [], qty={"猫缶": 1234})
+        self.assertEqual(some["items"], ["XP"])                          # 個数を決めたものは qty にだけ
+        self.assertEqual(some["qty"], {"猫缶": "1234"})
+        self.assertEqual(self.free.price(mx), self.free.price(some))
+        q = self.free.quote(88888888888888888, some)
+        self.assertTrue(q.ok, q.error)
+        self.assertEqual(q.amount, self.free.price(some))
+        args = A._orders[q.order]["arguments"]
+        self.assertIn("1234", repr(args))                                 # 実行の引数に個数が入っている
+        too = core.nyanko_body(["猫缶"], [], [], qty={"猫缶": core.item_limit("猫缶") + 1})
+        self.assertFalse(self.free.quote(77777777777777777, too).ok)       # 上限を超えたらお店が断る
+
     def test_free_run_executes_zero_yen_and_counts_once(self):
         body = core.tsum_body("line", ["tsum_box"], "a@example.com", "pw")
         self.assertTrue(self.free.free_eligible(U1, self.free.price(body)))
@@ -2170,6 +2185,51 @@ class PayPayOps(unittest.TestCase):
         C.totp_activate(self.st, C.totp_code(secret, int(time.time() // 30)))
         self.assertEqual(admin._ops_ready(self.st), "")
         self.assertIn("pp_ops", admin.ACTIONS)
+
+
+class NyankoFlow(unittest.TestCase):
+    def test_summary_and_buttons(self):
+        import asyncio
+        from types import SimpleNamespace
+
+        from discord_free import bot as B
+        text = core.nyanko_summary(["猫缶", "XP"], {"猫缶": 500}, ["全キャラ解放"], [], [1, 2])
+        self.assertIn("猫缶：**500**", text)
+        self.assertIn("XP：MAX", text)
+        self.assertIn("2体", text)
+
+        async def run():
+            fake = SimpleNamespace(free=SimpleNamespace(A=A))
+            v = B.build_wizard(fake, "nyanko")
+            labels = [c.label for c in v.children if isinstance(c, B.discord.ui.Button)]
+            self.assertEqual(labels, ["② 個数を決める", "② キャラを個別に", "▶️ 次へ（アカウント）"])   # 従来の3つのボタンは無し
+            m = B.QtyModal(v, ["猫缶", "XP", "NP", "にゃんチケ", "レアチケ"], ["プラチケ"])
+            self.assertEqual(len(m.children), 5)                                      # フォームは5つまで
+            acct = [c.label for c in B.NyankoAccountView(v).children]
+            self.assertEqual(len(acct), 2)
+        asyncio.run(run())
+
+
+class CaptchaDM(unittest.TestCase):
+    def test_pending_captcha_is_told_once(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+
+        from discord_free import bot as B
+        sent = []
+        user = SimpleNamespace(send=AsyncMock(side_effect=lambda *a, **k: sent.append(k)))
+        fake = SimpleNamespace(free=SimpleNamespace(A=A, order_of_job=lambda j: {"user": U1} if j == "J1" else None),
+                               _captcha_told=set(), get_user=lambda uid: user, fetch_user=AsyncMock(return_value=user))
+        fake.pending_captchas = lambda: B.FreeBot.pending_captchas(fake)
+        jobs = {"J1": {"status": "running", "captcha": {"id": "c1", "image": "data:image/png;base64,iVBORw0KGgo="}},
+                "J2": {"status": "running", "captcha": {"id": "c2", "image": ""}},              # 利用者が分からない → 送らない
+                "J3": {"status": "done", "captcha": {"id": "c3", "image": ""}}}
+        with patch.dict(A._jobs, jobs, clear=True):
+            asyncio.run(B.FreeBot.tell_captchas(fake))
+            asyncio.run(B.FreeBot.tell_captchas(fake))                                # 2回目は送らない
+        self.assertEqual(len(sent), 1)
+        self.assertIn("file", sent[0])
 
 
 if __name__ == "__main__":

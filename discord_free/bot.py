@@ -350,39 +350,42 @@ class Wizard(discord.ui.View):
 def build_wizard(bot: "FreeBot", game: str) -> Wizard:
     v = Wizard(bot, game)
     if game == "nyanko":
+        # ①選ぶ（アイテム・キャラ/ストーリー・そのほか）→ ②アイテムの個数（決めなければMAX）・キャラ個別（任意）→ ③アカウント
         A = bot.free.A
         subs = list(A.SUBS)
         split = next((i for i, s in enumerate(subs) if "レジェンド" in s), 15)
-        v.add_select("items", "アイテム（選んだものをMAXに）", _options(A.ITEMS, str))
-        v.add_select("subs1", "キャラ・ストーリー", _options(subs[:split], str))
-        v.add_select("subs2", "レジェンド・そのほかのステージ", _options(subs[split:], str))
-        v.add_select("others", "そのほか", _options(A.OTHERS, str))
-        v.chars, v.cat_settings = [], {}     # 🐾 キャラ個別で選んだもの
+        v.add_select("items", "① アイテム（個数は ② で決める・決めなければMAX）", _options(A.ITEMS, str))
+        v.add_select("subs1", "① キャラ・ストーリー", _options(subs[:split], str))
+        v.add_select("subs2", "① レジェンド・そのほかのステージ", _options(subs[split:], str))
+        v.add_select("others", "① そのほか", _options(A.OTHERS, str))
+        v.chars, v.cat_settings, v.qty = [], {}, {}
 
         async def need_pick(interaction):
             if v.picked("items", "subs1", "subs2", "others") or v.chars:
                 return False
-            await interaction.response.send_message("先にメニューを1つ以上選んでください。", ephemeral=True)
+            await interaction.response.send_message("先に ① でメニューを1つ以上選んでください。", ephemeral=True)
             return True
 
-        async def with_code(interaction):
-            if await need_pick(interaction):
-                return
-            await interaction.response.send_modal(NyankoModal(v))
-
-        async def new_account(interaction):
-            if await need_pick(interaction):
-                return
-            await bot.quote_and_confirm(interaction, v, core.nyanko_body(
-                v.picked("items"), v.picked("subs1", "subs2"), v.picked("others"),
-                chars=",".join(map(str, v.chars)), cat_settings=v.cat_settings))
+        async def amounts(interaction):
+            items = v.picked("items")
+            if not items:
+                return await interaction.response.send_message("① でアイテムを選ぶと、ここで個数を決められます。", ephemeral=True)
+            await interaction.response.send_modal(QtyModal(v, items[:5], items[5:]))
 
         async def pick_cats(interaction):
             await interaction.response.send_modal(CatModal(v))
 
-        v.add_button("🐾 キャラを個別に解放", discord.ButtonStyle.success, pick_cats)
-        v.add_button("🔑 引継ぎコードで", discord.ButtonStyle.primary, with_code)
-        v.add_button("🆕 新規アカウントで", discord.ButtonStyle.secondary, new_account)
+        async def next_step(interaction):
+            if await need_pick(interaction):
+                return
+            v.qty = {k: n for k, n in v.qty.items() if k in v.picked("items")}   # 選ぶのをやめたアイテムの個数は捨てる
+            text = core.nyanko_summary(v.picked("items"), v.qty, v.picked("subs1", "subs2"), v.picked("others"), v.chars)
+            await interaction.response.send_message(f"**③ アカウントを選んでください**\n{text}", ephemeral=True,
+                                                    view=NyankoAccountView(v))
+
+        v.add_button("② 個数を決める", discord.ButtonStyle.primary, amounts)
+        v.add_button("② キャラを個別に", discord.ButtonStyle.secondary, pick_cats)
+        v.add_button("▶️ 次へ（アカウント）", discord.ButtonStyle.success, next_step)
 
     elif game == "tsum":
         v.sel["mode"] = ["line"]
@@ -429,21 +432,78 @@ def build_wizard(bot: "FreeBot", game: str) -> Wizard:
 
 
 # ================================================================ 入力フォーム
+def nyanko_order(v: "Wizard", transfer: str = "", confirm: str = "") -> dict:
+    return core.nyanko_body(v.picked("items"), v.picked("subs1", "subs2"), v.picked("others"), transfer, confirm,
+                            ",".join(map(str, getattr(v, "chars", []))), cat_settings=getattr(v, "cat_settings", {}),
+                            qty=getattr(v, "qty", {}))
+
+
 class NyankoModal(discord.ui.Modal, title="にゃんこ：引継ぎ"):
     transfer = discord.ui.TextInput(label="引継ぎコード", max_length=64)
     confirm = discord.ui.TextInput(label="暗証番号", max_length=16)
-    chars = discord.ui.TextInput(label="追加で解放するキャラ番号（任意・例 1-10,25）", required=False, max_length=400)
 
     def __init__(self, v: Wizard):
         super().__init__()
         self.v = v
 
     async def on_submit(self, interaction: discord.Interaction):
-        chars = ",".join([str(n) for n in getattr(self.v, "chars", [])] + [str(self.chars.value or "").strip()]).strip(",")
-        body = core.nyanko_body(self.v.picked("items"), self.v.picked("subs1", "subs2"), self.v.picked("others"),
-                                str(self.transfer.value), str(self.confirm.value), chars,
-                                cat_settings=getattr(self.v, "cat_settings", {}))
-        await self.v.bot.quote_and_confirm(interaction, self.v, body)
+        await self.v.bot.quote_and_confirm(interaction, self.v, nyanko_order(self.v, str(self.transfer.value), str(self.confirm.value)))
+
+
+class NyankoAccountView(discord.ui.View):
+    """③ アカウント：引継ぎコード（いまのデータに）か、新しいアカウント（引継ぎコードを新しく作ってお渡し）。"""
+
+    def __init__(self, v: "Wizard"):
+        super().__init__(timeout=VIEW_TIMEOUT)
+        self.v = v
+
+    @discord.ui.button(label="🔑 引継ぎコードで（いまのデータに）", style=discord.ButtonStyle.primary)
+    async def code(self, interaction: discord.Interaction, _b):
+        await interaction.response.send_modal(NyankoModal(self.v))
+
+    @discord.ui.button(label="🆕 新しいアカウントで", style=discord.ButtonStyle.secondary)
+    async def new(self, interaction: discord.Interaction, _b):
+        await self.v.bot.quote_and_confirm(interaction, self.v, nyanko_order(self.v))
+
+
+class QtyModal(discord.ui.Modal, title="にゃんこ：アイテムの個数"):
+    """選んだアイテムの個数（5つずつ）。空欄＝MAX。"""
+
+    def __init__(self, v: "Wizard", items: list, rest: list):
+        super().__init__()
+        self.v, self.rest, self.boxes = v, rest, {}
+        for it in items:
+            lim = core.item_limit(it)
+            cur = getattr(v, "qty", {}).get(it)
+            box = discord.ui.TextInput(label=f"{it}（1〜{lim:,}・空欄でMAX）"[:45], required=False, max_length=10,
+                                       default=str(cur) if cur is not None else None)
+            self.add_item(box)
+            self.boxes[it] = box
+
+    async def on_submit(self, interaction: discord.Interaction):
+        for it, box in self.boxes.items():
+            raw = str(box.value or "").strip()
+            if not raw:
+                self.v.qty.pop(it, None)
+                continue
+            n, err = core.parse_value(raw, 1, core.item_limit(it))
+            if err:
+                return await interaction.response.send_message(f"⚠️ 「{it}」は {err}\nもう一度「② 個数を決める」から入れてください。",
+                                                               ephemeral=True)
+            self.v.qty[it] = n
+        if self.rest:   # 6つ目から：次の5つ
+            nxt = discord.ui.View(timeout=VIEW_TIMEOUT)
+            b = discord.ui.Button(label=f"続き（{len(self.rest)}つ）の個数を決める", style=discord.ButtonStyle.primary)
+            rest = self.rest
+
+            async def more(ia):
+                await ia.response.send_modal(QtyModal(self.v, rest[:5], rest[5:]))
+            b.callback = more
+            nxt.add_item(b)
+            return await interaction.response.send_message("✅ ここまでの個数を覚えました。", ephemeral=True, view=nxt)
+        text = core.nyanko_summary(self.v.picked("items"), self.v.qty, [], [], [])
+        await interaction.response.send_message(f"✅ 個数を覚えました。\n{text}\n終わったら、メニューの画面で「▶️ 次へ（アカウント）」を押してください。",
+                                                ephemeral=True)
 
 
 YES = ("はい", "yes", "y", "1", "○", "true", "する", "on")
@@ -493,7 +553,7 @@ class CatModal(discord.ui.Modal, title="にゃんこ：キャラを個別に解�
             how.append("本能すべて開放")
         await interaction.followup.send(
             f"🐾 **{len(nums)}体**を選びました：{shown}\n" + (f"設定：{'・'.join(how)}\n" if how else "") +
-            "次に、メニューの画面で「🔑 引継ぎコードで」か「🆕 新規アカウントで」を押してください（ほかのメニューと一緒に頼めます）。",
+            "次に、メニューの画面で「▶️ 次へ（アカウント）」を押してください（ほかのメニューと一緒に頼めます）。",
             ephemeral=True)
 
 
@@ -853,6 +913,7 @@ class FreeBot(discord.Client):
         self.login_guard = watch.LoginGuard()
         self._seen: dict[str, str] | None = None     # 見張り：注文 → 前に見た状態（None＝まだ一度も見ていない）
         self._alerted: dict[str, float] = {}          # 同じ異常を何度も知らせない（種類 → 最後に知らせた時刻）
+        self._captcha_told: set[str] = set()          # DM で知らせた画像認証（同じものは1回だけ）
         self._watch_task = None
         self.health: dict = {}                        # 最後の健康診断（machealth.collect の結果）
 
@@ -1185,7 +1246,44 @@ class FreeBot(discord.Client):
             await self.alert("mac_resumed", "▶️ **Mac の状態が戻ったので、自動で止めた注文の受付を再開しました。**", every=0)
             await self.refresh_panels(set(core.GAMES) | {"admin_orders"})
 
+    def pending_captchas(self) -> list[tuple[str, str, str, int]]:
+        """入力待ちの画像認証 [(ジョブ, 画像認証のID, 画像 data URL, 利用者)]。"""
+        A = self.free.A
+        out = []
+        with A._jobs_lock:
+            jobs = [(jid, dict(j.get("captcha") or {}), j.get("status")) for jid, j in A._jobs.items()]
+        for jid, cap, status in jobs:
+            if status not in ("running", "queued") or not cap.get("id") or f"{jid}:{cap['id']}" in self._captcha_told:
+                continue
+            o = self.free.order_of_job(jid)
+            if o and o.get("user"):
+                out.append((jid, str(cap["id"]), str(cap.get("image") or ""), int(o["user"])))
+        return out
+
+    async def tell_captchas(self) -> None:
+        """画像認証が出たら、お客さんに DM で知らせる（「🔄 状況を見る」を押さないと気づかず、時間切れで失敗していたため）。"""
+        for jid, cid, img, uid in await asyncio.to_thread(self.pending_captchas):
+            self._captcha_told.add(f"{jid}:{cid}")
+            v = discord.ui.View(timeout=self.free.A.TSUM_CAPTCHA_WAIT)
+            b = discord.ui.Button(label="🔐 文字を入れる", style=discord.ButtonStyle.success)
+
+            async def press(ia, _j=jid, _c=cid):
+                await ia.response.send_modal(CaptchaModal(self, _j, _c))
+            b.callback = press
+            v.add_item(b)
+            data = base64.b64decode(img.split(",", 1)[-1]) if img else b""
+            try:
+                user = self.get_user(uid) or await self.fetch_user(uid)
+                kw = {"file": discord.File(io.BytesIO(data), "captcha.png")} if data else {}
+                await user.send("🔐 **画像認証が出ました**（ログインの確認）。画像の文字を、下のボタンから4分以内に入れてください。\n"
+                                "入れないと、ログインが止まって注文が失敗します（払い直しは不要で、あとからやり直せます）。", view=v, **kw)
+            except discord.HTTPException:
+                pass   # DM を閉じている人には送れない（「🔄 状況を見る」からは入れられる）
+        if len(self._captcha_told) > 500:
+            self._captcha_told = set(list(self._captcha_told)[-200:])
+
     async def watch_once(self) -> None:
+        await self.tell_captchas()
         rows = await asyncio.to_thread(self._rows)
         if self._seen is None:           # 起動して最初の1回は、いまの状態を覚えるだけ
             self._seen = {r["order"]: r.get("state") for r in rows}
