@@ -828,11 +828,22 @@ class PayPayView(discord.ui.View):
 async def _pp_bal(ia):
     await _thinking(ia)
     r = await paypay_gateway.mobile_balance_detail()
-    if not r.get("ok") or not r["rows"]:
+    if not r.get("ok") or r.get("balance") is None:
         return await _send(ia, f"⚠️ 残高を読めませんでした：{r.get('reason') or '項目が見つかりません'}")
-    head, *rest = r["rows"]
-    lines = [f"💴 **{head[0]}：{head[1]:,}円**"] + [f"・{name}：{yen:,}円" for name, yen in rest]
-    await _send(ia, "\n".join(lines), title="💴 PayPay の残高")
+    await _send(ia, balance_text(r), title="💴 PayPay の残高")
+
+
+def balance_text(r: dict) -> str:
+    """残高（マネー＋マネーライト）を大きく、ポイントは別に（ポイントは残高に入れない）。"""
+    lines = [f"**残高：{r['balance']:,}円**"]
+    if len(r.get("money") or []) > 1:
+        lines.append("　" + "／".join(f"{n} {v:,}円" for n, v in r["money"]))
+    if r.get("use"):
+        lines.append("　" + "／".join(f"{n} {v:,}円" for n, v in r["use"]))
+    pts = r.get("points") or []
+    if pts:
+        lines.append("\n🅿️ " + "／".join(f"{n} {v:,}pt" for n, v in pts) + "\n-# ポイントは残高とは別です（送金・出金はできません）。")
+    return "\n".join(lines)
 
 
 async def _pp_hist(ia):

@@ -286,6 +286,12 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-12-01（PayPay の残高：ポイントを残高に入れない・表示を整理）
+- 「残高表示がごちゃついてる・ポイントは残高に入らん」→ 残高＝PayPay マネー＋マネーライト（ポイントを含む合計 allTotalBalanceInfo はやめた）。
+  管理パネル「💴 残高」は、残高を大きく1行 → マネー／マネーライト → 送金できる／出金できる → 🅿️ ポイントは別行（0の項目は出さない）。
+  「接続を確かめる」などの残高の数字も同じくポイント抜き。主なファイル：`paypay_gateway.py`（_balance_of・mobile_balance_detail）、
+  `discord_free/admin.py`（balance_text）、テスト `test_paypay_billing.py`。
+
 ### 2026-12-01（TNくじ：等の絵文字を順番どおりに）
 - 3等が金メダル（🥇）など、絵文字と等が合っていなかった → 1等🥇・2等🥈・3等🥉・4等🏅・5等🎖・6等🎟 に。`discord_free/kuji.py`。
 

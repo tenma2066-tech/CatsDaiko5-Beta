@@ -823,8 +823,18 @@ async def _history_page(page_size: int = 20, next_key: str | None = None):
     return await _mobile_get(MOBILE_HISTORY, params)
 
 
+def _yen(payload, group: str, key: str):
+    v = (((payload.get(group) or {}) if isinstance(payload, dict) else {}).get(key) or {})
+    v = v.get("balance") if isinstance(v, dict) else None
+    return int(v) if type(v) in (int, float) else None
+
+
 def _balance_of(payload) -> int | None:
-    """残高（円）。本物は walletSummary.allTotalBalanceInfo.balance。"""
+    """残高（円）＝ PayPay マネー＋マネーライト（ポイントは残高に入れない）。
+    内訳が無い形のときだけ walletSummary の合計（allTotalBalanceInfo など）を使う。"""
+    money = [_yen(payload, "walletDetail", k) for k in ("emoneyBalanceInfo", "prepaidBalanceInfo")]
+    if any(v is not None for v in money):
+        return sum(v or 0 for v in money)
     summary = payload.get("walletSummary") if isinstance(payload, dict) else None
     if isinstance(summary, dict):
         for key in ("allTotalBalanceInfo", "totalBalanceInfo", "usableBalanceInfoWithoutCashback"):
@@ -932,19 +942,20 @@ def _history_item_date(item: dict) -> str:
     return ""
 
 
-BALANCE_LABELS = (("walletSummary", "allTotalBalanceInfo", "合計（ポイント込み）"),
-                  ("walletSummary", "transferableBalanceInfo", "送金できる額"),
-                  ("walletSummary", "payoutableBalanceInfo", "出金できる額"),
-                  ("walletDetail", "emoneyBalanceInfo", "PayPay マネー"),
-                  ("walletDetail", "prepaidBalanceInfo", "PayPay マネーライト"),
-                  ("walletDetail", "totalPayPayPointsInfo", "PayPay ポイント"),
-                  ("walletDetail", "limitedPointBalanceInfo", "期間限定ポイント"),
-                  ("walletDetail", "cashBackBalanceInfo", "付与待ちのポイント"))
+BALANCE_MONEY = (("walletDetail", "emoneyBalanceInfo", "PayPay マネー"),
+                 ("walletDetail", "prepaidBalanceInfo", "PayPay マネーライト"))
+BALANCE_USE = (("walletSummary", "transferableBalanceInfo", "送金できる"),
+               ("walletSummary", "payoutableBalanceInfo", "出金できる"))
+BALANCE_POINTS = (("walletDetail", "totalPayPayPointsInfo", "ポイント"),
+                  ("walletDetail", "limitedPointBalanceInfo", "うち期間限定"),
+                  ("walletDetail", "cashBackBalanceInfo", "付与待ち"))
+BALANCE_LABELS = BALANCE_MONEY + BALANCE_USE + BALANCE_POINTS
 
 
 async def mobile_balance_detail() -> dict:
-    """残高の内訳（マネー・マネーライト・ポイントなど）。本物の形：payload.walletSummary／walletDetail の *Info.balance。
-    戻り値 {ok, rows:[(名前, 円)], reason}。"""
+    """残高の内訳。本物の形：payload.walletSummary／walletDetail の *Info.balance。
+    戻り値 {ok, reason, balance（マネー＋マネーライト・ポイントは入れない）, money/use/points:[(名前, 値)]}。値が無い・0 の行は省く
+    （マネー・マネーライトは0でも出す）。"""
     try:
         _status, body = await _mobile_get(MOBILE_BALANCE, {"payPayLang": "ja"})
     except PayPayError as exc:
@@ -953,12 +964,16 @@ async def mobile_balance_detail() -> dict:
     if not isinstance(header, dict) or header.get("resultCode") != "S0000":
         return {"ok": False, "reason": f"残高を確認できません（{header.get('resultCode') if isinstance(header, dict) else '?'}）", "rows": []}
     p = body.get("payload") or {}
-    rows = []
-    for group, key, label in BALANCE_LABELS:
-        v = ((p.get(group) or {}).get(key) or {}).get("balance")
-        if type(v) in (int, float):
-            rows.append((label, int(v)))
-    return {"ok": True, "reason": "", "rows": rows}
+
+    def pick(table, keep_zero=False):
+        out = []
+        for group, key, label in table:
+            v = _yen(p, group, key)
+            if v is not None and (v or keep_zero):
+                out.append((label, v))
+        return out
+    return {"ok": True, "reason": "", "balance": _balance_of(p), "money": pick(BALANCE_MONEY, True),
+            "use": pick(BALANCE_USE, True), "points": pick(BALANCE_POINTS)}
 
 
 async def mobile_balance() -> dict:

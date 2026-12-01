@@ -302,3 +302,16 @@ class BillingLedger(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BalanceWithoutPoints(unittest.TestCase):
+    def test_points_not_in_balance(self):
+        p = {"walletSummary": {"allTotalBalanceInfo": {"balance": 3350}},
+             "walletDetail": {"emoneyBalanceInfo": {"balance": 3000}, "prepaidBalanceInfo": {"balance": 200},
+                              "totalPayPayPointsInfo": {"balance": 150}}}
+        self.assertEqual(G._balance_of(p), 3200)
+        from discord_free import admin
+        t = admin.balance_text({"balance": 3200, "money": [("PayPay マネー", 3000), ("PayPay マネーライト", 200)],
+                                "use": [], "points": [("ポイント", 150)]})
+        self.assertIn("残高：3,200円", t)
+        self.assertIn("150pt", t)
