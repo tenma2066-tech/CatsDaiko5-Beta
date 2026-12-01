@@ -10,8 +10,8 @@
     `/run` などを中から呼ぶ。詳しくは **`docs/DISCORD_FREE.md`**、経緯は `docs/PAYPAY_RECEIVE_MIGRATION.md` §16。
   - 中身の追加モジュール：代行3種のほか `aichat.py`（AIに相談・有料）・`kuji.py`（TNくじ）・`psp.py`（プロスピ代行の受付＋リセマラ垢販売）・
     `ops.py`（安全再起動・日報・購入履歴）。パネル設置コマンドは `/free-setup /ai-setup /kuji-setup /psp-setup /buy-setup` など（全15個）。
-  - **プロスピA代行**：受付と垢販売だけ実装。購入エンジン本体は**リポジトリ外** `~/catsdaiko-host/purosupi/`（再配布禁止・絶対コミットしない）。
-    自動実行(Vロード周回)と自動アカ作成は未接続/非対応（検知回避・量産は作らない方針）。詳細はメモ project-prospi-daiko と §16。
+  - **プロスピA代行**：受付と垢販売だけ実装。購入エンジン本体は**リポジトリ外** `~/catsdaiko-host/purosupi/`（まだ完成していない）。
+    自動実行(Vロード周回)と自動アカ作成はまだ作れていない。この機能は管理者のみの実行Bot方針）。詳細はメモ project-prospi-daiko と §16。
   - お金：無料期間は終了（`free_max=0`・すべて有料）。支払いは **Kyash**（Mac 接続済み）。
     **PayPay（請求リンク方式）も導入済み**：管理パネル「🟥 PayPay」でログイン・受付オン/オフ（接続済み・受付はオーナーの判断）。残高はポイント抜き表示。
   - 常駐：**無人起動**（2026-11-30〜。ログインしなくても動く）。LaunchDaemon `com.tnshop.boot.{netguard,tor,shop,claude}`。
