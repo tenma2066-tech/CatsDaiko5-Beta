@@ -286,6 +286,12 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-12-01（スラッシュコマンドが反映されない／安全再起動が効かない の修正）
+- `/psp-setup` など新しいコマンドがDiscordに出ない原因：`DISCORD_SHOP_GUILD_ID` が空で、コマンドがグローバル同期（反映に最大1時間）だった。
+  サーバーID（1576461904237301953）を `~/.catsdaiko5.env` に設定 → ギルド同期で即反映に。登録を REST で確認（15コマンド・psp-setup あり）。
+- 安全再起動（🛟・restart.request）が「予約は消えるのにプロセスが入れ替わらない」事故：再起動コマンドが旧 LaunchAgent の
+  `launchctl kickstart ... || pkill` で、無人起動（LaunchDaemon）環境では launchctl が終了0を返し pkill に進まなかった。`pkill` 一本化で修正（`discord_free/console.py`）。
+
 ### 2026-12-01（プロスピ代行：受付パネル・決済・引き継ぎ情報の預かり〔自動実行は未接続〕）
 - オーナーが作者（ararenchosu）から購入した「プロスピA Vロード自動代行」エンジンを導入する第一歩。まず「Discordに置ける受付」だけ作った。
 - **エンジン本体はリポジトリに入れない**（再配布禁止・リポジトリはPublic）。`~/catsdaiko-host/purosupi/`（権限700・git外）に置いた。繋ぐのは動作確認後。
