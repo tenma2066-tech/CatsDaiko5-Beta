@@ -1130,7 +1130,8 @@ ACTIONS["notify_here"] = _notify_here
 # ボタンの custom_id（emg:*）は VPS の緊急用ボット（main の emergency_bot.py）と同じ。Mac が動いているときはこちらが受ける。
 EMERGENCY_TEXT = ("🟢 いまは **Mac のボット** が動いています。\n"
                   "Mac が止まると、VPS の**緊急用ボット**が自動で入り、このパネルの見出しが「🛟 緊急用ボット稼働中」に変わります。\n"
-                  "そのあいだも下のボタンはそのまま使えます（お客さんへの案内・パネルのメンテ表示・復旧時の DM は自動）。\n"
+                  "そのあいだも下のボタンはそのまま使えます（お客さんへの案内・パネルのメンテ表示・復旧時の DM は自動）。"
+                  "「🧰 操作メニュー」で、メンテ文に一言・待っている人に DM・メッセージ削除・書き込み停止・タイムアウト・BAN もできます。\n"
                   "🖥 Mac の状態（電源・充電・スリープ・CPU・メモリ・ディスク・熱）は10分ごとに自動で診断し、危ないときは知らせます。"
                   "電池切れ寸前・ディスク不足のときは、新しい注文を自動で止めて、直ったら再開します。")
 
@@ -1143,12 +1144,22 @@ class EmergencyView(discord.ui.View):
         _btn(self, "🔴 対応不可にする", "emg:red", "emg_red", discord.ButtonStyle.danger)
         _btn(self, "🎫 チケット", "emg:tickets", "emg_tickets")
         _btn(self, "🖥 Mac の状態", "emg:health", "emg_health", discord.ButtonStyle.primary, row=1)
+        _btn(self, "🧰 操作メニュー", "emg:menu", "emg_menu", discord.ButtonStyle.success, row=1)
 
 
 async def _emg_status(ia):
     await _thinking(ia)
     from discord_free import maclink
     await _send(ia, "🟢 **Mac のボットが動いています**（緊急用ボットは休み）。\n" + maclink.status_text(), title="📊 状態")
+
+
+async def _emg_menu(ia):
+    """緊急用ボット（VPS）が入っているときの操作メニュー。Mac が動いているいまは、ふつうの管理パネルで同じことができる。"""
+    await _send(ia, "🟢 いまは **Mac のボット** が動いているので、ふつうの管理パネル・🖥 遠隔操作を使ってください。\n"
+                    "Mac が止まって緊急用ボット（VPS）が入ると、このボタンで次の操作ができます：\n"
+                    "状態・Mac の最後の状態・チケット・お知らせ（@everyone）・メンテ文に一言・待っている人に DM・対応不可にする・"
+                    "このチャンネルのメッセージを消す・書き込みを止める/戻す・タイムアウト・BAN。",
+                title="🧰 操作メニュー（緊急用）")
 
 
 async def _emg_health(ia):
@@ -1162,7 +1173,7 @@ async def _emg_health(ia):
 TITLES["admin_emergency"] = "🛟 緊急用"
 VIEWS["admin_emergency"] = EmergencyView
 ACTIONS.update({"emg_status": _emg_status, "emg_notice": _news_add, "emg_red": _status("closed"), "emg_tickets": _tickets,
-                "emg_health": _emg_health})
+                "emg_health": _emg_health, "emg_menu": _emg_menu})
 
 
 # ================================================================ 🖥 遠隔操作（8枚目）：Mac をボタンと自由なコマンドで操作する（console.py の決まりで守る）
