@@ -416,6 +416,10 @@ def build_wizard(bot: "FreeBot", game: str) -> Wizard:
             lap, err = core.puni_lap_menu(menus)
             if err:
                 return await interaction.response.send_message(f"⚠️ {err}", ephemeral=True)
+            if "puni_coin_gacha" in menus and puni_service.coin_gacha_open() is False:
+                return await interaction.response.send_message(
+                    "⚠️ いまは**開催中のまわし放題ガチャがありません**。「コインガチャ回し切り」を外して、もう一度お選びください。",
+                    ephemeral=True)
             if core.puni_needs_login(menus):
                 return await interaction.response.send_modal(LoginModal(v, "email", lap=lap))
             await bot.quote_and_confirm(interaction, v, core.puni_body(menus))

@@ -674,6 +674,48 @@ def _battle_once(c_mod, client, stage_id: int, log) -> None:
                        if last else f"ステージ {stage_id} をクリアできませんでした。ステージIDをご確認ください。")
 
 
+class _Skipped(Exception):
+    """このメニューは今は実行できない（例：まわし放題ガシャが開催期間外）。注文は止めずに次のメニューへ進む。"""
+
+
+def coin_gacha_open() -> bool | None:
+    """まわし放題ガシャが開催中か（最後にゲームで見た記録から。ログインしない）。
+    True＝開催中／False＝終わっている・無かった（最近確かめた）／None＝分からない（記録が古い・無い）。"""
+    import datetime
+    import json
+    c = core()
+    if c.vip_gacha_status():
+        return True
+    try:
+        with open(c.VIP_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+        checked = datetime.datetime.strptime(str(data.get("checked")), "%Y-%m-%d %H:%M:%S")
+    except (OSError, ValueError, TypeError):
+        return None
+    return False if (datetime.datetime.now() - checked).total_seconds() < 12 * 3600 else None
+
+
+def _note_coin_gacha(client, log) -> None:
+    """ログインのついでに、まわし放題ガシャの開催を確かめて記録する（6時間に1回まで。受付前の確認に使う）。
+    ガチャの画面を開くだけで、引かない。失敗しても注文は止めない。"""
+    import datetime
+    import json
+    try:
+        c = core()
+        try:
+            with open(c.VIP_FILE, encoding="utf-8") as f:
+                checked = datetime.datetime.strptime(str(json.load(f).get("checked")), "%Y-%m-%d %H:%M:%S")
+            if (datetime.datetime.now() - checked).total_seconds() < 6 * 3600:
+                return
+        except (OSError, ValueError, TypeError):
+            pass
+        check = getattr(client, "vip_gacha_check", None)
+        if callable(check):
+            check()
+    except Exception:  # noqa: BLE001  開催期間外（VipUnavailable）でも記録はされる。ほかの失敗でも注文は止めない
+        pass
+
+
 def _run_action(c_mod, client, menu: str, qty: dict, stages: dict,
                 prog: _Progress, log, state: dict | None = None, tick=None, should_stop=None) -> str:
     """ログイン済みの client で1メニューを実行する。戻り値は結果の1行。失敗は RuntimeError。
@@ -756,7 +798,9 @@ def _run_action(c_mod, client, menu: str, qty: dict, stages: dict,
         try:
             _gid, name, cnt, ids = client.pull_vip_gacha()
         except c_mod.VipUnavailable as exc:
-            raise RuntimeError(str(exc))
+            # 開催期間外・この垢は引き済み → 注文全体は止めず、このメニューだけ飛ばす（2026-12-01：
+            # ここで止まると、ほかのメニューまで実行されず「払ったのに進まない」になった）
+            raise _Skipped(f"{exc}。この分は実行していません（返金の対象です）") from None
         return f"■ {label}：完了（{name} を {cnt} 連・妖怪 {len(ids)} 体）"
     if menu == "puni_coin_gacha_normal":
         prog.update(5, "通常コインガチャを回し中…", force=True)
@@ -911,6 +955,7 @@ def run_order(mode: str, login_id: str, password: str,
                         "メールアドレスとパスワードをご確認ください。")
         return out
 
+    _note_coin_gacha(client, log)   # ログインの外で（ここで何が起きても、ログイン失敗にはしない）
     lines: list[str] = []
     finished = [m for m in (resume.get("finished") or []) if m in menus]   # 前回までに済んだメニュー
     current = {"menu": None, "done": 0, "elapsed": 0}
@@ -932,6 +977,12 @@ def run_order(mode: str, login_id: str, password: str,
         try:
             line = _run_action(c_mod, client, menu, qty, stages, prog, log, state,
                                lambda done, elapsed, _m=menu: save(_m, done, elapsed), should_stop)
+        except _Skipped as exc:
+            lines.append(f"■ {menu_label(menu)}：実行できませんでした（{_safe_message(exc)}）")
+            out.setdefault("skipped", []).append(menu)
+            finished.append(menu)   # やり直しで同じ所に戻らないように
+            save()
+            continue
         except _ActionPartial as exc:
             # 周回の途中まで提供済み。済んだ周数は記録してあるので、続きからやり直せる
             # （最初からやり直すと提供しすぎになる・P-02。続きからなら、そうならない）。

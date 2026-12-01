@@ -181,6 +181,51 @@ class RunOrderDispatch(unittest.TestCase):
         self.assertIn("ログイン", out["error"])
         self.assertIsNone(out["account"])
 
+    def test_closed_coin_gacha_is_skipped_not_fatal(self):
+        """まわし放題ガシャが開催期間外でも、注文全体は止めずにほかのメニューを実行する（2026-12-01 のお問い合わせ）。"""
+        class Vip(RuntimeError):
+            pass
+
+        class Client:
+            def pull_vip_gacha(self):
+                raise Vip("今まわせる まわし放題ガシャがありません（開催期間外）")
+
+            def vip_gacha_check(self):
+                raise Vip("x")
+
+            def pull_coin_gachas(self):
+                return [(100, 1, [11, 12])]
+
+        fake = types.SimpleNamespace(VipUnavailable=Vip, VIP_FILE="/nonexistent", vip_gacha_status=lambda: None)
+        saved = []
+        with mock.patch.object(puni_service, "core", lambda: fake), \
+             mock.patch.object(puni_service, "_login", return_value=Client()):
+            out = puni_service.run_order("email", "a@b.c", "x", ["puni_coin_gacha", "puni_coin_gacha_normal"], {}, {},
+                                         checkpoint=saved.append)
+        self.assertTrue(out["ok"], out["error"])
+        self.assertEqual(out["skipped"], ["puni_coin_gacha"])
+        self.assertTrue(any("通常コインガチャ" in ln and "完了" in ln for ln in out["lines"]))
+        self.assertTrue(any("返金の対象" in ln for ln in out["lines"]))
+        self.assertIn("puni_coin_gacha", saved[-1]["finished"])          # やり直しで同じ所に戻らない
+
+    def test_coin_gacha_open_from_note(self):
+        import json
+        import tempfile
+        from datetime import datetime, timedelta
+        f = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
+        fake = types.SimpleNamespace(VIP_FILE=f.name, vip_gacha_status=lambda: None)
+        def write(d):
+            with open(f.name, "w") as fh:
+                json.dump(d, fh)
+        with mock.patch.object(puni_service, "core", lambda: fake):
+            write({"gachaId": None, "checked": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
+            self.assertIs(puni_service.coin_gacha_open(), False)          # 最近確かめて、無かった
+            write({"gachaId": None, "checked": (datetime.now() - timedelta(days=2)).strftime("%Y-%m-%d %H:%M:%S")})
+            self.assertIsNone(puni_service.coin_gacha_open())             # 古い記録は「分からない」（受付は止めない）
+        fake.vip_gacha_status = lambda: {"gachaId": 1}
+        with mock.patch.object(puni_service, "core", lambda: fake):
+            self.assertIs(puni_service.coin_gacha_open(), True)
+
     def test_action_menu_runs_after_login(self):
         client = object()
         calls = []
