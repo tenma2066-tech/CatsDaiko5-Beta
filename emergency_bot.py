@@ -5,13 +5,16 @@
   1. お客さんへの案内：パネルのボタン・フォームを押されたら「メンテ中。復旧したら DM します」と返し、押した人を覚える（復旧時に DM）。
   2. パネルをメンテ表示に：ゲーム・購入・お問い合わせ・チケット・対応状況のパネルの文を「🔧 メンテナンス中」に書き換える
      （ボタンはそのまま）。Mac が戻ると、Mac のボットが起動時に全パネルを元の文に書き直す。
-  3. 管理者のコマンド：/emergency →「📊 状態」「📢 お知らせ（@everyone）」「🔴 対応不可にする」「🎫 チケット」。
+  3. 管理者のコマンド：/emergency（または 🛟 パネルの「🧰 操作メニュー」）→ 状態・お知らせ・対応不可・チケットに加えて、
+     基本の操作：メンテ文に一言足す（復旧の見込みなど）・待っているお客さんに DM・このチャンネルのメッセージを消す・
+     このチャンネルの書き込みを止める/戻す・タイムアウト・BAN。どれも管理者だけ。やったことは管理者に DM で残す。
   4. チケット：お客さんがチケットに書いたら管理者に DM（📩 印）。新しいチケットも作れる（Mac が戻ったら引き継ぐ）。閉じるもできる。
 - Mac が送ってくる「お店の見取り図」（snap：パネル・チケット・管理者・通知チャンネル）だけを使う。
 """
 from __future__ import annotations
 
 import asyncio
+import datetime
 import logging
 import os
 import threading
@@ -31,9 +34,12 @@ def _since(st: dict) -> str:
     return time.strftime("%m/%d %H:%M", time.localtime(t)) if t else "少し前"
 
 
-def maint_text(kind: str, since: str) -> str:
+def maint_text(kind: str, since: str, extra: str = "") -> str:
     lines = ["## 🔧 ただいまメンテナンス中です",
-             f"お店のサーバーが一時的に止まっています（{since} ごろから）。",
+             f"お店のサーバーが一時的に止まっています（{since} ごろから）。"]
+    if extra:
+        lines.append(f"📣 **{extra[:300]}**")
+    lines += [
              "・ご注文・状況の確認は、復旧までお待ちください（お支払い済みのご注文は保存されています）。",
              "・ボタンを押していただくと、復旧したときに DM でお知らせします。"]
     if kind in ("ticket", "qa"):
@@ -54,6 +60,7 @@ class EmergencyBot(discord.Client):
         super().__init__(intents=discord.Intents.default())
         self.mw = mw                      # mac_watch モジュール（状態の読み書き）
         self._pinged: dict[int, float] = {}
+        self.extra = ""                   # メンテ文に足す一言（管理者が書く。例：復旧は夜9時ごろの見込み）
 
     # ---- 見取り図
     def snap(self) -> dict:
@@ -77,7 +84,7 @@ class EmergencyBot(discord.Client):
                 continue
             try:
                 ch = self.get_channel(int(cid)) or await self.fetch_channel(int(cid))
-                text = emergency_panel_text(since) if kind == "admin_emergency" else maint_text(kind, since)
+                text = emergency_panel_text(since) if kind == "admin_emergency" else maint_text(kind, since, self.extra)
                 await ch.get_partial_message(int(mid)).edit(content=text)
                 n += kind != "admin_emergency"
             except discord.HTTPException:
@@ -114,6 +121,8 @@ class EmergencyBot(discord.Client):
                     if c.get("components")}
             if cid == "emg:notice:modal" and owner:
                 return await self.post_notice(ia, vals.get("text", ""))
+            if cid.startswith("emg:") and owner:
+                return await self.admin_modal(ia, cid, vals)
             if cid == "emg:ticket:modal":
                 return await self.create_ticket(ia, vals.get("subject", ""), vals.get("body", ""))
             return await self.maint_reply(ia)
@@ -143,16 +152,39 @@ class EmergencyBot(discord.Client):
                 f"止まる前の Mac の状態：{health}\n"
                 f"復旧の連絡を待っているお客さん：{len(st.get('waiters') or [])}人\n開いているチケット：{len(self.tickets())}件")
 
+    ADMIN_BUTTONS = (  # (表示, custom_id, 色, 段)
+        ("📊 状態", "emg:status", discord.ButtonStyle.primary, 0),
+        ("🖥 Macの最後の状態", "emg:health", discord.ButtonStyle.secondary, 0),
+        ("🎫 チケット", "emg:tickets", discord.ButtonStyle.secondary, 0),
+        ("📢 お知らせ（@everyone）", "emg:notice", discord.ButtonStyle.success, 1),
+        ("✏️ メンテ文に一言", "emg:maint", discord.ButtonStyle.success, 1),
+        ("📨 待っている人にDM", "emg:dmwait", discord.ButtonStyle.success, 1),
+        ("🔴 対応不可にする", "emg:red", discord.ButtonStyle.danger, 1),
+        ("🧹 このチャンネルのメッセージを消す", "emg:purge", discord.ButtonStyle.secondary, 2),
+        ("🔒 このチャンネルの書き込みを止める", "emg:lock", discord.ButtonStyle.secondary, 2),
+        ("🔓 書き込みを戻す", "emg:unlock", discord.ButtonStyle.secondary, 2),
+        ("🔇 タイムアウト", "emg:timeout", discord.ButtonStyle.danger, 3),
+        ("🚫 BAN", "emg:ban", discord.ButtonStyle.danger, 3),
+    )
+
     def admin_view(self) -> discord.ui.View:
         v = discord.ui.View(timeout=None)
-        for label, cid, style in (("📊 状態", "emg:status", discord.ButtonStyle.primary),
-                                  ("📢 お知らせ（@everyone）", "emg:notice", discord.ButtonStyle.success),
-                                  ("🔴 対応不可にする", "emg:red", discord.ButtonStyle.danger),
-                                  ("🎫 チケット", "emg:tickets", discord.ButtonStyle.secondary)):
-            v.add_item(discord.ui.Button(label=label, custom_id=cid, style=style))
+        for label, cid, style, row in self.ADMIN_BUTTONS:
+            v.add_item(discord.ui.Button(label=label, custom_id=cid, style=style, row=row))
         return v
 
+    async def audit(self, ia: discord.Interaction, what: str) -> None:
+        """管理者の操作を、管理者全員に DM で残す（だれが・何を）。"""
+        log.warning("emergency op by %s: %s", ia.user.id, what)
+        await self.tell_owners(f"🧰 緊急用ボットで操作：{what}（<@{ia.user.id}>）")
+
     async def admin_action(self, ia: discord.Interaction, cid: str):
+        if cid == "emg:menu":   # 🛟 パネルの「🧰 操作メニュー」
+            return await ia.response.send_message(self.admin_text(), view=self.admin_view(), ephemeral=True)
+        if cid in MODALS:
+            return await ia.response.send_modal(MODALS[cid]())
+        if cid in ("emg:lock", "emg:unlock"):
+            return await self.lock_here(ia, cid == "emg:lock")
         if cid == "emg:status":
             return await ia.response.send_message(self.admin_text(), ephemeral=True)
         if cid == "emg:health":
@@ -181,6 +213,107 @@ class EmergencyBot(discord.Client):
                 except discord.HTTPException:
                     pass
             return await ia.followup.send(f"🔴 対応状況の表示 {n}件を「対応できません」にしました（Mac が戻ると元に戻ります）。", ephemeral=True)
+
+    # ---- 管理者の基本操作
+    async def admin_modal(self, ia: discord.Interaction, cid: str, vals: dict):
+        if cid == "emg:maint:modal":
+            self.extra = vals.get("text", "").strip()[:300]
+            await ia.response.defer(ephemeral=True, thinking=True)
+            n = await self.repaint_maint()
+            await ia.followup.send(f"✏️ メンテ表示 {n}枚を書き直しました。" + ("（一言を消しました）" if not self.extra else ""), ephemeral=True)
+            return await self.audit(ia, f"メンテ文に一言「{self.extra[:80]}」")
+        if cid == "emg:dmwait:modal":
+            text = vals.get("text", "").strip()[:1500]
+            await ia.response.defer(ephemeral=True, thinking=True)
+            ok = 0
+            for uid in list(self.mw.state().get("waiters") or [])[:200]:
+                try:
+                    user = self.get_user(int(uid)) or await self.fetch_user(int(uid))
+                    await user.send(f"📨 **TN SHOP からのお知らせ**\n{text}")
+                    ok += 1
+                except discord.HTTPException:
+                    pass
+            await ia.followup.send(f"📨 待っているお客さん {ok}人に DM しました。", ephemeral=True)
+            return await self.audit(ia, f"待っている人に DM（{ok}人）")
+        if cid == "emg:purge:modal":
+            return await self.purge_here(ia, vals.get("count", ""))
+        if cid in ("emg:timeout:modal", "emg:ban:modal"):
+            return await self.punish(ia, cid, vals)
+        await ia.response.send_message("⚠️ わからない操作です。", ephemeral=True)
+
+    async def repaint_maint(self) -> int:
+        since, n = _since(self.mw.state()), 0
+        for cid, mid, kind in self.snap().get("panels") or []:
+            if kind not in MAINT_KINDS:
+                continue
+            try:
+                ch = self.get_channel(int(cid)) or await self.fetch_channel(int(cid))
+                await ch.get_partial_message(int(mid)).edit(content=maint_text(kind, since, self.extra))
+                n += 1
+            except discord.HTTPException:
+                log.exception("emergency: repaint failed")
+        return n
+
+    async def purge_here(self, ia: discord.Interaction, raw: str):
+        n = parse_count(raw)
+        if not n:
+            return await ia.response.send_message("⚠️ 1〜100 の数字で入れてください。", ephemeral=True)
+        ch = ia.channel
+        await ia.response.defer(ephemeral=True, thinking=True)
+        if not isinstance(ch, discord.TextChannel) or ch.id in self.panel_channels():
+            return await ia.followup.send("⚠️ パネルのあるチャンネル・テキストチャンネル以外では消せません（パネルを守るため）。", ephemeral=True)
+        try:
+            gone = await ch.purge(limit=n, check=lambda m: not m.pinned)
+        except discord.HTTPException:
+            return await ia.followup.send("⚠️ 消せませんでした（ボットに「メッセージの管理」の権限が要ります）。", ephemeral=True)
+        await ia.followup.send(f"🧹 {len(gone)}件消しました（ピン留めは残しました）。", ephemeral=True)
+        await self.audit(ia, f"#{ch.name} のメッセージを {len(gone)}件消した")
+
+    def panel_channels(self) -> set[int]:
+        return {int(c) for c, _m, _k in self.snap().get("panels") or []}
+
+    async def lock_here(self, ia: discord.Interaction, lock: bool):
+        ch = ia.channel
+        if not isinstance(ch, discord.TextChannel):
+            return await ia.response.send_message("⚠️ テキストチャンネルで押してください。", ephemeral=True)
+        await ia.response.defer(ephemeral=True, thinking=True)
+        ow = ch.overwrites_for(ch.guild.default_role)
+        ow.send_messages = False if lock else None
+        ow.send_messages_in_threads = False if lock else None
+        try:
+            await ch.set_permissions(ch.guild.default_role, overwrite=ow, reason="TN SHOP: 緊急用ボットの操作")
+        except discord.HTTPException:
+            return await ia.followup.send("⚠️ 変えられませんでした（ボットに「チャンネルの管理」の権限が要ります）。", ephemeral=True)
+        await ia.followup.send(f"{'🔒 書き込みを止めました' if lock else '🔓 書き込みを戻しました'}（#{ch.name}）。", ephemeral=True)
+        await self.audit(ia, f"#{ch.name} の書き込みを{'止めた' if lock else '戻した'}")
+
+    async def punish(self, ia: discord.Interaction, cid: str, vals: dict):
+        uid = parse_user(vals.get("user", ""))
+        reason = vals.get("reason", "").strip()[:200] or "緊急用ボットの操作"
+        if not uid or ia.guild is None:
+            return await ia.response.send_message("⚠️ ユーザーID（数字）か @メンションを入れてください。", ephemeral=True)
+        if uid in self.owners():
+            return await ia.response.send_message("⚠️ 管理者には使えません。", ephemeral=True)
+        await ia.response.defer(ephemeral=True, thinking=True)
+        try:
+            if cid == "emg:ban:modal":
+                if vals.get("confirm", "").strip().upper() != "BAN":
+                    return await ia.followup.send("⚠️ 確認の欄に BAN と入れてください（まちがい防止）。", ephemeral=True)
+                await ia.guild.ban(discord.Object(id=uid), reason=reason, delete_message_seconds=0)
+                done = f"<@{uid}> を BAN しました"
+            else:
+                mins = parse_minutes(vals.get("minutes", ""))
+                if not mins:
+                    return await ia.followup.send("⚠️ 分は 1〜40320（28日）の数字で入れてください。", ephemeral=True)
+                member = ia.guild.get_member(uid) or await ia.guild.fetch_member(uid)
+                await member.timeout(datetime.timedelta(minutes=mins), reason=reason)
+                done = f"<@{uid}> を {mins}分 タイムアウトしました"
+        except discord.NotFound:
+            return await ia.followup.send("⚠️ そのユーザーが見つかりません。", ephemeral=True)
+        except discord.HTTPException:
+            return await ia.followup.send("⚠️ できませんでした（ボットの権限・役職の順番を確かめてください）。", ephemeral=True)
+        await ia.followup.send(f"✅ {done}（理由：{reason}）", ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        await self.audit(ia, f"{done}（理由：{reason}）")
 
     async def post_notice(self, ia: discord.Interaction, text: str):
         await ia.response.defer(ephemeral=True, thinking=True)
@@ -252,6 +385,61 @@ class EmergencyBot(discord.Client):
         if now - self._pinged.get(message.channel.id, 0) > 300:   # 同じチケットは5分に1回だけ知らせる
             self._pinged[message.channel.id] = now
             await self.tell_owners(f"🎫 チケット <#{message.channel.id}> に、お客さんから新しいメッセージがあります（緊急用ボット中）。")
+
+
+def parse_count(raw: str) -> int:
+    raw = str(raw or "").strip().translate(str.maketrans("０１２３４５６７８９", "0123456789"))
+    return int(raw) if raw.isdigit() and 1 <= int(raw) <= 100 else 0
+
+
+def parse_minutes(raw: str) -> int:
+    raw = str(raw or "").strip().translate(str.maketrans("０１２３４５６７８９", "0123456789"))
+    return int(raw) if raw.isdigit() and 1 <= int(raw) <= 40320 else 0
+
+
+def parse_user(raw: str) -> int:
+    digits = "".join(ch for ch in str(raw or "") if ch.isdigit())
+    return int(digits) if 15 <= len(digits) <= 21 else 0
+
+
+class _Modal(discord.ui.Modal):
+    CID = ""
+
+    def __init__(self):
+        super().__init__(custom_id=self.CID)
+
+
+class MaintModal(_Modal, title="メンテ文に一言（空なら消す）"):
+    CID = "emg:maint:modal"
+    text = discord.ui.TextInput(label="一言（例：復旧は夜9時ごろの見込みです）", max_length=300, required=False, custom_id="text")
+
+
+class DMWaitModal(_Modal, title="待っているお客さんに DM"):
+    CID = "emg:dmwait:modal"
+    text = discord.ui.TextInput(label="本文", style=discord.TextStyle.paragraph, max_length=1500, custom_id="text")
+
+
+class PurgeModal(_Modal, title="このチャンネルのメッセージを消す"):
+    CID = "emg:purge:modal"
+    count = discord.ui.TextInput(label="新しい方から何件（1〜100・ピン留めは残す）", max_length=3, custom_id="count")
+
+
+class TimeoutModal(_Modal, title="タイムアウト（しばらく話せなくする）"):
+    CID = "emg:timeout:modal"
+    user = discord.ui.TextInput(label="ユーザーID か @メンション", max_length=40, custom_id="user")
+    minutes = discord.ui.TextInput(label="分（1〜40320）", max_length=5, custom_id="minutes", default="60")
+    reason = discord.ui.TextInput(label="理由（任意）", max_length=200, required=False, custom_id="reason")
+
+
+class BanModal(_Modal, title="BAN（サーバーから追い出して入れなくする）"):
+    CID = "emg:ban:modal"
+    user = discord.ui.TextInput(label="ユーザーID か @メンション", max_length=40, custom_id="user")
+    reason = discord.ui.TextInput(label="理由（任意）", max_length=200, required=False, custom_id="reason")
+    confirm = discord.ui.TextInput(label="確認：BAN と入れる", max_length=5, custom_id="confirm")
+
+
+MODALS = {"emg:maint": MaintModal, "emg:dmwait": DMWaitModal, "emg:purge": PurgeModal,
+          "emg:timeout": TimeoutModal, "emg:ban": BanModal}
 
 
 class NoticeModal(discord.ui.Modal, title="お知らせ（@everyone）"):

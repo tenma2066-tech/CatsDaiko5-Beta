@@ -142,3 +142,53 @@ class EmergencyHandoff(unittest.TestCase):
         self.assertIn("緊急用ボットが動いています", E.emergency_panel_text("11/30 22:00"))
         self.assertIn("🎫", E.maint_text("ticket", "11/30 22:00"))
         self.assertNotIn("🎫", E.maint_text("nyanko", "11/30 22:00"))
+
+
+class EmergencyOps(EmergencyHandoff):
+    def test_admin_basic_ops(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        import emergency_bot as E
+        M.heartbeat({"snap": {"guild": 1, "owners": [9], "panels": [[10, 11, "shop"]], "tickets": {}}}, now=1000)
+        bot = E.EmergencyBot(M)
+        bot.tell_owners = AsyncMock()
+        self.assertEqual((E.parse_count("５０"), E.parse_count("0"), E.parse_count("101")), (50, 0, 0))
+        self.assertEqual((E.parse_minutes("60"), E.parse_minutes("99999")), (60, 0))
+        self.assertEqual(E.parse_user("<@123456789012345678>"), 123456789012345678)
+        self.assertEqual(E.parse_user("abc"), 0)
+        self.assertIn("夜9時", E.maint_text("shop", "12/01 10:00", "復旧は夜9時ごろ"))
+
+        def ia(uid, kind, data):
+            return SimpleNamespace(user=SimpleNamespace(id=uid), type=kind, data=data, channel_id=0, channel=None, guild=None,
+                                   response=SimpleNamespace(send_message=AsyncMock(), send_modal=AsyncMock(), defer=AsyncMock()),
+                                   followup=SimpleNamespace(send=AsyncMock()))
+
+        def modal(uid, cid, **vals):
+            return ia(uid, E.discord.InteractionType.modal_submit,
+                      {"custom_id": cid, "components": [{"components": [{"custom_id": k, "value": v}]} for k, v in vals.items()]})
+
+        async def run():
+            x = ia(9, E.discord.InteractionType.component, {"custom_id": "emg:menu"})
+            await bot._route(x)                                                 # 🛟 パネルから操作メニュー
+            self.assertEqual(len(x.response.send_message.await_args.kwargs["view"].children), len(E.EmergencyBot.ADMIN_BUTTONS))
+            for cid, cls in E.MODALS.items():
+                x = ia(9, E.discord.InteractionType.component, {"custom_id": cid})
+                await bot._route(x)
+                self.assertIsInstance(x.response.send_modal.await_args.args[0], cls)
+            x = ia(5, E.discord.InteractionType.component, {"custom_id": "emg:ban"})
+            await bot._route(x)                                                 # お客さんには案内だけ
+            self.assertIn("メンテナンス中", x.response.send_message.await_args.args[0])
+            x = modal(5, "emg:maint:modal", text="悪さ")
+            await bot._route(x)
+            self.assertEqual(bot.extra, "")                                     # お客さんはメンテ文を変えられない
+            bot.repaint_maint = AsyncMock(return_value=3)
+            x = modal(9, "emg:maint:modal", text="復旧は夜9時ごろ")
+            await bot._route(x)
+            self.assertEqual(bot.extra, "復旧は夜9時ごろ")
+            bot.tell_owners.assert_awaited()                                    # 操作は管理者に残る
+            x = modal(9, "emg:ban:modal", user="9", reason="", confirm="BAN")
+            await bot._route(x)                                                 # 数字が短い → 断る
+            self.assertIn("ユーザーID", x.response.send_message.await_args.args[0])
+        asyncio.run(run())
