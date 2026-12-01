@@ -180,11 +180,18 @@ def audit(who: int, what: str) -> None:
 async def run_shell(cmd: str, timeout: int = CMD_TIMEOUT) -> tuple[int | None, str]:
     """コマンドを動かして (終了コード, 出力) を返す。時間切れなら打ち切って None。"""
     proc = await asyncio.create_subprocess_shell(cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-                                                 cwd=str(Path.home()), stdin=asyncio.subprocess.DEVNULL)
+                                                 cwd=str(Path.home()), stdin=asyncio.subprocess.DEVNULL,
+                                                 start_new_session=True)
     try:
         out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
     except asyncio.TimeoutError:
-        proc.kill()
+        import os
+        import signal
+        try:   # シェルだけでなく、その子（パイプの先など）もまとめて止める
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            proc.kill()
+        await proc.wait()
         return None, f"（{timeout}秒で打ち切りました）"
     return proc.returncode, out.decode("utf-8", "replace")
 

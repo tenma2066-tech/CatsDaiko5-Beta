@@ -492,6 +492,10 @@ class Free:
         if q.ok and q.job:
             self._track(q.job)
             return q.job, ""
+        with self.A._orders_lock:   # 開始に失敗して「支払い済み・再実行可」で残った0円の注文は閉じる
+            for o in self.A._orders.values():   # （無料の回数を返すので、残すと1日に2回無料で実行できてしまう）
+                if o.get("coupon") == code and o.get("state") in ("unpaid", "paid"):
+                    o.update(state="dead", arguments=None, retry=False, diag="無料の開始に失敗（もう一度パネルから注文してください）")
         if limited:
             self.store.give_back(user_id)      # 実行に入れなかった回は数えない
         try:

@@ -14,3 +14,4 @@ anthropic>=0.40
 # Discord での注文受付（DISCORD_SHOP_TOKEN があるときだけ使う。docs/DISCORD_SHOP.md）
 discord.py>=2.4,<3
 segno>=1.6        # 遠隔操作の2段階認証の QR コード（discord_free/console.py）
+pypdf>=5.0        # AIチャットの PDF のページ数（discord_free/aichat.py）

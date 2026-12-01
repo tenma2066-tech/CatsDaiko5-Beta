@@ -851,10 +851,21 @@ class ReviewFirst(unittest.TestCase):
         self.fake = SimpleNamespace(free=core.Free(A, core.DailyStore(os.path.join(self.tmp.name, "f.json")), {OWNER}),
                                     _review_fails={}, REVIEW_SAVE_TRIES=2, refresh_panels=AsyncMock(),
                                     _review_rejects={}, REVIEW_REJECT_TRIES=3)
+        self.fake.reviewed = lambda k: B.FreeBot.reviewed(self.fake, k)
 
     def tearDown(self):
         self.p.stop()
         self.tmp.cleanup()
+
+    def test_review_counts_for_job_and_order_keys(self):
+        """実行の番号で感想を書いた注文を、注文の番号の画面から開いても、もう一度書かせない（逆も）。"""
+        from discord_free import records
+        with patch.dict(A._orders, {"ORD1": {"owner": "x", "state": "done", "job_id": "JOB1", "amount": 0, "created": 1}}, clear=True):
+            self.assertFalse(self.fake.reviewed("dc:ORD1"))
+            records.add("dc:JOB1", "nyanko", 5, "とても丁寧で早く、また使いたいと思いました。")
+            self.assertTrue(self.fake.reviewed("dc:ORD1"))
+            self.assertTrue(self.fake.reviewed("dc:JOB1"))
+            self.assertFalse(self.fake.reviewed("dc:OTHER"))
 
     def _ia(self):
         from types import SimpleNamespace
@@ -2347,10 +2358,23 @@ class AIChat(unittest.TestCase):
         self.assertEqual((b["type"], e), ("image", ""))
         b, e = aichat.file_block("a.py", None, "print('こんにちは')".encode())
         self.assertIn("こんにちは", b["text"])
-        pdf = b"%PDF-1.4 " + b"<< /Type /Pages >> " + b"<< /Type /Page >> " * 3
+        import io
+
+        from pypdf import PdfWriter
+
+        def make_pdf(n):
+            w = PdfWriter()
+            for _ in range(n):
+                w.add_blank_page(width=72, height=72)
+            w.compress_identical_objects()
+            buf = io.BytesIO()
+            w.write(buf)
+            return buf.getvalue()
+        pdf = make_pdf(3)
         self.assertEqual(aichat.pdf_pages(pdf), 3)
         self.assertEqual(aichat.file_block("x.pdf", "application/pdf", pdf)[0]["type"], "document")
-        self.assertTrue(aichat.file_block("big.pdf", "application/pdf", b"<< /Type /Page >>" * 21)[1])
+        self.assertIn("20ページまで", aichat.file_block("big.pdf", "application/pdf", make_pdf(21))[1])
+        self.assertIn("読めません", aichat.file_block("bad.pdf", "application/pdf", b"not a pdf")[1])   # 数えられない PDF は断る
         self.assertTrue(aichat.file_block("a.exe", "application/octet-stream", b"MZ")[1])
         self.assertTrue(aichat.file_block("a.png", "image/png", b"0" * (aichat.IMAGE_MAX + 1))[1])
 
@@ -2533,3 +2557,63 @@ class ThroughAppKuji(ThroughApp):
         q = self.free.quote(U2, body)                                           # 10%引きで使える
         self.assertTrue(q.ok, q.error)
         self.assertEqual(q.amount, self.free.price(core.tsum_body("line", ["tsum_all_lv"], "a@example.com", "pw")) * 9 // 10)
+
+
+class ReviewSweepFixes(unittest.TestCase):
+    """2026-12-01 の総点検で直したもの。"""
+
+    def test_spend_undo_only_for_todays_own_link(self):
+        from discord_free import ppops as O
+        from discord_free import support as S
+        st = S.Settings(os.path.join(tempfile.mkdtemp(), "s.json"))
+        t = time.time()
+        O.record_spend(st, "link", 5000, t, order_id="A1")
+        self.assertFalse(O.undo_spend(st, "link", 5000, "OTHER", t))        # ほかで作ったリンクの取り消しでは戻さない
+        self.assertEqual(O.spent_today(st, t), 5000)
+        self.assertFalse(O.undo_spend(st, "link", 5000, "A1", t + 86400))   # きのうの分は、きょうの合計に関係ない
+        self.assertTrue(O.undo_spend(st, "link", 5000, "A1", t))
+        self.assertEqual(O.spent_today(st, t), 0)
+
+    def test_paypay_network_error_becomes_unsure_operror(self):
+        import asyncio
+
+        from discord_free import ppops as O
+
+        async def boom(*a, **k):
+            raise G.PayPayError("mobile_network", "通信エラー")
+        with patch.object(G, "_mobile_post", boom):
+            with self.assertRaises(O.OpError) as cm:
+                asyncio.run(O.send_money("x", 100))
+            self.assertTrue(cm.exception.unsure)                             # 通っているかもしれない
+            with self.assertRaises(O.OpError) as cm:
+                asyncio.run(O._post("/x", {}, {}))
+            self.assertFalse(cm.exception.unsure)
+
+    def test_status_button_has_callback(self):
+        from discord_free import bot as B
+        b = B.status_button()
+        self.assertNotEqual(b.callback.__func__ if hasattr(b.callback, "__func__") else b.callback,
+                            B.discord.ui.Button.callback)
+
+    def test_handoff_waits_for_handler(self):
+        from discord_free import maclink as L
+        got = []
+        with patch.object(L, "_handoff_fn", None), patch.object(L, "_pending_handoff", []), \
+                patch.object(L, "ready", return_value=True), \
+                patch.object(L, "_post", return_value={"handoff": {"tickets": [{"channel": 1, "user": 2}]}}):
+            L.send_heartbeat({})                                             # まだ受け取る側がいない → 持っておく
+            self.assertEqual(len(L._pending_handoff), 1)
+            L._handoff_fn = got.extend
+            L._flush_handoff()
+            self.assertEqual((got, L._pending_handoff), ([{"channel": 1, "user": 2}], []))
+
+
+class ThroughAppFreeFail(ThroughApp):
+    def test_failed_free_start_leaves_no_runnable_order(self):
+        body = core.tsum_body("line", ["tsum_box"], "a@example.com", "pw")
+        with patch.object(core, "FREE_MAX", 100), patch.object(A, "_start_job", side_effect=RuntimeError("x")):
+            job, err = self.free.run_free(U1, body)
+        self.assertIsNone(job)
+        self.assertFalse(self.free.store.used_today(U1))                     # 無料の回数は戻す
+        mine = [o for o in A._orders.values() if o.get("state") == "paid" and o.get("arguments") is not None]
+        self.assertEqual(mine, [])                                           # 0円でもう一度実行できる注文は残さない

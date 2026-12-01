@@ -889,7 +889,10 @@ class FindTxnModal(discord.ui.Modal, title="取引番号で照合"):
         raw = str(self.yen.value).replace(",", "").strip()
         if not raw.isdigit():
             return await _send(interaction, "⚠️ 金額は数字で入れてください。")
-        r = await paypay_gateway.verify_by_history(str(self.txn.value), int(raw))
+        try:
+            r = await paypay_gateway.verify_by_history(str(self.txn.value), int(raw))
+        except paypay_gateway.PayPayError as exc:   # 通信の失敗・接続切れ
+            return await _send(interaction, f"⚠️ {exc.message}")
         await _send(interaction, "✅ 取引履歴にあります（金額も一致・受け取り済み）。" if r.get("verified")
                     else f"❌ 照合できませんでした：{r.get('reason')}")
 
@@ -1115,7 +1118,8 @@ async def _notify_here(ia):
     bot = ia.client
     if bot.settings.get("notify_channel") == ia.channel_id:
         bot.settings.set("notify_channel", 0)
-        return await _send(ia, "📣 通知チャンネルをやめました（異常は管理者への DM で知らせます）。")
+        await _send(ia, "📣 通知チャンネルをやめました（異常は管理者への DM で知らせます）。")
+        return await bot.refresh_panels({"admin_server"})
     bot.settings.set("notify_channel", ia.channel_id)
     await _send(ia, "📣 このチャンネルを通知チャンネルにしました。有料の注文・失敗・チケット・異常（接続切れ・ログイン失敗の連続など）が流れます。\n"
                     "※ お客さんに見えないチャンネルにしてください。もう一度押すとやめます。")
@@ -1300,9 +1304,10 @@ class CmdModal(discord.ui.Modal, title="コマンドを実行"):
     cmd = discord.ui.TextInput(label="コマンド（Mac のふつうのユーザーで動く・60秒まで）", style=discord.TextStyle.paragraph,
                                max_length=1000)
     pin = discord.ui.TextInput(label="遠隔操作の暗証番号", min_length=console.PIN_MIN, max_length=console.PIN_MAX)
+    code = discord.ui.TextInput(label="認証コード（iPhone の6桁。登録していれば）", required=False, max_length=8)
 
     async def on_submit(self, interaction: discord.Interaction):
-        ok, why = console.check_pin(interaction.client.settings, str(self.pin.value))
+        ok, why = console.check_auth(interaction.client.settings, str(self.pin.value), str(self.code.value))   # 2段目も必ず見る
         if not ok:
             await _con_fail(interaction, why)
             return
@@ -1730,7 +1735,7 @@ class MoneyConfirm(discord.ui.View):
         try:
             if self.kind == "link":
                 r = await ppops.link_create(self.yen, self.target.get("passcode", ""))
-                ppops.record_spend(st, "link", self.yen)
+                ppops.record_spend(st, "link", self.yen, order_id=r.get("order_id", ""))
                 await ia.followup.send(f"✅ **{self.yen:,}円**の送金リンクを作りました。相手に送ってください：\n{r['link']}"
                                        + ("\n（パスコードは別に伝えてください）" if self.target.get("passcode") else "")
                                        + "\n受け取られなければ、「↩️ 送金リンクを取り消す」で戻せます。", ephemeral=True)
@@ -1747,8 +1752,10 @@ class MoneyConfirm(discord.ui.View):
                                        ephemeral=True)
                 await _pp_tell(ia, f"{self.target['bank']} に出金 {self.yen:,}円")
         except ppops.OpError as exc:
+            if exc.unsure:   # 通っているかもしれない → 今日の合計には数えておく（上限を超えて二重に出ないように）
+                ppops.record_spend(st, self.kind, self.yen)
             await ia.followup.send(f"⚠️ {exc.message}", ephemeral=True)
-            await _pp_tell(ia, f"失敗（{self.kind} {self.yen:,}円）：{exc.message[:120]}")
+            await _pp_tell(ia, f"{'結果不明' if exc.unsure else '失敗'}（{self.kind} {self.yen:,}円）：{exc.message[:120]}")
 
     @discord.ui.button(label="やめる", style=discord.ButtonStyle.secondary)
     async def no(self, ia: discord.Interaction, _b):
@@ -1797,7 +1804,7 @@ class LinkConfirm(discord.ui.View):
             if self.kind == "cancel":
                 info = await ppops.link_cancel(self.url)
                 if isinstance(info["amount"], int):
-                    ppops.undo_spend(ia.client.settings, "link", info["amount"])
+                    ppops.undo_spend(ia.client.settings, "link", info["amount"], info.get("order_id", ""))
                 await ia.followup.send("✅ 送金リンクを取り消しました（お金はお店の残高に戻ります）。", ephemeral=True)
                 await _pp_tell(ia, f"送金リンクを取り消し {info['amount']}円")
             else:

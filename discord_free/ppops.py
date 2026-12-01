@@ -35,9 +35,29 @@ LIMIT_ONCE, LIMIT_DAY = 5000, 10000
 
 
 class OpError(Exception):
-    def __init__(self, message: str):
+    """unsure＝お金を動かす通信が途中で切れた（PayPay 側では通っているかもしれない）。もう一度やる前に明細を確かめてもらう。"""
+
+    def __init__(self, message: str, unsure: bool = False):
         super().__init__(message)
         self.message = message
+        self.unsure = unsure
+
+
+async def _post(path, params, body, money: bool = False):
+    """PayPay への POST。通信の失敗・接続切れ（PayPayError）も OpError にそろえる（呼ぶ側は OpError だけ見ればよい）。"""
+    try:
+        return await G._mobile_post(path, params, body)
+    except G.PayPayError as exc:
+        unsure = money and exc.code == "mobile_network"
+        raise OpError(exc.message + ("\n⚠️ **結果が分かりません（通っているかもしれません）。「🧾 明細」で確かめてから、やり直してください。**"
+                                     if unsure else ""), unsure=unsure) from None
+
+
+async def _get(path, params):
+    try:
+        return await G._mobile_get(path, params)
+    except G.PayPayError as exc:
+        raise OpError(exc.message) from None
 
 
 def _rc(body) -> str:
@@ -88,21 +108,31 @@ def check_limit(settings, yen: int, now: float | None = None) -> str:
     return ""
 
 
-def record_spend(settings, kind: str, yen: int, now: float | None = None) -> None:
+def record_spend(settings, kind: str, yen: int, now: float | None = None, order_id: str = "") -> None:
     now = time.time() if now is None else now
     day = time.strftime("%Y-%m-%d", time.localtime(now))
     rows = [x for x in settings.get("pp_spent") or [] if x.get("day", "") >= time.strftime("%Y-%m-%d", time.localtime(now - 7 * 86400))]
-    settings.set("pp_spent", rows + [{"day": day, "kind": kind, "yen": int(yen), "at": now}])
+    settings.set("pp_spent", rows + [{"day": day, "kind": kind, "yen": int(yen), "at": now, "order": str(order_id or "")}])
 
 
-def undo_spend(settings, kind: str, yen: int) -> None:
-    """取り消した送金リンクの分は、今日の合計から戻す。"""
+def undo_spend(settings, kind: str, yen: int, order_id: str = "", now: float | None = None) -> bool:
+    """取り消した送金リンクの分を、今日の合計から戻す。戻すのは「今日ここで作った、そのリンク」だけ
+    （きのうのリンク・iPhone で作ったリンクを取り消しても、今日の上限は増やさない）。戻したら True。"""
+    now = time.time() if now is None else now
+    day = time.strftime("%Y-%m-%d", time.localtime(now))
     rows = list(settings.get("pp_spent") or [])
     for i in range(len(rows) - 1, -1, -1):
-        if rows[i].get("kind") == kind and int(rows[i].get("yen", 0)) == int(yen):
-            rows.pop(i)
-            break
-    settings.set("pp_spent", rows)
+        r = rows[i]
+        if r.get("kind") != kind or r.get("day") != day or int(r.get("yen", 0)) != int(yen):
+            continue
+        if order_id and r.get("order") and r["order"] != order_id:
+            continue
+        if order_id and not r.get("order"):   # どのリンクの記録か分からない → 戻さない（安全側）
+            continue
+        rows.pop(i)
+        settings.set("pp_spent", rows)
+        return True
+    return False
 
 
 # ---------------------------------------------------------------- 送金リンク
@@ -117,7 +147,7 @@ async def link_create(yen: int, passcode: str = "") -> dict:
             "source": "sendmoney_home_sns", "ackPhoneCallDetected": False}
     if passcode:
         body["passcode"] = str(passcode)
-    status, res = await G._mobile_post(LINK_CREATE, P, body)
+    status, res = await _post(LINK_CREATE, P, body, money=True)
     p = _check(status, res, "送金リンクの作成")
     link = p.get("link")
     if not isinstance(link, str) or "paypay" not in link:
@@ -129,7 +159,7 @@ async def link_info(url: str) -> dict:
     code = link_code(url)
     if not code:
         raise OpError("PayPay の送金リンク（https://pay.paypay.ne.jp/…）を貼ってください。")
-    status, res = await G._mobile_get(G.MOBILE_LINK_INFO, {**P, "verificationCode": code})
+    status, res = await _get(G.MOBILE_LINK_INFO, {**P, "verificationCode": code})
     p = _check(status, res, "リンクの確認")
     info = p.get("pendingP2PInfo") or {}
     msg = p.get("message") or {}
@@ -146,7 +176,7 @@ async def link_cancel(url: str) -> dict:
         raise OpError(f"このリンクは取り消せる状態ではありません（{info['status']}）。")
     if not info["order_id"]:
         raise OpError("リンクの注文番号を確認できませんでした。")
-    status, res = await G._mobile_post(LINK_CANCEL, P, {"orderId": info["order_id"], "requestId": str(uuid.uuid4()),
+    status, res = await _post(LINK_CANCEL, P, {"orderId": info["order_id"], "requestId": str(uuid.uuid4()),
                                                        "verificationCode": info["code"]})
     _check(status, res, "送金リンクの取り消し")
     return info
@@ -173,7 +203,7 @@ async def link_accept(url: str, passcode: str = "") -> dict:
             "senderMessageId": v["message_id"], "senderChannelUrl": v["chat_id"]}
     if passcode:
         body["passcode"] = str(passcode)
-    status, res = await G._mobile_post(G.MOBILE_LINK_ACCEPT, {**P, "appContext": "P2PMoneyTransferDetailScreen_linkReceiver"}, body)
+    status, res = await _post(G.MOBILE_LINK_ACCEPT, {**P, "appContext": "P2PMoneyTransferDetailScreen_linkReceiver"}, body)
     p = _check(status, res, "受け取り")
     return {"amount": amount, "sender": v.get("sender_name", ""), "status": str(p.get("orderStatus") or "")}
 
@@ -183,7 +213,7 @@ async def search_user(term: str) -> dict:
     term = str(term or "").strip()
     if not re.fullmatch(r"[A-Za-z0-9_.-]{3,40}", term):
         raise OpError("相手の PayPay ID（英数字）を入れてください。")
-    status, res = await G._mobile_post(SEARCH, P, {"searchTerm": term, "pageToken": "", "pageSize": 10,
+    status, res = await _post(SEARCH, P, {"searchTerm": term, "pageToken": "", "pageSize": 10,
                                                     "isIngressSendMoney": False, "searchTypes": "GLOBAL_SEARCH"})
     if _rc(res) == "S0000" and (res.get("payload") or {}).get("searchResultEnum") == "NO_USERS_FOUND":
         raise OpError("その PayPay ID の人は見つかりませんでした。")
@@ -199,7 +229,7 @@ async def send_money(external_id: str, yen: int) -> dict:
     body = {"amount": int(yen), "theme": "default-sendmoney", "requestId": str(uuid.uuid4()), "externalReceiverId": external_id,
             "ackRiskError": False, "ackPhoneCallDetected": False, "source": "sendmoney_history_chat", "qrCodeId": "",
             "metricMetadata": {"timestamp": time.time()}}
-    status, res = await G._mobile_post(SEND, P, body)
+    status, res = await _post(SEND, P, body, money=True)
     p = _check(status, res, "送金")
     return {"order_id": str(p.get("orderId") or "")}
 
@@ -208,7 +238,7 @@ async def send_money(external_id: str, yen: int) -> dict:
 async def payout_targets() -> list[dict]:
     """登録済みの出金先。本物の形（2026-12-01 に確認）：payload.selfPayoutMethodInfoList[]{id, type, payoutBankInfo{bankName,
     bankAccountNumber, bankAccountLastName, bankAccountFirstName, payoutCommissionFee{amount}}}。"""
-    status, res = await G._mobile_get(PAYOUT_INFO, P)
+    status, res = await _get(PAYOUT_INFO, P)
     p = _check(status, res, "出金先の確認")
     out = []
     for m in (p.get("selfPayoutMethodInfoList") or []) + (p.get("otherPayoutMethodInfoList") or []):
@@ -226,7 +256,7 @@ async def payout_targets() -> list[dict]:
 async def payout(method_id: str, yen: int, sender_name: str = "") -> dict:
     body = {"amount": int(yen), "payoutMethodId": method_id, "requestId": str(uuid.uuid4()),
             "agreeSimilarTransactionFlag": False, "senderName": sender_name}
-    status, res = await G._mobile_post(PAYOUT, P, body)
+    status, res = await _post(PAYOUT, P, body, money=True)
     _check(status, res, "出金")
     return {"ok": True}
 

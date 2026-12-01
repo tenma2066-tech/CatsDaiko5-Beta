@@ -206,7 +206,16 @@ class Store:
 
 # ---------------------------------------------------------------- 添付ファイル → AI に渡す形
 def pdf_pages(data: bytes) -> int:
-    return len(re.findall(rb"/Type\s*/Page(?![a-zA-Z])", data))
+    """PDF のページ数。読めなければ 0（呼ぶ側は断る）。圧縮された PDF は中の文字を数えても分からないので、pypdf で数える。"""
+    try:
+        import io
+
+        from pypdf import PdfReader
+        return len(PdfReader(io.BytesIO(data)).pages)
+    except ImportError:
+        return len(re.findall(rb"/Type\s*/Page(?![a-zA-Z])", data))
+    except Exception:  # noqa: BLE001  壊れた PDF・暗号つきなど
+        return 0
 
 
 def file_block(name: str, content_type: str | None, data: bytes) -> tuple[dict | None, str]:
@@ -220,8 +229,11 @@ def file_block(name: str, content_type: str | None, data: bytes) -> tuple[dict |
     if ct == "application/pdf" or low.endswith(".pdf"):
         if len(data) > PDF_MAX:
             return None, f"{name}：PDFは8MBまでです。"
-        if pdf_pages(data) > PDF_PAGES:
-            return None, f"{name}：PDFは{PDF_PAGES}ページまでです。"
+        pages = pdf_pages(data)
+        if pages <= 0:
+            return None, f"{name}：この PDF は読めませんでした（壊れている・パスワードつき など）。"
+        if pages > PDF_PAGES:
+            return None, f"{name}：PDFは{PDF_PAGES}ページまでです（この PDF は{pages}ページ）。"
         return {"type": "document", "source": {"type": "base64", "media_type": "application/pdf",
                                                "data": base64.b64encode(data).decode()}, "title": name[:100]}, ""
     if ct.startswith("text/") or low.endswith(TEXT_EXT):

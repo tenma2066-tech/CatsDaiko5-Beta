@@ -4690,8 +4690,11 @@ def _deliver_product(order: dict):
     if p["type"] == "kuji":   # TNくじ：引いた結果は注文に残す（発行に失敗してやり直しても、引き直さない）
         from discord_free import kuji
         with _orders_lock:
-            if not p.get("rank"):
+            fresh = not p.get("rank")
+            if fresh:
                 p["rank"] = kuji.draw()
+        if fresh:
+            _persist_orders()   # 引いた結果をすぐ保存（このあと再起動しても引き直さない）
         rank, name, kind, val, _per = kuji.prize(int(p["rank"]))
         days = val if kind == "period" else kuji.COUPON_DAYS
         try:
@@ -4886,9 +4889,17 @@ def kuji_order():
     return _create_product_order({"type": "kuji"}, kuji.PRICE, PRODUCT_LABELS["kuji"])
 
 
+_ai_order_lock = threading.Lock()   # 上限の確認と注文の作成を1つずつ（同時に2回押して、上限を超えて買えないように）
+
+
 @app.post("/api/ai/order")
 def ai_order():
     """AIチャットの回数（Discord のボットから）。1人1日 会話10回・ファイル5個まで。"""
+    with _ai_order_lock:
+        return _ai_order()
+
+
+def _ai_order():
     from discord_free import aichat
     data = _json_body()
     plan = str(data.get("plan") or "")

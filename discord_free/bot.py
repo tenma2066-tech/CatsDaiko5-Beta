@@ -1015,7 +1015,12 @@ class RetryButton(discord.ui.DynamicItem[discord.ui.Button], template=r"free:rt:
 
 def status_button() -> discord.ui.Button:
     """「🔄 自分の状況」。パネルと同じ custom_id なので、再起動の後も押せる（パネルの常駐ビューが受ける）。"""
-    return discord.ui.Button(label="🔄 自分の状況", style=discord.ButtonStyle.secondary, custom_id="free:mystatus")
+    b = discord.ui.Button(label="🔄 自分の状況", style=discord.ButtonStyle.secondary, custom_id="free:mystatus")
+
+    async def cb(ia: discord.Interaction):   # 処理の無いボタンは、送ったメッセージの上では押しても何も起きない（常駐ビューより優先されるため）
+        await ia.client.show_my_status(ia)
+    b.callback = cb
+    return b
 
 
 def retry_view(bot: "FreeBot", order_id: str) -> discord.ui.View:
@@ -1170,6 +1175,7 @@ class FreeBot(discord.Client):
                 return await interaction.response.send_message(DENIED, ephemeral=True)
             ch = interaction.channel
             if isinstance(ch, discord.TextChannel):
+                await interaction.response.defer(ephemeral=True, thinking=True)   # 権限の設定に時間がかかる → 先に返事
                 try:   # このチャンネルは管理者とボットだけ（コマンドの出力が見えるため）
                     await ch.set_permissions(ch.guild.default_role, view_channel=False, reason="TN SHOP: 遠隔操作は管理者だけ")
                     await ch.set_permissions(ch.guild.me, view_channel=True, send_messages=True, read_message_history=True,
@@ -1192,6 +1198,8 @@ class FreeBot(discord.Client):
         async def ai_setup(interaction: discord.Interaction):
             if interaction.user.id not in self.cfg.owners:
                 return await interaction.response.send_message(DENIED, ephemeral=True)
+            if isinstance(interaction.channel, discord.TextChannel):
+                await interaction.response.defer(ephemeral=True, thinking=True)
             await self.ai_channel_open(interaction.channel)
             await self.place_panel(interaction, "ai", "AIに相談パネル",
                                    note="\n会話は、このチャンネルに作る本人だけのスレッド（非公開）で行います。"
@@ -1240,20 +1248,29 @@ class FreeBot(discord.Client):
         log.warning("discord free bot ready as %s（管理者 %d人）", self.user, len(self.cfg.owners))
         if not self._refreshed:
             self._refreshed = True
-            await self.refresh_panels()
-            await self.after_restart()
+            for step in (self.refresh_panels, self.after_restart):   # ここで失敗しても、見張り・VPS との連絡は必ず始める
+                try:
+                    await step()
+                except Exception:  # noqa: BLE001
+                    log.exception("free: startup step failed (%s)", step.__name__)
             self._watch_task = asyncio.create_task(self.watch_loop())
-            maclink.start(self.heartbeat_info, self.take_handoff)   # VPS の見張り・バックアップ・緊急用ボットとの引き継ぎ
+            loop = asyncio.get_running_loop()
+            maclink.start(self.heartbeat_info, self.take_handoff,
+                          lambda: asyncio.run_coroutine_threadsafe(self.refresh_panels(), loop))   # 通信だけ切れていた → メンテ表示を戻す   # VPS の見張り・バックアップ・緊急用ボットとの引き継ぎ
 
     # ---- 遠隔操作のコンソール（shell.py）
     def console_live(self) -> bool:
         return bool(self.console and self.console.alive())
 
     async def console_open(self, ia: discord.Interaction) -> None:
-        if self.console_live():
+        if self.console_live() or getattr(self, "_console_opening", False):
             return await admin._send(ia, "🟢 もう開いています。")
-        await ia.response.defer(ephemeral=True, thinking=True)
-        self.console = await asyncio.to_thread(shell.Session, ia.user.id, ia.channel_id)
+        self._console_opening = True   # 2回続けて押しても、シェルは1つだけ
+        try:
+            await ia.response.defer(ephemeral=True, thinking=True)
+            self.console = await asyncio.to_thread(shell.Session, ia.user.id, ia.channel_id)
+        finally:
+            self._console_opening = False
         self.screen = shell.Screen()
         admin.console.audit(ia.user.id, "コンソールを開いた")
         await self.notify(f"🖥 **遠隔操作のコンソールが開かれました**（<@{ia.user.id}>）")
@@ -1267,6 +1284,11 @@ class FreeBot(discord.Client):
     async def console_input(self, ia: discord.Interaction, text: str) -> None:
         if not self.console_live() or ia.user.id != self.console.owner:
             return await admin._send(ia, "⚪ コンソールが開いていないか、開いた本人ではありません。")
+        self.console.take_into(self.screen)
+        if shell.asks_password(self.screen.transcript):   # sudo などのパスワードを聞かれている → 記録に残さない
+            self.console.write(text.strip("\n") + "\n")
+            admin.console.audit(ia.user.id, "パスワードを入力（中身は記録しない）")
+            return await ia.response.defer()
         lines = text.split("\n") if text.strip() not in shell.SPECIAL else [text]
         for line in lines:
             self.console.write(shell.to_input(line))
@@ -1479,9 +1501,13 @@ class FreeBot(discord.Client):
         if self._seen is None:           # 起動して最初の1回は、いまの状態を覚えるだけ
             self._seen = {r["order"]: r.get("state") for r in rows}
             return
-        for kind, r in watch.changes(self._seen, rows):
-            await self.on_order_change(kind, r)
-        self._seen = {r["order"]: r.get("state") for r in rows}
+        events = watch.changes(self._seen, rows)
+        self._seen = {r["order"]: r.get("state") for r in rows}   # 先に覚える（途中で失敗しても、同じ知らせを何度も送らない）
+        for kind, r in events:
+            try:
+                await self.on_order_change(kind, r)
+            except Exception:  # noqa: BLE001
+                log.exception("free: order change handling failed (%s)", kind)
 
     async def on_order_change(self, kind: str, r: dict) -> None:
         uid = int(r["user"]) if r.get("user") else None
@@ -1702,7 +1728,8 @@ class FreeBot(discord.Client):
         """いまのチャンネルにパネルを置く。すでに置いてあれば、置き直さずにその場で書き換える。"""
         if not isinstance(interaction.channel, discord.TextChannel):
             return await interaction.response.send_message("テキストチャンネルで実行してください。", ephemeral=True)
-        await interaction.response.defer(ephemeral=True, thinking=True)   # 3秒以内に返事（送信を待つと間に合わない）
+        if not interaction.response.is_done():
+            await interaction.response.defer(ephemeral=True, thinking=True)   # 3秒以内に返事（送信を待つと間に合わない）
         if await self._place(interaction.channel, kind) == "updated":
             return await interaction.followup.send(f"{label}を最新にしました。{note}", ephemeral=True)
         await interaction.followup.send(
@@ -2010,8 +2037,12 @@ class FreeBot(discord.Client):
                 hint = (f"上のメニューで {'・'.join(other)} に切り替えられます。" if other and not turns.get(plan)
                         else "パネルの「🛒 回数を買う」からどうぞ。")
                 return await channel.send(f"⚠️ {err}{hint}")
-            async with channel.typing():
-                ok, out = await asyncio.to_thread(aichat.ask, plan, t.get("hist") or [], text, blocks)
+            try:
+                async with channel.typing():
+                    ok, out = await asyncio.to_thread(aichat.ask, plan, t.get("hist") or [], text, blocks)
+            except Exception:  # noqa: BLE001  「入力中…」の表示や通信の失敗でも、使った回数は戻す
+                log.exception("free: ai answer failed")
+                ok, out = False, "返事を作れませんでした。回数は戻しました。もう一度どうぞ。"
             if not ok:
                 self.ai_store.give_back(uid, plan, len(blocks))
                 return await channel.send(f"⚠️ {out}")
@@ -2024,11 +2055,21 @@ class FreeBot(discord.Client):
                 parts[-1] += foot
             else:
                 parts.append(foot.strip())
-            for i, part in enumerate(parts):
-                if i == 0 and message is not None:
-                    await message.reply(part, allowed_mentions=none, mention_author=False)
-                else:
-                    await channel.send(part, allowed_mentions=none)
+            sent = 0
+            try:
+                for i, part in enumerate(parts):
+                    if i == 0 and message is not None:
+                        try:
+                            await message.reply(part, allowed_mentions=none, mention_author=False)
+                        except discord.HTTPException:   # 元のメッセージが消された → ふつうに送る
+                            await channel.send(part, allowed_mentions=none)
+                    else:
+                        await channel.send(part, allowed_mentions=none)
+                    sent += 1
+            except discord.HTTPException:
+                log.exception("free: ai reply send failed")
+                if not sent:   # 何も届けられなかった → 回数を戻す
+                    self.ai_store.give_back(uid, plan, len(blocks))
         finally:
             self._ai_busy.discard(channel.id)
 
@@ -2065,6 +2106,10 @@ class FreeBot(discord.Client):
         except discord.Forbidden:
             return await interaction.followup.send(
                 "チケットを作れませんでした（ボットに「チャンネルの管理」の権限がありません）。管理者にお伝えください。", ephemeral=True)
+        except discord.HTTPException:   # カテゴリのチャンネル数の上限（50）など
+            log.exception("free: ticket create failed")
+            await self.notify("⚠️ チケットのチャンネルを作れませんでした（カテゴリが満杯かもしれません。古いチケットを閉じてください）。")
+            return await interaction.followup.send("チケットを作れませんでした。少し時間をおいて、もう一度お試しください。", ephemeral=True)
         self.tickets.add(ch.id, user.id)
         embed = discord.Embed(title=f"🎫 {subject[:200]}", description=(body or "（内容なし）")[:4000], color=0x5865F2)
         embed.set_footer(text=f"作成：{user.display_name}（{user.id}）")
@@ -2297,7 +2342,7 @@ class FreeBot(discord.Client):
         text = await asyncio.to_thread(qa.answer, self.free.A, self.free, uid, question, hist, self.active.get(uid))
         hist = (hist + [{"role": "user", "text": question}, {"role": "assistant", "text": text}])[-12:]
         self.qa_hist[uid] = (now, hist)
-        await interaction.followup.send(f"💬 **質問**：{question[:200]}\n\n{text}", ephemeral=True, view=qa_followup_view())
+        await interaction.followup.send(f"💬 **質問**：{question[:150]}\n\n{text}"[:2000], ephemeral=True, view=qa_followup_view())
 
     # ---- 実績・感想
     async def show_records(self, interaction: discord.Interaction, shop: str | None = None):
@@ -2309,7 +2354,7 @@ class FreeBot(discord.Client):
 
     async def result_view(self, uid: int, key: str, shop: str, secret: str, must_review: bool = True):
         """完了した結果の渡し方。感想がまだなら、書いてから結果を出す（管理者・もう書いた人は、そのまま見られる）。"""
-        need = must_review and not self.free.unlimited(uid) and not await asyncio.to_thread(records.has, key)
+        need = must_review and not self.free.unlimited(uid) and not await asyncio.to_thread(self.reviewed, key)
         v = discord.ui.View(timeout=None)
         if need:
             v.add_item(review_button(key, shop, reveal=secret, label="⭐ 感想を書いて結果を受け取る"))
@@ -2320,9 +2365,21 @@ class FreeBot(discord.Client):
         b = discord.ui.Button(label="🔑 結果を見る", style=discord.ButtonStyle.success)
         b.callback = show
         v.add_item(b)
-        if must_review and not await asyncio.to_thread(records.has, key):   # 管理者は任意で書ける
+        if must_review and not await asyncio.to_thread(self.reviewed, key):   # 管理者は任意で書ける
             v.add_item(review_button(key, shop))
         return "✅ 完了しました！", v
+
+    def reviewed(self, key: str) -> bool:
+        """その注文の感想がもうあるか。感想は「実行の番号」でも「注文の番号」でも書かれる（どの画面から開いたかで変わる）ので、
+        両方を見る（片方で書いたのに、もう片方の画面でまた書かされて実績が二重になるのを防ぐ）。"""
+        if records.has(key):
+            return True
+        ident = key.removeprefix("dc:")
+        o = self.free.order_of_job(ident)          # ident が実行の番号 → その注文
+        if o:
+            return records.has("dc:" + o["order"])
+        o = self.free.order(ident)                 # ident が注文の番号 → その実行
+        return bool(o and o.get("job_id") and records.has("dc:" + str(o["job_id"])))
 
     def secret_for(self, uid: int, key: str) -> str | None:
         """感想ボタンから：その人の注文の結果の文（他人の注文・まだ終わっていない注文なら None）。key は "dc:<ジョブID/注文ID>"。"""
@@ -2364,6 +2421,13 @@ class FreeBot(discord.Client):
             fails = self._review_fails.get(key, 0) + 1
             self._review_fails[key] = fails
             if reveal and fails >= self.REVIEW_SAVE_TRIES:
+                if shop == "ai":   # 感想は保存できなかったが、払った回数は渡す（感想なしで足す）
+                    for o in await asyncio.to_thread(self.free.recent_orders, interaction.user.id, 30):
+                        res = o.get("result")
+                        if o["order"] == key.removeprefix("dc:") and o.get("product") == "ai" and o.get("state") == "done" \
+                                and isinstance(res, dict):
+                            self.ai_store.grant(o["order"], interaction.user.id, str(res.get("plan") or ""),
+                                                int(res.get("turns") or 0), int(res.get("files") or 0))
                 return await interaction.followup.send("感想を保存できませんでしたが、結果をお渡しします。\n\n" + reveal[:1800], ephemeral=True)
             v = discord.ui.View(timeout=None)
             v.add_item(review_button(key, shop, reveal, label="⭐ もう一度書く"))

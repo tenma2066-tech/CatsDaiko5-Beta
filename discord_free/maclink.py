@@ -100,12 +100,25 @@ def send_heartbeat(info: dict) -> dict | None:
         _state["vps_ok"] = False
         return None
     tickets = ((res or {}).get("handoff") or {}).get("tickets") or []
-    if tickets and _handoff_fn:
-        try:
-            _handoff_fn(tickets)
-        except Exception:  # noqa: BLE001
-            log.exception("maclink: handoff failed")
+    if tickets:   # VPS はもう消しているので、受け取る側の用意ができるまで・失敗したら、ここで持っておく
+        _pending_handoff.extend(tickets)
+    _flush_handoff()
     return res
+
+
+_pending_handoff: list = []
+
+
+def _flush_handoff() -> None:
+    if not _pending_handoff or not _handoff_fn:
+        return
+    batch = list(_pending_handoff)
+    try:
+        _handoff_fn(batch)
+    except Exception:  # noqa: BLE001
+        log.exception("maclink: handoff failed（次の送信でもう一度）")
+        return
+    del _pending_handoff[:len(batch)]
 
 
 def first_beat(info: dict) -> None:
@@ -149,11 +162,14 @@ def _load_last() -> float:
         return 0.0
 
 
-def start(info_fn, handoff_fn=None) -> None:
-    """見張りへの送信を、別スレッドで動かす（設定が無ければ何もしない）。info_fn は heartbeat に添える状態（dict）。"""
+def start(info_fn, handoff_fn=None, recovered_fn=None) -> None:
+    """見張りへの送信を、別スレッドで動かす（設定が無ければ何もしない）。info_fn は heartbeat に添える状態（dict）。
+    recovered_fn：動いている途中で VPS が「止まっていた→戻った」と判断したとき（通信だけ切れていた）に呼ぶ
+    （緊急用ボットがパネルをメンテ表示にしているので、元に戻すため）。"""
     global _handoff_fn
     if handoff_fn is not None:
         _handoff_fn = handoff_fn
+        _flush_handoff()   # つなぐ前（first_beat）に受け取っていた分
     if _state["started"] or not ready():
         return
     _state["started"] = True
@@ -164,19 +180,28 @@ def start(info_fn, handoff_fn=None) -> None:
                 info = info_fn() if info_fn else {}
             except Exception:  # noqa: BLE001
                 info = {}
-            send_heartbeat(info)
+            res = send_heartbeat(info)
+            if res and res.get("recovered") and recovered_fn:
+                try:
+                    recovered_fn()
+                except Exception:  # noqa: BLE001
+                    log.exception("maclink: recovered handler failed")
             if not _state["last_backup"]:
                 _state["last_backup"] = _load_last()
-            if time.time() - _state["last_backup"] > BACKUP_EVERY:
-                _state["last_backup"] = time.time()
-                try:
-                    _stamp().write_text(str(_state["last_backup"]))
-                except OSError:
-                    pass
+            if time.time() - _state["last_backup"] > BACKUP_EVERY and time.time() >= _state.get("backup_retry", 0):
                 try:
                     _state["last_result"] = send_backup()
+                    ok = _state["last_result"].startswith("バックアップを送りました")
                 except Exception as exc:  # noqa: BLE001
-                    _state["last_result"] = f"バックアップに失敗しました（{type(exc).__name__}）。"
+                    _state["last_result"], ok = f"バックアップに失敗しました（{type(exc).__name__}）。", False
+                if ok:   # 送れたときだけ「送った」と覚える（失敗した日は、1時間おきにやり直す）
+                    _state["last_backup"] = time.time()
+                    try:
+                        _stamp().write_text(str(_state["last_backup"]))
+                    except OSError:
+                        pass
+                else:
+                    _state["backup_retry"] = time.time() + 3600
                 log.warning("maclink: %s", _state["last_result"])
             time.sleep(HEARTBEAT_EVERY)
     threading.Thread(target=loop, daemon=True, name="maclink").start()
