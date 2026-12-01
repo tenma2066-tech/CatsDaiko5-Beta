@@ -347,11 +347,18 @@ class PspPanel(discord.ui.View):
             label = psp_mod.PRODUCTS[key][0]
             b = discord.ui.Button(label=f"{label}（{psp_mod.price(key):,}円〜）" if psp_mod.PRODUCTS[key][4]
                                   else f"{label}（{psp_mod.price(key):,}円）",
-                                  style=discord.ButtonStyle.success if key.startswith("rank") else discord.ButtonStyle.primary,
-                                  custom_id=f"psp:buy:{key}")
+                                  style=discord.ButtonStyle.primary, custom_id=f"psp:buy:{key}", row=0 if key.startswith("rank") else 1)
             b.callback = self._mk(key)
             self.add_item(b)
+        acct = discord.ui.Button(label="🎁 初期アカウント（リセマラ）", style=discord.ButtonStyle.success,
+                                 custom_id="psp:acct", row=2)
+        acct.callback = self._acct
+        self.add_item(acct)
         self.add_item(history_button())
+
+    @staticmethod
+    async def _acct(interaction: discord.Interaction):
+        await interaction.client.psp_acct_buy(interaction)
 
     @staticmethod
     def _mk(key):
@@ -1176,6 +1183,7 @@ class FreeBot(discord.Client):
         base = os.environ.get("PAYPAY_DATA_DIR")
         self.ai_store = aichat.Store(os.path.join(base, "discord_free_ai.json") if base else None)   # AIチャットの残り回数・スレッド
         self.psp_creds = psp_mod.CredStore(os.path.join(base, "discord_free_psp.json") if base else None)   # プロスピの引き継ぎ情報（暗号化）
+        self.psp_stock = psp_mod.StockStore(os.path.join(base, "discord_free_psp_stock.json") if base else None)   # リセマラ垢の在庫（暗号化）
         self._ai_busy: set[int] = set()               # 返事を作っているスレッド
 
     async def setup_hook(self):
@@ -1724,6 +1732,8 @@ class FreeBot(discord.Client):
             res = r.get("result") or {}
             if r.get("product") == "psp" and isinstance(res, dict):
                 await self.psp_announce(r["order"], res, int(r["user"]) if r.get("user") else None)
+            if r.get("product") == "psp_acct" and isinstance(res, dict):
+                await self.psp_acct_deliver(r["order"], res, int(r["user"]) if r.get("user") else None)
             if uid and r.get("product") == "kuji" and isinstance(res, dict) and res.get("coupon"):   # 確認待ちのあとに入金が分かった
                 await self.dm(uid, "✅ お支払いを確認しました。\n\n" + kuji.result_line(res))
             if r.get("product") == "kuji" and isinstance(res, dict) and int(res.get("rank") or 9) <= 2:
@@ -2020,6 +2030,8 @@ class FreeBot(discord.Client):
             return await self._reply(interaction, AI_REVIEW_FIRST, ephemeral=True, view=ai_review_view([order_id]))
         if result.get("product") == "psp":
             return await self.psp_announce(order_id, result, interaction.user.id, interaction)
+        if result.get("product") == "psp_acct":
+            return await self.psp_acct_deliver(order_id, result, interaction.user.id, interaction)
         text = "✅ お支払いを確認しました。\n\n" + core.result_text({"result": result})
         view = None
         if result.get("product") == "source":
@@ -2115,6 +2127,62 @@ class FreeBot(discord.Client):
             f"🎌 **プロスピ代行：{psp_mod.product_label(product, laps)}**：**{amount:,}円**\n"
             + pay_steps(self.free, amount, "引き継ぎ情報は暗号化して預かりました（管理者だけが扱います）。入金を確認でき次第、受け付けます。"),
             ephemeral=True, view=PayView(self, str(d["order"]), amount))
+
+    async def psp_acct_buy(self, interaction: discord.Interaction):
+        if self.is_blocked(interaction.user.id):
+            return await interaction.response.send_message(BLOCKED_MSG, ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        avail = await asyncio.to_thread(self.psp_stock.available)
+        if not avail:
+            return await interaction.followup.send("🎁 いまは初期アカウントの在庫がありません。入荷までお待ちください。", ephemeral=True)
+        opts = [discord.SelectOption(label=f"{(i.get('rank') or '垢')} — {int(i.get('price') or 0):,}円",
+                                     description=(i.get("note") or "")[:90] or None, value=i["id"]) for i in avail[:25]]
+        sel = discord.ui.Select(placeholder="買う初期アカウントを選ぶ", options=opts)
+
+        async def pick(ia: discord.Interaction):
+            await self.psp_acct_pick(ia, sel.values[0])
+        sel.callback = pick
+        v = discord.ui.View(timeout=VIEW_TIMEOUT)
+        v.add_item(sel)
+        await interaction.followup.send(f"🎁 **初期アカウント**（在庫 {len(avail)}件）。買うものを選んでください。", ephemeral=True, view=v)
+
+    async def psp_acct_pick(self, interaction: discord.Interaction, item_id: str):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        if not await asyncio.to_thread(self.free.pay_ready):
+            return await interaction.followup.send("いまはお支払いを受け付けていません。少し時間をおいてお試しください。", ephemeral=True)
+        uid = interaction.user.id
+        self.free.remember(uid)
+        ref = "pspacct" + secrets.token_urlsafe(10)
+        item = await asyncio.to_thread(self.psp_stock.reserve, item_id, ref)
+        if not item:
+            return await interaction.followup.send("⚠️ そのアカウントは、ちょうど他の方に売れたようです。もう一度選び直してください。", ephemeral=True)
+        s, d, _r = await asyncio.to_thread(self.free.shop._call, uid, "post", "/api/psp/account/order",
+                                           {"ref": ref, "rank": item.get("rank") or "", "price": int(item.get("price") or 0)})
+        if s != 200 or not d.get("order"):
+            await asyncio.to_thread(self.psp_stock.release, ref)
+            return await interaction.followup.send(f"⚠️ {d.get('error') or '注文を作れませんでした。'}", ephemeral=True)
+        amount = int(d.get("amount") or 0)
+        await interaction.followup.send(
+            f"🎁 **初期アカウント：{item.get('rank') or '垢'}**：**{amount:,}円**\n"
+            + pay_steps(self.free, amount, "入金を確認でき次第、引き継ぎコードを**あなたにだけ**お渡しします。30分以内にお支払いください（それを過ぎると在庫に戻ります）。"),
+            ephemeral=True, view=PayView(self, str(d["order"]), amount))
+
+    async def psp_acct_deliver(self, order_id: str, res: dict, uid: int | None, interaction=None) -> None:
+        """支払い済み：予約していた在庫を本人に渡す。sell は1回だけ成功するので二重に渡らない。"""
+        ref = res.get("ref", "")
+        cred = await asyncio.to_thread(self.psp_stock.sell, ref)
+        if cred is None:   # もう渡し済み
+            if interaction is not None:
+                await self._reply(interaction, "✅ お渡し済みです（DM をご確認ください）。", ephemeral=True)
+            return
+        text = "✅ お支払いを確認しました。\n\n" + psp_mod.acct_result_line({"cred": cred})
+        sent = await self.dm(uid, text) if uid else False
+        if interaction is not None:
+            await self._reply(interaction, text if not sent else "✅ お支払いを確認しました。引き継ぎコードを DM でお送りしました。",
+                              ephemeral=True)
+        await self.notify(f"🎁 **リセマラ垢が売れました**：{cred.get('rank') or '垢'}" + (f"・<@{uid}>" if uid else ""))
+        if uid:
+            await self.give_customer_role(uid)
 
     async def psp_announce(self, order_id: str, res: dict, uid: int | None, interaction=None) -> None:
         """プロスピの入金を確認したとき（同期の支払い・あとからの入金の両方から呼ぶ。同じ注文は1回だけ）。"""

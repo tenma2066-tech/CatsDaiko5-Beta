@@ -86,6 +86,8 @@ class OrdersView(discord.ui.View):
         _btn(self, "🤖 AIの原価", "free:adm:aicost", "aicost", row=1)
         _btn(self, "🎰 くじの履歴", "free:adm:kujihist", "kujihist", row=1)
         _btn(self, "🎌 プロスピ作業待ち", "free:adm:psp", "psp_wait", row=1)
+        _btn(self, "🎁 リセマラ垢を追加", "free:adm:psp:add", "psp_addstock", discord.ButtonStyle.success, row=2)
+        _btn(self, "📦 プロスピ在庫", "free:adm:psp:stock", "psp_stock", row=2)
 
 
 class UsersView(discord.ui.View):
@@ -1203,8 +1205,41 @@ def psp_done_button(ref: str) -> discord.ui.Button:
     return b
 
 
+async def _psp_addstock(ia):
+    await ia.response.send_modal(PspStockModal())
+
+
+async def _psp_stock(ia):
+    await _thinking(ia)
+    from discord_free import psp as P
+    items = await asyncio.to_thread(ia.client.psp_stock.items)
+    await _send(ia, P.stock_summary(items), title="📦 プロスピ 初期アカウント在庫")
+
+
+class PspStockModal(discord.ui.Modal, title="リセマラ垢を在庫に追加"):
+    rank = discord.ui.TextInput(label="ランク・内容（例：Sランク○○所持）", max_length=40)
+    price = discord.ui.TextInput(label="値段（円）", max_length=6)
+    note = discord.ui.TextInput(label="メモ（任意・お客さんにも見えます）", required=False, max_length=120)
+    trans_cd = discord.ui.TextInput(label="引き継ぎコード（英数字8文字）", min_length=8, max_length=8)
+    password = discord.ui.TextInput(label="引き継ぎパスワード", max_length=64)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        from discord_free import psp as P
+        raw = str(self.price.value).replace(",", "").strip()
+        if not raw.isdigit() or not (1 <= int(raw) <= P.ACCT_MAX_PRICE):
+            return await _send(interaction, f"⚠️ 値段は 1〜{P.ACCT_MAX_PRICE:,} の数字で入れてください。")
+        if not P.TRANS_CD_RE.match(str(self.trans_cd.value).strip()):
+            return await _send(interaction, "⚠️ 引き継ぎコードは英数字8文字です。")
+        await asyncio.to_thread(interaction.client.psp_stock.add, str(self.rank.value).strip(),
+                                str(self.note.value).strip(), int(raw), str(self.trans_cd.value).strip(),
+                                str(self.password.value))
+        await _send(interaction, f"✅ 在庫に追加しました：**{str(self.rank.value).strip() or '垢'}**（{int(raw):,}円）。"
+                                 "パネルの「🎁 初期アカウント」からお客さんが買えます。")
+
+
 ACTIONS.update({"report": _report, "aicost": _aicost, "kujihist": _kujihist, "safe_restart": _safe_restart,
-                "cancel_restart": _cancel_restart, "psp_wait": _psp_wait})
+                "cancel_restart": _cancel_restart, "psp_wait": _psp_wait,
+                "psp_addstock": _psp_addstock, "psp_stock": _psp_stock})
 
 
 # ================================================================ 🛟 緊急用（7枚目）：Mac が止まっても、同じボタンが VPS の緊急用ボットで動く

@@ -2821,3 +2821,73 @@ class ThroughAppPsp(ThroughApp):
         self.assertEqual(o["result"], {"product": "psp", "ref": ref, "product_key": "m20", "laps": 20, "energy": False})
         self.assertEqual(self.free.shop._call(U1, "post", "/api/psp/order", {"product": "xxx", "ref": ref})[0], 400)
         self.assertEqual(self.free.shop._call(U1, "post", "/api/psp/order", {"product": "m10", "ref": "bad ref!"})[0], 400)
+
+
+class PspAccounts(unittest.TestCase):
+    """リセマラ垢の在庫・予約・販売。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_stock_reserve_sell_and_encrypt(self):
+        from discord_free import psp
+        path = os.path.join(self.tmp.name, "stock.json")
+        st = psp.StockStore(path)
+        a = st.add("Sランク A所持", "メモ", 500, "ABCD1234", "pw1")
+        st.add("ハズレ", "", 200, "EFGH5678", "pw2")
+        raw = open(path, encoding="utf-8").read()
+        self.assertNotIn("ABCD1234", raw)                      # 平文で保存しない
+        self.assertNotIn("pw1", raw)
+        self.assertEqual(len(st.available()), 2)
+        self.assertNotIn("trans_cd", st.available()[0])        # 一覧に引き継ぎ情報は出さない
+        got = st.reserve(a, "ref1")
+        self.assertEqual(got["rank"], "Sランク A所持")
+        self.assertIsNone(st.reserve(a, "ref2"))               # 予約済みは取れない
+        self.assertEqual(len(st.available()), 1)
+        cred = st.sell("ref1")                                 # 支払い済み → 引き継ぎ情報つきで渡す・在庫から消える
+        self.assertEqual((cred["trans_cd"], cred["password"]), ("ABCD1234", "pw1"))
+        self.assertIsNone(st.sell("ref1"))                     # 二重には渡さない
+        self.assertEqual(len(psp.StockStore(path).items()), 1)   # 残り1件（再起動しても）
+
+    def test_reservation_released_when_stale(self):
+        from discord_free import psp
+        st = psp.StockStore(os.path.join(self.tmp.name, "s.json"))
+        a = st.add("A", "", 300, "ABCD1234", "pw")
+        st.reserve(a, "refX")
+        self.assertEqual(len(st.available()), 0)
+        with patch("discord_free.psp.time.time", return_value=time.time() + psp.RESERVE_TTL + 1):
+            self.assertEqual(len(st.available()), 1)            # 30分で予約が解ける
+        self.assertIsNone(st.by_ref("refX"))
+
+    def test_release_puts_back(self):
+        from discord_free import psp
+        st = psp.StockStore(None)
+        a = st.add("A", "", 300, "ABCD1234", "pw")
+        st.reserve(a, "r")
+        st.release("r")
+        self.assertEqual(len(st.available()), 1)
+
+    def test_panel_has_account_button(self):
+        from discord_free import bot as B
+        ids = [c.custom_id for c in B.PspPanel().children]
+        self.assertIn("psp:acct", ids)
+        self.assertIn("在庫", B.psp_mod.stock_summary([{"state": "available", "rank": "S", "price": 300}]))
+        self.assertIn("在庫なし", B.psp_mod.stock_summary([]))
+
+
+class ThroughAppPspAcct(ThroughApp):
+    def test_account_order_clamps_and_delivers(self):
+        r = self.free.shop._call(U1, "post", "/api/psp/account/order", {"ref": "pspacct12345", "rank": "S", "price": 500})
+        self.assertEqual((r[0], r[1]["amount"]), (200, 500))
+        o = A._orders[r[1]["order"]]
+        o["state"] = "paid"
+        with A.app.test_request_context():
+            A._start_paid_order(o)
+        self.assertEqual(o["result"], {"product": "psp_acct", "ref": "pspacct12345", "rank": "S"})
+        self.assertEqual(self.free.shop._call(U1, "post", "/api/psp/account/order",
+                                              {"ref": "pspacct12345", "price": 999999})[0], 400)   # 上限超え
+        self.assertEqual(self.free.shop._call(U1, "post", "/api/psp/account/order",
+                                              {"ref": "bad ref", "price": 300})[0], 400)

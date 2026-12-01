@@ -159,6 +159,161 @@ class CredStore:
                 self._save()
 
 
+ACCT_MAX_PRICE = 20000      # 在庫1件の値段の上限（打ち間違い・いたずら対策）
+RESERVE_TTL = 30 * 60       # 選んでから支払わない在庫は、この時間で予約を解く
+
+
+class StockStore:
+    """リセマラ垢の在庫。1件＝{id, rank, note, price, trans_cd, password, state, ref, ts}。引き継ぎ情報は暗号化。
+    state: available（在庫）／reserved（お客さんが選んで支払い待ち）／（売れたら消す）。"""
+
+    def __init__(self, path: str | None):
+        self.path = path
+        self._lock = threading.RLock()
+        self._aes = None
+        self._d: dict = {"items": {}}
+        if path:
+            self._aes = CredStore._load_key(self, path)   # 同じ psp.key を使う
+            try:
+                with open(path, encoding="utf-8") as f:
+                    raw = json.load(f)
+                if isinstance(raw.get("items"), dict):
+                    self._d = raw
+            except (OSError, ValueError):
+                pass
+
+    def _enc(self, obj: dict) -> str:
+        n = secrets.token_bytes(12)
+        return base64.b64encode(n + self._aes.encrypt(n, json.dumps(obj).encode("utf-8"), b"psp-stock")).decode("ascii")
+
+    def _dec(self, blob: str) -> dict:
+        raw = base64.b64decode(blob)
+        return json.loads(self._aes.decrypt(raw[:12], raw[12:], b"psp-stock").decode("utf-8"))
+
+    def _read(self, v) -> dict | None:
+        try:
+            return self._dec(v) if self._aes and isinstance(v, str) else dict(v)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _write(self, item: dict) -> None:
+        self._d["items"][item["id"]] = self._enc(item) if self._aes else item
+
+    def _save(self) -> None:
+        if not self.path:
+            return
+        os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+        tmp = self.path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(self._d, f)
+        os.replace(tmp, self.path)
+
+    def _release_stale(self, now: float) -> None:
+        changed = False
+        for k, v in list(self._d["items"].items()):
+            it = self._read(v)
+            if it and it.get("state") == "reserved" and now - float(it.get("ts") or 0) > RESERVE_TTL:
+                it["state"], it["ref"] = "available", ""
+                self._write(it)
+                changed = True
+        if changed:
+            self._save()
+
+    def add(self, rank: str, note: str, price: int, trans_cd: str, password: str) -> str:
+        with self._lock:
+            iid = secrets.token_hex(6)
+            self._write({"id": iid, "rank": str(rank)[:40], "note": str(note)[:120], "price": int(price),
+                         "trans_cd": str(trans_cd), "password": str(password), "state": "available", "ref": "",
+                         "ts": time.time()})
+            self._save()
+            return iid
+
+    def items(self, state: str | None = None) -> list[dict]:
+        with self._lock:
+            self._release_stale(time.time())
+            out = []
+            for v in self._d["items"].values():
+                it = self._read(v)
+                if it and (state is None or it.get("state") == state):
+                    out.append({k: it.get(k) for k in ("id", "rank", "note", "price", "state", "ref")})
+            return sorted(out, key=lambda x: (x.get("price") or 0))
+
+    def available(self) -> list[dict]:
+        return self.items("available")
+
+    def reserve(self, item_id: str, ref: str) -> dict | None:
+        """お客さんが選んだ1件を押さえる。取れたら表向きの情報（引き継ぎ情報は含まない）を返す。"""
+        with self._lock:
+            self._release_stale(time.time())
+            v = self._d["items"].get(item_id)
+            it = self._read(v) if v else None
+            if not it or it.get("state") != "available":
+                return None
+            it.update(state="reserved", ref=ref, ts=time.time())
+            self._write(it)
+            self._save()
+            return {k: it.get(k) for k in ("id", "rank", "note", "price")}
+
+    def by_ref(self, ref: str) -> dict | None:
+        with self._lock:
+            for v in self._d["items"].values():
+                it = self._read(v)
+                if it and it.get("ref") == ref:
+                    return it
+            return None
+
+    def release(self, ref: str) -> None:
+        with self._lock:
+            for v in list(self._d["items"].values()):
+                it = self._read(v)
+                if it and it.get("ref") == ref and it.get("state") == "reserved":
+                    it.update(state="available", ref="")
+                    self._write(it)
+                    self._save()
+                    return
+
+    def sell(self, ref: str) -> dict | None:
+        """支払い済み：予約していた在庫を渡して、在庫から消す。戻り値は引き継ぎ情報つき。"""
+        with self._lock:
+            for k, v in list(self._d["items"].items()):
+                it = self._read(v)
+                if it and it.get("ref") == ref and it.get("state") == "reserved":
+                    del self._d["items"][k]
+                    self._save()
+                    return it
+            return None
+
+    def remove(self, item_id: str) -> bool:
+        with self._lock:
+            if self._d["items"].pop(item_id, None) is not None:
+                self._save()
+                return True
+            return False
+
+
+def stock_summary(items: list[dict]) -> str:
+    avail = [i for i in items if i.get("state") == "available"]
+    if not items:
+        return "在庫なし。「🎁 リセマラ垢を追加」から入れてください。"
+    by_rank: dict[str, int] = {}
+    for i in avail:
+        by_rank[i.get("rank") or "（ランク未設定）"] = by_rank.get(i.get("rank") or "（ランク未設定）", 0) + 1
+    lines = [f"📦 **在庫 {len(avail)}件**（予約中 {sum(1 for i in items if i.get('state') == 'reserved')}件）"]
+    for rank, n in sorted(by_rank.items(), key=lambda kv: -kv[1]):
+        lines.append(f"・{rank}：{n}件")
+    return "\n".join(lines)
+
+
+def acct_result_line(res: dict) -> str:
+    c = res.get("cred") or {}
+    return ("🎁 **初期アカウント（リセマラ）**\n"
+            f"ランク/内容：{c.get('rank') or '-'}" + (f"（{c.get('note')}）" if c.get("note") else "") + "\n"
+            f"引き継ぎコード：`{c.get('trans_cd','')}`\nパスワード：`{c.get('password','')}`\n"
+            "受け取ったら、ご自分のプロスピAで「引き継ぎ」からログインしてください。\n"
+            "-# ⚠️ できるだけ早くパスワードを変更してください。KONAMI規約の都合でBANの可能性があり、その場合の責任は負えません。")
+
+
 # ---------------------------------------------------------------- 表示の文
 def panel_text() -> str:
     rows = "\n".join(f"・**{PRODUCTS[k][0]}**：{PRODUCTS[k][1]:,}円" for k in ("rank", "m10", "m20", "m30"))
@@ -170,6 +325,7 @@ def panel_text() -> str:
             "-# 1周あたり約2時間（エナジー無しは2〜7時間）。進み具合はDMでお知らせします。\n"
             "-# ⚠️ 代行中は、ご本人はログインできません。サブ垢推奨。KONAMI規約の都合でBANの可能性があり、"
             "その場合の責任は負えません（ご了承のうえご注文ください）。\n"
+            "・**🎁 初期アカウント（リセマラ）**：仕込み済みアカウントの販売（在庫から・ランクと値段は在庫しだい）\n"
             "**買い方**：商品を選ぶ → 引き継ぎコード＋パスワードを入れる → お支払い。引き継ぎ情報は暗号化して預かり、管理者だけが扱います。")
 
 
