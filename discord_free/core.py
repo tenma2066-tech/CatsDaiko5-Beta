@@ -109,7 +109,7 @@ class DailyStore:
 
 
 ADMIN_KINDS = ("admin_orders", "admin_users", "admin_server", "admin_info", "admin_prices", "admin_paypay", "admin_emergency")   # 管理パネル（同じチャンネルに4枚まとめて置く）
-PANEL_KINDS = GAMES + ("ticket", "admin", "status", "shop", "record", "verify", "qa", "news", "console", "ai") + ADMIN_KINDS   # "admin" は前の1枚（起動時に4枚へ置き換える）
+PANEL_KINDS = GAMES + ("ticket", "admin", "status", "shop", "record", "verify", "qa", "news", "console", "ai", "kuji") + ADMIN_KINDS   # "admin" は前の1枚（起動時に4枚へ置き換える）
 
 
 class UserIndex:
@@ -591,7 +591,10 @@ PRODUCT_LABELS = {"ticket_once": "1回チケット", "ticket_period": "期間チ
 def result_text(st: dict) -> str:
     parts: list[str] = []
     res = st.get("result") or {}
-    if isinstance(res, dict) and res.get("coupon"):          # チケット・支援BOX：クーポンコード
+    if isinstance(res, dict) and res.get("product") == "kuji":   # TNくじ
+        from . import kuji
+        parts.append(kuji.result_line(res))
+    elif isinstance(res, dict) and res.get("coupon"):          # チケット・支援BOX：クーポンコード
         if res.get("unlimited"):
             until = "無制限"
         else:

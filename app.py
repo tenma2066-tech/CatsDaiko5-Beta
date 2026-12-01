@@ -3140,8 +3140,9 @@ def _admin_page(msg):
                 c["when"] = time.strftime("%m/%d %H:%M", time.localtime(c["created"]))
                 c["until"] = time.strftime("%m/%d", time.localtime(c["expires"]))
                 c["state_ja"] = {"active": "未使用", "reserved": "使用中（支払い待ち）", "used": "使用済み"}.get(c["state"], c["state"])
-                c["free"] = c.get("kind") in ("free", "period", "pct30")   # 取り消せる種類
-                c["kind_ja"] = {"free": "1回無料", "period": "期間無料", "pct30": "支援30%引き"}.get(c.get("kind"), "")
+                c["free"] = c.get("kind") in ("free", "period", "pct30", "kuji10", "kuji5")   # 取り消せる種類
+                c["kind_ja"] = {"free": "1回無料", "period": "期間無料", "pct30": "支援30%引き",
+                                "kuji10": "くじ10%引き", "kuji5": "くじ5%引き"}.get(c.get("kind"), "")
                 if c.get("kind") == "period" and c["expires"] - c["created"] > 3650 * 86400:
                     c["until"] = "無制限"
                 if c["state"] == "used" and c.get("used_order") == "revoked":
@@ -3975,6 +3976,10 @@ def _place_order(job: dict, arguments: tuple, transfer_key, amount: int, breakdo
             amount = 0           # 1回無料（管理者発行・チケット）／期間無料チケット：金額に関係なく0円
             label = "期間無料チケット" if coupon_kind == "period" else "無料クーポン"
             breakdown.append({"label": f"{label} {coupon}", "count": 1, "unit": -base_amount, "coupon": True})
+        elif coupon_kind in paypay_gateway.KUJI_PCT:   # TNくじの割引クーポン（最低金額なし）
+            pct = paypay_gateway.KUJI_PCT[coupon_kind]
+            amount = base_amount * (100 - pct) // 100
+            breakdown.append({"label": f"くじのクーポン（{pct}%引き）{coupon}", "count": 1, "unit": amount - base_amount, "coupon": True})
         elif coupon_kind == "pct30":
             amount = base_amount * (100 - SUPPORT_COUPON_PCT) // 100   # 支援BOXのお礼：30%引き（最低金額なし）
             breakdown.append({"label": f"支援クーポン（{SUPPORT_COUPON_PCT}%引き）{coupon}", "count": 1, "unit": amount - base_amount, "coupon": True})
@@ -4626,7 +4631,7 @@ def _qa_live(shop: str) -> dict:
 
 # ---------------------------------------------------------------- 10. チケット・支援BOX・ソースコード購入（docs/TICKETS.md）
 PRODUCT_LABELS = {"ticket_once": "1回なんでも無料チケット", "ticket_period": "期間無料チケット", "support": "支援BOX",
-                  "source": "ソースコード一式", "ai": "AIチャットの回数"}
+                  "source": "ソースコード一式", "ai": "AIチャットの回数", "kuji": "TNくじ"}
 
 
 def _period_label(days: int) -> str:
@@ -4656,7 +4661,7 @@ def _create_product_order(product: dict, amount: int, summary: str):
         breakdown = [{"label": summary, "count": 1, "unit": amount}]
         base_amount = amount
         # PayPay が使えないあいだの全品割引。支援BOXは金額をお客さんが決める（お礼の気持ち）ので割り引かない
-        off_pct = payments.paypay_off_pct() if product.get("type") not in ("support", "ai") else 0   # AI は値段を決めて案内している
+        off_pct = payments.paypay_off_pct() if product.get("type") not in ("support", "ai", "kuji") else 0   # AI は値段を決めて案内している
         if off_pct and amount > 0:
             discounted = amount * (100 - off_pct) // 100
             breakdown.append({"label": f"{payments.PAYPAY_OFF_LABEL}（{off_pct}%引き）", "count": 1, "unit": discounted - amount,
@@ -4682,6 +4687,30 @@ def _deliver_product(order: dict):
         with _orders_lock:
             order["state"] = "paid"
         return jsonify(error="注文が見つかりません。画面を開き直してください。", code="order_missing"), 404
+    if p["type"] == "kuji":   # TNくじ：引いた結果は注文に残す（発行に失敗してやり直しても、引き直さない）
+        from discord_free import kuji
+        with _orders_lock:
+            if not p.get("rank"):
+                p["rank"] = kuji.draw()
+        rank, name, kind, val, _per = kuji.prize(int(p["rank"]))
+        days = val if kind == "period" else kuji.COUPON_DAYS
+        try:
+            code, exp = paypay_gateway.coupon_issue_kind(kind, days, "kuji:" + order_id, f"TNくじ {rank}等")
+        except Exception:
+            _log_orders.exception("kuji coupon issue failed")
+            with _orders_lock:
+                order["state"] = "paid"
+            return jsonify(error="賞品の発行に失敗しました。もう一度ボタンを押してください（再送金は不要です・結果は変わりません）。",
+                           code="start_failed", paid=True), 503
+        result = {"product": "kuji", "rank": rank, "prize": name, "coupon": code, "expires": int(exp)}
+        with _orders_lock:
+            order.update(state="done", result=result, diag=f"くじ {rank}等 {time.strftime('%m/%d %H:%M')}")
+        try:
+            paypay_gateway.mark_used(order.get("link_code"))
+        except Exception:
+            _log_orders.exception("mark_used failed")
+        _persist_orders()
+        return jsonify(order=order_id, state="done", result=result)
     if p["type"] == "ai":   # AIチャットの回数（Discord のボットが、この結果を見て注文ごとに1回だけ足す）
         result = {"product": "ai", "plan": p.get("plan"), "turns": int(p.get("turns") or 0), "files": int(p.get("files") or 0)}
         with _orders_lock:
@@ -4848,6 +4877,13 @@ def _ai_today_counts(owner: str) -> tuple[int, int]:
                 turns += int(p.get("turns") or 0)
                 files += int(p.get("files") or 0)
     return turns, files
+
+
+@app.post("/api/kuji/order")
+def kuji_order():
+    """TNくじ（Discord のボットから）。1回200円。"""
+    from discord_free import kuji
+    return _create_product_order({"type": "kuji"}, kuji.PRICE, PRODUCT_LABELS["kuji"])
 
 
 @app.post("/api/ai/order")

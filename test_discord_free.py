@@ -2494,3 +2494,42 @@ class AIChannelLock(unittest.TestCase):
         from discord_free import support
         self.assertNotIn("send_messages_in_threads", support._locked_fields(True))
         self.assertIn("send_messages_in_threads", support._locked_fields(False))
+
+
+class Kuji(unittest.TestCase):
+    def test_draw_table(self):
+        from discord_free import kuji
+        self.assertEqual([kuji.draw(r) for r in (0, 99, 100, 599, 600, 2_599, 2_600, 12_599, 12_600, 42_599, 42_600, 999_999)],
+                         [1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6])
+        self.assertTrue(all(1 <= kuji.draw() <= 6 for _ in range(200)))
+        t = kuji.panel_text()
+        self.assertIn("200円", t)
+        self.assertNotIn("%", t.replace("10%割引", "").replace("5%割引", ""))   # 確率はパネルに出さない
+        import pricing
+        prices = {"period": pricing.ticket_period_price, "free": lambda _d: pricing.PRICES["ticket_once"]}
+        for _r, _n, kind, val, _p in kuji.PRIZES:                               # 景品の価値は 200円×20＝4,000円まで
+            if kind in prices:
+                self.assertLessEqual(prices[kind](val), 4000)
+
+
+class ThroughAppKuji(ThroughApp):
+    def test_kuji_order_draws_once_and_coupon_works(self):
+        from discord_free import kuji
+        s, d, _ = self.free.shop._call(U1, "post", "/api/kuji/order", {})
+        self.assertEqual((s, d["amount"]), (200, kuji.PRICE))
+        o = A._orders[d["order"]]
+        o["state"] = "paid"
+        with patch.object(kuji, "draw", return_value=5), A.app.test_request_context():
+            A._start_paid_order(o)
+        res = o["result"]
+        self.assertEqual((o["state"], res["product"], res["rank"]), ("done", "kuji", 5))
+        self.assertTrue(res["coupon"].startswith("KT-"))
+        self.assertIn("5等", core.result_text({"result": res}))
+        o["state"] = "paid"                                                     # 万一もう一度通っても、引き直さない・同じコード
+        with patch.object(kuji, "draw", return_value=1), A.app.test_request_context():
+            A._start_paid_order(o)
+        self.assertEqual((o["result"]["rank"], o["result"]["coupon"]), (5, res["coupon"]))
+        body = core.with_coupon(core.tsum_body("line", ["tsum_all_lv"], "a@example.com", "pw"), res["coupon"])
+        q = self.free.quote(U2, body)                                           # 10%引きで使える
+        self.assertTrue(q.ok, q.error)
+        self.assertEqual(q.amount, self.free.price(core.tsum_body("line", ["tsum_all_lv"], "a@example.com", "pw")) * 9 // 10)

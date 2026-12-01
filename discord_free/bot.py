@@ -24,7 +24,7 @@ from discord import app_commands
 import puni_service
 import tsum_service
 import admin_ops
-from discord_free import admin, aichat, core, machealth, maclink, qa, records, shell, support, terms, watch
+from discord_free import admin, aichat, core, kuji, machealth, maclink, qa, records, shell, support, terms, watch
 from discord_shop.bot import load_config
 
 log = logging.getLogger("discord_free")
@@ -304,6 +304,20 @@ class AIPanel(discord.ui.View):
             bot = interaction.client
             await {"ai:buy": bot.ai_buy, "ai:talk": bot.ai_talk, "ai:left": bot.ai_left}[cid](interaction)
         return cb
+
+
+class KujiPanel(discord.ui.View):
+    """🎰 TNくじのパネル（置く用・常駐用で共通）。"""
+
+    def __init__(self):
+        super().__init__(timeout=None)
+        b = discord.ui.Button(label=f"🎰 くじを引く（{kuji.PRICE}円）", style=discord.ButtonStyle.success, custom_id="kuji:draw")
+        b.callback = self._draw
+        self.add_item(b)
+
+    @staticmethod
+    async def _draw(interaction: discord.Interaction):
+        await interaction.client.kuji_buy(interaction)
 
 
 class AIBuyView(discord.ui.View):
@@ -1087,6 +1101,7 @@ class FreeBot(discord.Client):
         self.add_view(support.VerifyPanel())
         self.add_view(QAPanel())
         self.add_view(AIPanel())
+        self.add_view(KujiPanel())
         self.add_view(AIThreadView())
         self.add_view(admin.ConsoleView(False))   # 遠隔操作（開く／閉じる の両方の形）と、コンソールの画面の下のボタン
         self.add_view(admin.ConsoleView(True))
@@ -1166,6 +1181,12 @@ class FreeBot(discord.Client):
             self.settings.set("console_channel", interaction.channel_id)
             await self.place_panel(interaction, "console", "遠隔操作パネル",
                                    note="\nこのチャンネルは管理者とボットだけに見えるようにしました。")
+
+        @self.tree.command(name="kuji-setup", description="TNくじ（1回200円）のパネルを、いまのチャンネルに置く（管理者だけ）")
+        async def kuji_setup(interaction: discord.Interaction):
+            if interaction.user.id not in self.cfg.owners:
+                return await interaction.response.send_message(DENIED, ephemeral=True)
+            await self.place_panel(interaction, "kuji", "TNくじパネル")
 
         @self.tree.command(name="ai-setup", description="AIに相談（Claude・回数を買って話す）パネルを、いまのチャンネルに置く（管理者だけ）")
         async def ai_setup(interaction: discord.Interaction):
@@ -1489,6 +1510,10 @@ class FreeBot(discord.Client):
                 await self.dm(uid, watch.started_text(r), v)
         elif kind == "paid_new":
             res = r.get("result") or {}
+            if uid and r.get("product") == "kuji" and isinstance(res, dict) and res.get("coupon"):   # 確認待ちのあとに入金が分かった
+                await self.dm(uid, "✅ お支払いを確認しました。\n\n" + kuji.result_line(res))
+            if r.get("product") == "kuji" and isinstance(res, dict) and int(res.get("rank") or 9) <= 2:
+                await self.notify(f"🎰 **TNくじで {res['rank']}等** が出ました（{res.get('prize', '')}）" + (f"：<@{uid}>" if uid else ""))
             if uid and r.get("product") == "ai" and isinstance(res, dict):   # Kyash の確認待ちのあとに入金が分かったとき
                 if self.ai_grant(r["order"], uid, res):
                     await self.dm(uid, "✅ お支払いを確認しました。\n" + aichat.result_line(res))
@@ -1606,6 +1631,8 @@ class FreeBot(discord.Client):
             return "", None            # 中身は埋め込み（panel_embed）
         if kind == "ai":
             return aichat.panel_text(), AIPanel()
+        if kind == "kuji":
+            return kuji.panel_text(), KujiPanel()
         if kind == "console":
             return admin.console_panel_text(self), admin.ConsoleView(self.console_live())
         if kind == "verify":
@@ -1787,6 +1814,11 @@ class FreeBot(discord.Client):
             b = discord.ui.Button(label="📦 ダウンロード", style=discord.ButtonStyle.success)
             b.callback = download
             view.add_item(b)
+        if result.get("product") == "kuji":   # もう1回引けるように
+            view = discord.ui.View(timeout=VIEW_TIMEOUT)
+            again = discord.ui.Button(label=f"🎰 もう1回引く（{kuji.PRICE}円）", style=discord.ButtonStyle.success)
+            again.callback = self.kuji_buy
+            view.add_item(again)
         kw = {"view": view} if view else {}
         await self._reply(interaction, text[:1900], ephemeral=True, **kw)
 
@@ -1814,6 +1846,25 @@ class FreeBot(discord.Client):
             return False
         await self._reply(interaction, AI_REVIEW_FIRST, ephemeral=True, view=ai_review_view(waiting))
         return True
+
+    # ---- 🎰 TNくじ（くわしくは kuji.py。引くのはお店が入金を確認したとき）
+    async def kuji_buy(self, interaction: discord.Interaction):
+        uid = interaction.user.id
+        if self.is_blocked(uid):
+            return await interaction.response.send_message(BLOCKED_MSG, ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        if not await asyncio.to_thread(self.free.pay_ready):
+            return await interaction.followup.send("いまはお支払いを受け付けていません。少し時間をおいてお試しください。", ephemeral=True)
+        self.free.remember(uid)
+        s, d, _r = await asyncio.to_thread(self.free.shop._call, uid, "post", "/api/kuji/order", {})
+        if s != 200 or not d.get("order"):
+            return await interaction.followup.send(f"⚠️ {d.get('error') or '注文を作れませんでした。少し待ってからお試しください。'}",
+                                                   ephemeral=True)
+        amount = int(d.get("amount") or 0)
+        await interaction.followup.send(
+            f"🎰 **TNくじ 1回**：**{amount:,}円**\n"
+            + pay_steps(self.free, amount, "入金を確認したら、その場でくじを引いて結果をお見せします（あなたにしか見えません）。"),
+            ephemeral=True, view=PayView(self, str(d["order"]), amount))
 
     async def ai_buy(self, interaction: discord.Interaction):
         if self.is_blocked(interaction.user.id):

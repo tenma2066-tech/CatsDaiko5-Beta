@@ -2110,7 +2110,9 @@ def coupon_issue_free(days: int = 30, note: str = "") -> str:
     raise PayPayError("coupon_issue", "クーポンを発行できませんでした。")
 
 
-COUPON_PREFIX = {"free": "FR", "period": "PS", "pct30": "SP"}   # FR＝1回無料／PS＝期間無料（パス）／SP＝支援30%引き
+COUPON_PREFIX = {"free": "FR", "period": "PS", "pct30": "SP",   # FR＝1回無料／PS＝期間無料（パス）／SP＝支援30%引き
+                 "kuji10": "KT", "kuji5": "KF"}                  # KT・KF＝TNくじの10%・5%引き
+KUJI_PCT = {"kuji10": 10, "kuji5": 5}
 UNLIMITED_DAYS = 36500                                          # 「無制限」の期間チケット（100年）
 
 
