@@ -95,20 +95,28 @@ ALLOW_FIELDS = {"view_channel": True, "send_messages": True, "embed_links": True
                 "read_message_history": True}
 
 
-def already_locked(channel, default_role) -> bool:
+def _locked_fields(threads_ok: bool) -> dict:
+    """threads_ok：AI チャットのチャンネル（本人だけの非公開スレッドで話す）は「スレッドで送信」だけ許す。"""
+    return {k: v for k, v in LOCKED_FIELDS.items() if not (threads_ok and k == "send_messages_in_threads")}
+
+
+def already_locked(channel, default_role, threads_ok: bool = False) -> bool:
     ow = channel.overwrites_for(default_role)
-    return all(getattr(ow, k) is False for k in LOCKED_FIELDS)
+    return all(getattr(ow, k) is False for k in _locked_fields(threads_ok)) and \
+        (not threads_ok or ow.send_messages_in_threads is True)
 
 
-async def lock_channel(channel, guild, keep_members=()) -> bool:
+async def lock_channel(channel, guild, keep_members=(), threads_ok: bool = False) -> bool:
     """@everyone の書き込みを止める（ほかの設定はそのまま残す）。変えたら True。
     ※ @everyone への禁止はボット自身にも効く（ロールの許可より優先）。なのでボットと管理者には
       チャンネル単位で「送信OK」を付ける。付けないと、パネルの置き直し・案内の送信ができなくなる。"""
     changed = False
     role = guild.default_role
-    if not already_locked(channel, role):
+    if not already_locked(channel, role, threads_ok):
         ow = channel.overwrites_for(role)
-        ow.update(**LOCKED_FIELDS)
+        ow.update(**_locked_fields(threads_ok))
+        if threads_ok:
+            ow.send_messages_in_threads = True
         await channel.set_permissions(role, overwrite=ow, reason="TN SHOP: 公開チャンネルの書き込み禁止")
         changed = True
     for member in [guild.me, *keep_members]:
@@ -134,7 +142,7 @@ async def owner_members(guild, owner_ids) -> list:
     return out
 
 
-async def lock_all(guild, owner_ids=(), skip_ids=(), verified_role=None) -> tuple[int, int, list[str]]:
+async def lock_all(guild, owner_ids=(), skip_ids=(), verified_role=None, thread_ids=()) -> tuple[int, int, list[str]]:
     """全公開チャンネルを書き込み禁止に。戻り値 (変えた数, もともと禁止の数, 失敗したチャンネル名)。"""
     changed = same = 0
     failed: list[str] = []
@@ -143,7 +151,7 @@ async def lock_all(guild, owner_ids=(), skip_ids=(), verified_role=None) -> tupl
         if ch.id in skip_ids or not is_public(ch, guild.default_role, verified_role):
             continue
         try:
-            if await lock_channel(ch, guild, keep):
+            if await lock_channel(ch, guild, keep, threads_ok=ch.id in thread_ids):
                 changed += 1
             else:
                 same += 1

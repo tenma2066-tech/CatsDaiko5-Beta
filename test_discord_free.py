@@ -2487,3 +2487,10 @@ class AIReviewGate(unittest.TestCase):
         self.assertEqual(store.left(U1), ({"haiku": 3}, 0))
         self.assertIn("ai", records.LABELS)
         self.assertEqual(B.ai_review_view(["o9"]).children[0].custom_id, "rv:m:a:o9")
+
+
+class AIChannelLock(unittest.TestCase):
+    def test_ai_channel_keeps_thread_posting(self):
+        from discord_free import support
+        self.assertNotIn("send_messages_in_threads", support._locked_fields(True))
+        self.assertIn("send_messages_in_threads", support._locked_fields(False))

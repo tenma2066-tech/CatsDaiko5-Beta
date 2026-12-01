@@ -1171,6 +1171,7 @@ class FreeBot(discord.Client):
         async def ai_setup(interaction: discord.Interaction):
             if interaction.user.id not in self.cfg.owners:
                 return await interaction.response.send_message(DENIED, ephemeral=True)
+            await self.ai_channel_open(interaction.channel)
             await self.place_panel(interaction, "ai", "AIに相談パネル",
                                    note="\n会話は、このチャンネルに作る本人だけのスレッド（非公開）で行います。"
                                         "ボットに「非公開スレッドの作成」「スレッドでメッセージを送信」の権限が要ります。")
@@ -1891,6 +1892,7 @@ class FreeBot(discord.Client):
         if not isinstance(interaction.channel, discord.TextChannel):
             return await interaction.followup.send("パネルのあるチャンネルで押してください。", ephemeral=True)
         plan = next(k for k in reversed(list(aichat.PLANS)) if turns.get(k))   # 残りがある中で、いちばん上のレベル
+        await self.ai_channel_open(interaction.channel)
         try:
             th = await interaction.channel.create_thread(
                 name=f"🤖 AI-{interaction.user.display_name}"[:90], type=discord.ChannelType.private_thread,
@@ -1907,6 +1909,19 @@ class FreeBot(discord.Client):
                       "-# 書いても反応しないときは「✏️ 文章で送る」から送ってください。",
                       view=AIThreadView())
         await interaction.followup.send(f"💬 スレッドを作りました → {th.mention}", ephemeral=True)
+
+    async def ai_channel_open(self, ch) -> None:
+        """AI のチャンネルは、新しいチャンネルの自動の書き込み禁止で「スレッドで送信」も止まる → それだけ許す
+        （スレッドは本人だけの非公開なので、ほかの人には見えない。チャンネル本体・スレッドを作るのは禁止のまま）。"""
+        if not isinstance(ch, discord.TextChannel):
+            return
+        ow = ch.overwrites_for(ch.guild.default_role)
+        if ow.send_messages_in_threads is False:
+            ow.send_messages_in_threads = True
+            try:
+                await ch.set_permissions(ch.guild.default_role, overwrite=ow, reason="TN SHOP: AIチャットのスレッドで話せるように")
+            except discord.HTTPException:
+                log.exception("free: ai channel permission failed")
 
     async def ai_answer(self, channel, uid: int, text: str, attachments: list, message: discord.Message | None = None):
         """スレッドに書かれた1メッセージに答える（回数・ファイルを使う。失敗したら戻す）。"""
@@ -2149,7 +2164,8 @@ class FreeBot(discord.Client):
         return {cid for cid, _m, kind in self.panels.all() if kind == "verify"}
 
     async def lock_public(self, guild) -> tuple[int, int, list[str]]:
-        res = await support.lock_all(guild, self.cfg.owners, self.tickets.ids(), self.verified_role(guild))
+        res = await support.lock_all(guild, self.cfg.owners, self.tickets.ids(), self.verified_role(guild),
+                                     thread_ids={c for c, _m, k in self.panels.all() if k == "ai"})
         self.settings.set("lock_public", True)
         return res
 
