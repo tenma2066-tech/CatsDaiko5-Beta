@@ -534,11 +534,12 @@ class BuyPanelButtons(unittest.TestCase):
         from discord_free import bot as B
 
         async def run():
-            client = SimpleNamespace(buy=AsyncMock())
+            client = SimpleNamespace(buy=AsyncMock(), show_history=AsyncMock())
             v = B.BuyPanel()
             for c in v.children:
                 await c.callback(SimpleNamespace(client=client))
             self.assertEqual([a.args[1] for a in client.buy.await_args_list], ["once", "period", "support", "source"])
+            client.show_history.assert_awaited_once()                            # 🧾 購入履歴
             self.assertIn("1回チケット", B.buy_text(A))
         asyncio.run(run())
         with _t.TemporaryDirectory() as d:
@@ -2385,17 +2386,26 @@ class AIChat(unittest.TestCase):
         sent = {}
 
         def resp(stop, text):
-            return SimpleNamespace(stop_reason=stop, content=[SimpleNamespace(type="text", text=text)])
+            return SimpleNamespace(stop_reason=stop, content=[SimpleNamespace(type="text", text=text)],
+                                   usage=SimpleNamespace(input_tokens=10_000, output_tokens=2_000))
 
         class FakeClient:
             def __init__(self, r):
                 self.messages = SimpleNamespace(create=lambda **kw: (sent.update(kw), r)[1])
-        ok, out = aichat.ask("opus", [{"role": "user", "text": "前"}, {"role": "assistant", "text": "答え"}], "質問", [],
-                             FakeClient(resp("end_turn", "こたえ")))
+        ok, out, cost = aichat.ask("opus", [{"role": "user", "text": "前"}, {"role": "assistant", "text": "答え"}], "質問", [],
+                                   FakeClient(resp("end_turn", "こたえ")))
         self.assertEqual((ok, out), (True, "こたえ"))
+        with patch.dict(os.environ, {"AI_USD_JPY": "150"}):                    # Opus：入力1万×$4＋出力2千×$20 ＝ $0.08 ＝ 12円
+            self.assertAlmostEqual(aichat.cost_yen("opus", SimpleNamespace(input_tokens=10_000, output_tokens=2_000)), 12.0)
+        self.assertGreater(cost, 0)
         self.assertEqual(sent["model"], "claude-opus-5-5")
         self.assertEqual(len(sent["messages"]), 3)
         self.assertFalse(aichat.ask("haiku", [], "x", [], FakeClient(resp("refusal", "")))[0])
+        st = aichat.Store(None)
+        st.add_cost("opus", 12.0)
+        st.add_cost("haiku", 0.5)
+        self.assertEqual(st.cost_day(core.today()), {"n": 2, "cost": 12.5, "rev": 50})
+        self.assertIn("原価", st.cost_text())
         self.assertIn("切れました", aichat.ask("haiku", [], "x", [], FakeClient(resp("max_tokens", "途中")))[1])
 
         class Broken:
@@ -2617,3 +2627,87 @@ class ThroughAppFreeFail(ThroughApp):
         self.assertFalse(self.free.store.used_today(U1))                     # 無料の回数は戻す
         mine = [o for o in A._orders.values() if o.get("state") == "paid" and o.get("arguments") is not None]
         self.assertEqual(mine, [])                                           # 0円でもう一度実行できる注文は残さない
+
+
+class OpsTools(unittest.TestCase):
+    """安全な再起動・日報・くじの履歴・購入履歴（2026-12-01）。"""
+
+    def test_busy_and_report_due(self):
+        from discord_free import ops
+        rows = [{"state": "done"}, {"state": "started"}, {"state": "paying"}, {"state": "paid"}]
+        self.assertEqual(len(ops.busy(rows)), 2)
+        import datetime as _d
+        at = _d.datetime(2026, 12, 1, 23, 51, tzinfo=core.JST).timestamp()
+        self.assertTrue(ops.report_due(None, at))
+        self.assertFalse(ops.report_due("2026-12-01", at))
+        self.assertFalse(ops.report_due(None, at - 3600))                     # 22:51 はまだ
+
+    def test_report_text(self):
+        from discord_free import ops
+        kuji_rows = [{"product": "kuji", "state": "done", "created": 1, "result": {"rank": 6}},
+                     {"product": "kuji", "state": "done", "created": 1, "result": {"rank": 3}}]
+        t = ops.report_text({"yen": 1200, "paid": 3, "free": 0, "per": {"tsum": 1000, "kuji": 200}},
+                            [("m", "ログインに失敗"), ("m", "ログインに失敗")], {"n": 4, "cost": 30.0, "rev": 100}, kuji_rows,
+                            {"tsum": "ツム", "kuji": "くじ"})
+        for word in ("1,200円", "失敗 2件", "ログインに失敗：2件", "AIチャット", "利益", "くじ** 2回", "3等 1"):
+            self.assertIn(word, t)
+        self.assertIn("赤字", ops.report_text({"yen": 0, "paid": 0, "free": 0, "per": {}}, [], {"n": 1, "cost": 50.0, "rev": 10}, [], {}))
+
+    def test_kuji_and_purchase_history(self):
+        from discord_free import ops
+        rows = [{"product": "kuji", "state": "done", "created": 100, "user": 5, "result": {"rank": 1, "prize": "期間"}},
+                {"product": "ai", "state": "done", "created": 50, "amount": 100, "summary": "AI", "result": {"product": "ai"}},
+                {"state": "done", "created": 40, "amount": 1000, "summary": "1回チケット", "result": {"coupon": "FR-AAAA-BBBB"}}]
+        self.assertIn("**1等** <@5>", ops.kuji_history_text(rows))
+        t = ops.purchase_history_text(rows, ({"opus": 3}, 1), lambda c: "未使用")
+        self.assertIn("FR-AAAA-BBBB`（未使用）", t)
+        self.assertIn("あと" if False else "3回", t)
+        self.assertEqual(ops.purchase_history_text([], ({}, 0), str), "まだご購入はありません。")
+
+    def test_restart_waits_for_busy_orders(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from discord_free import bot as B
+        from discord_free import ops
+        from discord_free import support as S
+        st = S.Settings(os.path.join(tempfile.mkdtemp(), "s.json"))
+        A_fake = SimpleNamespace(_drain_until=0.0)
+        fake = SimpleNamespace(settings=st, free=SimpleNamespace(A=A_fake), notify=AsyncMock())
+        busy = [[{"state": "started"}]]
+        fake.busy_now = lambda: busy[0]
+        fake.restart_pending = lambda: B.FreeBot.restart_pending(fake)
+        detached = []
+        with patch.object(ops, "RESTART_FILE", Path(tempfile.mkdtemp()) / "restart.request"), \
+                patch.object(B.admin.console, "detach", side_effect=detached.append):
+            ops.RESTART_FILE.write_text("")                                   # Claude が頼む（ファイル）
+            asyncio.run(B.FreeBot.restart_tick(fake))
+            self.assertEqual(detached, [])                                     # 実行中 → まだ再起動しない
+            self.assertGreater(A_fake._drain_until, time.time())               # 新しい実行は始めない
+            busy[0] = []
+            asyncio.run(B.FreeBot.restart_tick(fake))
+            self.assertEqual(len(detached), 1)                                 # 終わった → 再起動
+            self.assertFalse(ops.RESTART_FILE.exists())
+            asyncio.run(B.FreeBot.restart_tick(fake))
+            self.assertEqual(len(detached), 1)                                 # 2回目はしない
+
+    def test_admin_buttons_have_actions(self):
+        from discord_free import admin
+        for view in (admin.OrdersView(), admin.ServerView()):
+            for c in view.children:
+                self.assertTrue(c.custom_id)
+        for key in ("report", "aicost", "kujihist", "safe_restart", "cancel_restart"):
+            self.assertIn(key, admin.ACTIONS)
+
+
+class ThroughAppKujiLimit(ThroughApp):
+    def test_kuji_daily_limit(self):
+        from discord_free import kuji
+        for i in range(kuji.DAY_MAX):
+            s, d, _ = self.free.shop._call(U1, "post", "/api/kuji/order", {})
+            self.assertEqual(s, 200, d)
+            A._orders[d["order"]]["state"] = "done"                          # 払って引いた
+        s, d, _ = self.free.shop._call(U1, "post", "/api/kuji/order", {})
+        self.assertEqual(s, 400)
+        self.assertIn("1日", d["error"])

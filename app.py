@@ -4884,9 +4884,24 @@ def _ai_today_counts(owner: str) -> tuple[int, int]:
 
 @app.post("/api/kuji/order")
 def kuji_order():
-    """TNくじ（Discord のボットから）。1回200円。"""
+    """TNくじ（Discord のボットから）。1回200円・1人1日 kuji.DAY_MAX 回まで。"""
+    from zoneinfo import ZoneInfo
+
     from discord_free import kuji
-    return _create_product_order({"type": "kuji"}, kuji.PRICE, PRODUCT_LABELS["kuji"])
+    me = _owner()
+    with _ai_order_lock:   # 数えると作るを1つずつ（同時に押して上限を超えないように）
+        with _orders_lock:   # 払っていない前のくじは、新しいくじに置き換える
+            for k in [k for k, o in _orders.items() if o.get("owner") == me and o.get("state") == "unpaid"
+                      and (o.get("product") or {}).get("type") == "kuji" and not o.get("link_code")]:
+                _orders.pop(k, None)
+            tz = ZoneInfo("Asia/Tokyo")
+            today = datetime.datetime.now(tz).date()
+            n = sum(1 for o in _orders.values() if o.get("owner") == me and (o.get("product") or {}).get("type") == "kuji"
+                    and o.get("state") != "dead"
+                    and datetime.datetime.fromtimestamp(float(o.get("created") or 0), tz).date() == today)
+        if n >= kuji.DAY_MAX and not _is_admin():
+            return jsonify(error=f"くじは1日{kuji.DAY_MAX}回までです。明日（日本時間0時から）また引けます。", code="limit"), 400
+        return _create_product_order({"type": "kuji"}, kuji.PRICE, PRODUCT_LABELS["kuji"])
 
 
 _ai_order_lock = threading.Lock()   # 上限の確認と注文の作成を1つずつ（同時に2回押して、上限を超えて買えないように）

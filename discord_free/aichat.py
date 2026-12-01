@@ -30,6 +30,8 @@ PLANS = {
     "sonnet": ("claude-sonnet-5-5", "Sonnet 5.5", "中", 20),
     "opus": ("claude-opus-5-5", "Opus 5.5", "高", 40),
 }
+# 原価の計算（ドル / 100万トークン：入力, 出力）。円に直すレートは AI_USD_JPY（無ければ155円）
+PRICE_USD = {"haiku": (0.10, 0.50), "sonnet": (2.0, 10.0), "opus": (4.0, 20.0)}
 FILE_PRICE = 10
 DAY_TURNS, DAY_FILES = 10, 5
 MAX_TOKENS = 4000          # 返事の長さの上限（考える分も含む）。Discord には分けて送る
@@ -77,7 +79,7 @@ class Store:
     def __init__(self, path: str | None):
         self.path = path
         self._lock = threading.RLock()
-        self._d: dict = {"users": {}, "granted": {}, "threads": {}}
+        self._d: dict = {"users": {}, "granted": {}, "threads": {}, "costs": {}}
         if path:
             try:
                 with open(path, encoding="utf-8") as f:
@@ -156,6 +158,39 @@ class Store:
             u["turns"][plan] = int(u["turns"].get(plan, 0)) + 1
             u["files"] = int(u["files"]) + files
             self._save()
+
+    # ---- 原価の記録（日ごと・レベルごと。60日分）
+    def add_cost(self, plan: str, cost_yen: float, now: float | None = None) -> None:
+        import datetime
+        now = time.time() if now is None else now
+        day = datetime.datetime.fromtimestamp(now, core.JST).strftime("%Y-%m-%d")
+        with self._lock:
+            costs = self._d.setdefault("costs", {})
+            row = costs.setdefault(day, {}).setdefault(plan, {"n": 0, "cost": 0.0, "rev": 0})
+            row["n"] += 1
+            row["cost"] = round(row["cost"] + float(cost_yen), 3)
+            row["rev"] += PLANS[plan][3] if plan in PLANS else 0
+            for old in sorted(costs)[:-60]:
+                del costs[old]
+            self._save()
+
+    def cost_day(self, day: str) -> dict:
+        """その日の合計 {n, cost, rev}。"""
+        with self._lock:
+            rows = (self._d.get("costs") or {}).get(day) or {}
+        return {"n": sum(r["n"] for r in rows.values()), "cost": sum(r["cost"] for r in rows.values()),
+                "rev": sum(r["rev"] for r in rows.values())}
+
+    def cost_text(self, days: int = 7) -> str:
+        with self._lock:
+            costs = dict(self._d.get("costs") or {})
+        out = []
+        for day in sorted(costs)[-days:][::-1]:
+            for plan, r in costs[day].items():
+                avg = r["cost"] / r["n"] if r["n"] else 0
+                out.append(f"`{day[5:]}` {plan_label(plan) if plan in PLANS else plan}：{r['n']}回・売上 {r['rev']:,}円・"
+                           f"原価 約{r['cost']:,.1f}円（1回 約{avg:.1f}円）")
+        return "\n".join(out) or "まだ記録がありません。"
 
     # ---- スレッド（その人専用の会話の場所）
     def thread_of(self, uid: int) -> int | None:
@@ -257,8 +292,24 @@ def enabled() -> bool:
     return bool(os.environ.get("ANTHROPIC_API_KEY"))
 
 
-def ask(plan: str, hist: list, text: str, blocks: list, client=None) -> tuple[bool, str]:
-    """(返事が作れたか, 返事または理由)。例外は投げない。失敗したら呼んだ側が回数を戻す。"""
+def cost_yen(plan: str, usage) -> float:
+    """1回の原価（円）。usage は返事の usage（input_tokens・output_tokens。考えた分は output に入る）。"""
+    if usage is None or plan not in PRICE_USD:
+        return 0.0
+    pin, pout = PRICE_USD[plan]
+    tin = int(getattr(usage, "input_tokens", 0) or 0) + int(getattr(usage, "cache_creation_input_tokens", 0) or 0) \
+        + int(getattr(usage, "cache_read_input_tokens", 0) or 0)
+    tout = int(getattr(usage, "output_tokens", 0) or 0)
+    try:
+        rate = float(os.environ.get("AI_USD_JPY") or 155)
+    except ValueError:
+        rate = 155.0
+    return (tin * pin + tout * pout) / 1_000_000 * rate
+
+
+def ask(plan: str, hist: list, text: str, blocks: list, client=None) -> tuple[bool, str, float]:
+    """(返事が作れたか, 返事または理由, 原価の円)。例外は投げない。失敗したら呼んだ側が回数を戻す。
+    断られた（refusal）・長すぎて切れたときも、かかった原価は返す。"""
     model = PLANS[plan][0]
     msgs = [{"role": h["role"], "content": h["text"]} for h in hist[-HISTORY:] if h.get("text")]
     content = list(blocks) + [{"type": "text", "text": text or "（添付ファイルを見てください）"}]
@@ -269,21 +320,22 @@ def ask(plan: str, hist: list, text: str, blocks: list, client=None) -> tuple[bo
                                       output_config={"effort": "low"})
     except anthropic.APIStatusError as exc:
         log.warning("AIチャット：API エラー %s", exc.status_code)
-        return False, "AIにつながりませんでした（混雑など）。回数は戻しました。少し待ってからもう一度どうぞ。"
+        return False, "AIにつながりませんでした（混雑など）。回数は戻しました。少し待ってからもう一度どうぞ。", 0.0
     except anthropic.APIConnectionError:
         log.warning("AIチャット：通信エラー")
-        return False, "AIにつながりませんでした（通信の失敗）。回数は戻しました。もう一度どうぞ。"
+        return False, "AIにつながりませんでした（通信の失敗）。回数は戻しました。もう一度どうぞ。", 0.0
     except Exception as exc:  # noqa: BLE001
         log.warning("AIチャット：失敗（%s）", type(exc).__name__)
-        return False, "返事を作れませんでした。回数は戻しました。もう一度どうぞ。"
+        return False, "返事を作れませんでした。回数は戻しました。もう一度どうぞ。", 0.0
+    cost = cost_yen(plan, getattr(resp, "usage", None))
     if resp.stop_reason == "refusal":
-        return False, "この内容には、AIが答えられませんでした。回数は戻しました。聞き方を変えてどうぞ。"
+        return False, "この内容には、AIが答えられませんでした。回数は戻しました。聞き方を変えてどうぞ。", cost
     out = "".join(b.text for b in resp.content if getattr(b, "type", "") == "text").strip()
     if not out:
-        return False, "返事が空でした。回数は戻しました。もう一度どうぞ。"
+        return False, "返事が空でした。回数は戻しました。もう一度どうぞ。", cost
     if resp.stop_reason == "max_tokens":
         out += "\n…（長すぎるため、ここで切れました。「続けて」と送ると続きを書きます）"
-    return True, out
+    return True, out, cost
 
 
 def split(text: str, size: int = 1900) -> list[str]:

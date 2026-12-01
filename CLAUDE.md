@@ -11,7 +11,9 @@
   - お金：100円以内は1人1日1回無料（管理者は常に無料）、超過・2回目以降は **Kyash**（Mac に接続済み）。
     **PayPay（請求リンク方式）も導入済み**：管理パネル「🟥 PayPay」でログイン・受付オン/オフ（2026-11-30 時点で接続済み・受付はオーナーの判断）。
   - 常駐：**無人起動**（2026-11-30〜。ログインしなくても動く）。LaunchDaemon `com.tnshop.boot.{netguard,tor,shop,claude}`。
-    **ボットの再起動は `pkill -f 'catsdaiko5-beta/.venv/bin/python app.py'`**（launchd が15秒で起動し直す。
+    **ボットの再起動は `touch ~/catsdaiko-host/restart.request`**（安全な再起動：実行中・入金確認中の注文が終わるのを待ってから
+    ボットが自分で再起動する。2026-12-01 に pkill でお客さんの実行を中断させたため。すぐ止める必要があるときだけ
+    `pkill -f 'catsdaiko5-beta/.venv/bin/python app.py'`）（launchd が15秒で起動し直す。
     旧 `launchctl kickstart -k gui/…/com.tnshop.discordfree` は使えない）。ログは `~/catsdaiko-host/logs/app.log`。
     Mac の起動・見張り・遠隔操作・バックアップ・障害時の手順は **`docs/MAC_HOST.md`**。Claude は sudo を使えない（root が要る操作はオーナーがコンソールから）。
   - 設定・秘密：**リポジトリ外**の `~/.catsdaiko5.env`（権限600。Discord トークン・Kyash 用の暗号鍵・ANTHROPIC_API_KEY など）。

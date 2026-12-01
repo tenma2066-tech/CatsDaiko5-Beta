@@ -26,7 +26,7 @@ DENIED = "この操作は管理者だけができます。"
 TITLES = {"admin_orders": "🧾 注文・売上", "admin_users": "👥 お客さん", "admin_server": "🛡 サーバー",
           "admin_info": "📡 対応状況・システム"}
 SHOP_JA = {"nyanko": "🐱 にゃんこ", "tsum": "🟢 ツムツム", "puni": "👻 ぷにぷに", "ticket": "🎫 チケット", "support": "💝 支援",
-           "source": "📦 ソース"}
+           "source": "📦 ソース", "ai": "🤖 AIチャット", "kuji": "🎰 くじ"}
 PAID_STATES = ("paid", "starting", "started", "done")
 
 
@@ -82,6 +82,9 @@ class OrdersView(discord.ui.View):
         _btn(self, "💰 売上", "free:adm:sales", "sales", discord.ButtonStyle.success)
         _btn(self, "⏸ 受付の停止・再開", "free:adm:pause", "pause", discord.ButtonStyle.danger)
         _btn(self, "🛠 注文を操作", "free:adm:order", "order", discord.ButtonStyle.success)
+        _btn(self, "📈 きょうの日報", "free:adm:report", "report", discord.ButtonStyle.primary, row=1)
+        _btn(self, "🤖 AIの原価", "free:adm:aicost", "aicost", row=1)
+        _btn(self, "🎰 くじの履歴", "free:adm:kujihist", "kujihist", row=1)
 
 
 class UsersView(discord.ui.View):
@@ -101,6 +104,8 @@ class ServerView(discord.ui.View):
         _btn(self, "🔐 未認証の人に隠す", "free:admin:gate", "gate", row=1)
         _btn(self, "🔓 隠すのをやめる", "free:admin:ungate", "ungate", row=1)
         _btn(self, "🔄 全パネルを今すぐ最新に", "free:adm:refresh", "refresh", discord.ButtonStyle.primary, row=2)
+        _btn(self, "🛟 安全に再起動", "free:adm:saferestart", "safe_restart", discord.ButtonStyle.danger, row=2)
+        _btn(self, "✖ 再起動の予約をやめる", "free:adm:cancelrestart", "cancel_restart", row=2)
         _btn(self, "🔁 認証の方式（ベッドロック／このBot）", "free:adm:verifymode", "verify_mode", row=3)
         _btn(self, "🧹 管理パネルを並べ直す", "free:adm:tidy", "tidy", row=3)
         _btn(self, "📣 ここを通知チャンネルにする", "free:adm:notify", "notify_here", discord.ButtonStyle.success, row=4)
@@ -1128,6 +1133,39 @@ async def _notify_here(ia):
 
 
 ACTIONS["notify_here"] = _notify_here
+
+
+# ---- 📈 日報・🤖 AIの原価・🎰 くじの履歴・🛟 安全に再起動（2026-12-01）
+async def _report(ia):
+    await _thinking(ia)
+    await _send(ia, await asyncio.to_thread(ia.client.report_now), title=f"📈 きょうの日報（{core.today()}・いままで）")
+
+
+async def _aicost(ia):
+    await _send(ia, ia.client.ai_store.cost_text(7) + "\n-# 原価は Anthropic の料金表から計算した目安（1ドル＝AI_USD_JPY 円・既定155円）。",
+                title="🤖 AIチャットの原価（7日間）")
+
+
+async def _kujihist(ia):
+    await _thinking(ia)
+    from discord_free import ops
+    rows = await asyncio.to_thread(ia.client.free.recent_orders, None, 500)
+    await _send(ia, ops.kuji_history_text(rows), title="🎰 くじの履歴（新しい20件）")
+
+
+async def _safe_restart(ia):
+    await _thinking(ia)
+    msg = await ia.client.request_restart(f"<@{ia.user.id}>")
+    await _send(ia, "🛟 再起動を予約しました。" + msg + "\n待っているあいだ、新しい実行は始めません（お客さんには「数分で続きます」と出ます）。")
+
+
+async def _cancel_restart(ia):
+    ia.client.cancel_restart()
+    await _send(ia, "✖ 再起動の予約をやめました。新しい実行の受付も元に戻しました。")
+
+
+ACTIONS.update({"report": _report, "aicost": _aicost, "kujihist": _kujihist, "safe_restart": _safe_restart,
+                "cancel_restart": _cancel_restart})
 
 
 # ================================================================ 🛟 緊急用（7枚目）：Mac が止まっても、同じボタンが VPS の緊急用ボットで動く

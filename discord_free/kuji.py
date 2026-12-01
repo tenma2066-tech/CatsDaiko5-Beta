@@ -10,6 +10,7 @@ from __future__ import annotations
 import secrets
 
 PRICE = 200
+DAY_MAX = 10        # 1人1日（日本時間）に引ける回数（使いすぎを防ぐ）
 SCALE = 1_000_000   # 確率の分母（100万分のいくつ）
 COUPON_DAYS = 30
 
@@ -45,7 +46,7 @@ def prize(rank: int) -> tuple:
 def panel_text() -> str:
     rows = "\n".join(f"{RANK_ICON[r]} **{r}等**：{name}" for r, name, *_ in PRIZES)
     return ("## 🎰 TNくじ\n"
-            f"1回 **{PRICE}円**。はずれなし！必ずどれかが当たります。\n"
+            f"1回 **{PRICE}円**（1日{DAY_MAX}回まで）。はずれなし！必ずどれかが当たります。\n"
             f"{rows}\n"
             "-# 賞品は、このお店の代行で使えるチケット・割引クーポンです（現金・残高への交換や、人に譲ることはできません）。\n"
             f"-# クーポンの有効期限は{COUPON_DAYS}日（期間チケットは、当たった日から数えます）。各ゲームの支払い画面の「🎟 クーポンを使う」で使えます。")

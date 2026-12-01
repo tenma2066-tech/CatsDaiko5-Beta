@@ -24,7 +24,7 @@ from discord import app_commands
 import puni_service
 import tsum_service
 import admin_ops
-from discord_free import admin, aichat, core, kuji, machealth, maclink, qa, records, shell, support, terms, watch
+from discord_free import admin, aichat, core, kuji, ops, machealth, maclink, qa, records, shell, support, terms, watch
 from discord_shop.bot import load_config
 
 log = logging.getLogger("discord_free")
@@ -257,6 +257,7 @@ class BuyPanel(discord.ui.View):
                                   custom_id=f"free:buy:{key}")
             b.callback = self._mk(key)
             self.add_item(b)
+        self.add_item(history_button())
 
     @staticmethod
     def _mk(key):
@@ -297,6 +298,7 @@ class AIPanel(discord.ui.View):
             b = discord.ui.Button(label=label, style=style, custom_id=cid)
             b.callback = self._mk(cid)
             self.add_item(b)
+        self.add_item(history_button())
 
     @staticmethod
     def _mk(cid):
@@ -304,6 +306,16 @@ class AIPanel(discord.ui.View):
             bot = interaction.client
             await {"ai:buy": bot.ai_buy, "ai:talk": bot.ai_talk, "ai:left": bot.ai_left}[cid](interaction)
         return cb
+
+
+def history_button() -> discord.ui.Button:
+    """「🧾 購入履歴」（購入・AI・くじのパネルで共通の custom_id）。"""
+    b = discord.ui.Button(label="🧾 購入履歴", style=discord.ButtonStyle.secondary, custom_id="free:history")
+
+    async def cb(ia: discord.Interaction):
+        await ia.client.show_history(ia)
+    b.callback = cb
+    return b
 
 
 class KujiPanel(discord.ui.View):
@@ -314,6 +326,7 @@ class KujiPanel(discord.ui.View):
         b = discord.ui.Button(label=f"🎰 くじを引く（{kuji.PRICE}円）", style=discord.ButtonStyle.success, custom_id="kuji:draw")
         b.callback = self._draw
         self.add_item(b)
+        self.add_item(history_button())
 
     @staticmethod
     async def _draw(interaction: discord.Interaction):
@@ -1385,19 +1398,35 @@ class FreeBot(discord.Client):
         """起動したとき：再起動・Mac の停止で中断された注文のお客さんに知らせる（1注文1回だけ）。管理者にも起動を知らせる。"""
         rows = await asyncio.to_thread(self._rows)
         told = set(self.settings.get("restart_notified") or [])
-        now, sent = time.time(), 0
+        resumed = set(self.settings.get("auto_resumed") or [])
+        now, sent, auto = time.time(), 0, 0
+        p = self.settings.get("restart_pending") or {}
+        if p:   # 予約した再起動が終わった
+            self.settings.set("restart_pending", {})
         for r in rows:
             if not r.get("user") or r["order"] in told or now - float(r.get("created") or 0) > 2 * 86400:
                 continue
             if watch.is_restart_interrupt(r):
+                told.add(r["order"])
+                uid = int(r["user"])
+                if now - float(r.get("created") or 0) <= ops.AUTO_RESUME_WITHIN and r["order"] not in resumed:
+                    resumed.add(r["order"])   # 自動でやり直すのは1注文1回だけ（やり直しでまた落ちる、をくり返さない）
+                    self.settings.set("auto_resumed", sorted(resumed)[-500:])
+                    kind, job, _msg, _data = await asyncio.to_thread(self.free.retry, uid, r["order"])
+                    if kind == "done" and job:
+                        self.active[uid] = ("job", job)
+                        auto += 1
+                        v = discord.ui.View(timeout=None)
+                        v.add_item(status_button())
+                        await self.dm(uid, watch.resumed_text(r), v)
+                        continue
                 v = retry_view(self, r["order"])
                 v.add_item(status_button())
-                if await self.dm(int(r["user"]), watch.restart_text(r), v):
+                if await self.dm(uid, watch.restart_text(r), v):
                     sent += 1
-                told.add(r["order"])
         self.settings.set("restart_notified", sorted(told)[-500:])
-        await self.alert("restart", f"🔁 ボットが起動しました。中断された注文のお客さん {sent}人に、続きから実行できることを DM で知らせました。",
-                         every=0)
+        await self.alert("restart", f"🔁 ボットが起動しました。中断された注文：自動で続きから再開 {auto}件・"
+                                    f"やり直しのボタンを DM {sent}人。", every=0)
 
     def _rows(self) -> list[dict]:
         try:
@@ -1422,9 +1451,79 @@ class FreeBot(discord.Client):
                 if time.time() - last_mac > self.MAC_EVERY:
                     last_mac = time.time()
                     await self.mac_check()
+                await self.report_tick()
+                await self.restart_tick()
             except Exception:  # noqa: BLE001  見張りが落ちてもお店は止めない
                 log.exception("free: watch failed")
             await asyncio.sleep(self.WATCH_EVERY)
+
+    # ---- 🛟 安全な再起動（実行中・入金確認中の注文が終わるのを待ってから。くわしくは ops.py）
+    def busy_now(self) -> list[dict]:
+        rows = ops.busy(self._rows())
+        A = self.free.A
+        with A._jobs_lock:
+            jobs = [j for j in A._jobs.values() if j.get("status") in ("running", "queued")]
+        return rows + [{"state": "job"} for _ in jobs[len(rows):]]   # 注文に出ていない実行（念のため）も数える
+
+    def restart_pending(self) -> dict | None:
+        p = self.settings.get("restart_pending") or None
+        if p and not p.get("at"):   # 「再起動しました」の記録（done_at）は、新しい予約ではない
+            p = None
+        if not p and ops.RESTART_FILE.exists():   # Claude が Mac の作業のあとに頼むとき（ファイルを置く）
+            p = {"at": ops.RESTART_FILE.stat().st_mtime, "by": "Mac の作業（Claude）"}
+            self.settings.set("restart_pending", p)
+        return p
+
+    async def request_restart(self, by: str) -> str:
+        """再起動を予約する。新しい実行の開始は止め（お客さんには「アップデート中・数分で続きます」）、いまのが終わったら再起動。"""
+        self.settings.set("restart_pending", {"at": time.time(), "by": by})
+        self.free.A._drain_until = time.time() + 1800
+        n = len(await asyncio.to_thread(self.busy_now))
+        await self.restart_tick()
+        return f"実行中・確認中の注文 {n}件" + ("が終わったら再起動します。" if n else "はありません。まもなく再起動します。")
+
+    def cancel_restart(self) -> None:
+        self.settings.set("restart_pending", {})
+        self.free.A._drain_until = 0.0
+        try:
+            ops.RESTART_FILE.unlink()
+        except OSError:
+            pass
+
+    async def restart_tick(self) -> None:
+        p = await asyncio.to_thread(self.restart_pending)
+        if not p:
+            return
+        self.free.A._drain_until = max(self.free.A._drain_until, time.time() + 300)   # 待っているあいだ、新しい実行は始めない
+        busy = await asyncio.to_thread(self.busy_now)
+        if busy:
+            if time.time() - float(p.get("at") or 0) > ops.RESTART_WARN_AFTER and not p.get("warned"):
+                self.settings.set("restart_pending", {**p, "warned": True})
+                await self.notify(f"⏳ 再起動を予約していますが、実行中の注文 {len(busy)}件が終わりません。終わるまで待ちます"
+                                  "（やめるときは管理パネル「✖ 再起動の予約をやめる」）。")
+            return
+        self.settings.set("restart_pending", {"done_at": time.time(), "by": p.get("by")})
+        try:
+            ops.RESTART_FILE.unlink()
+        except OSError:
+            pass
+        await self.notify(f"🔄 実行中の注文がなくなったので、ボットを再起動します（頼んだ人：{p.get('by')}）。15秒ほどで戻ります。")
+        admin.console.detach(admin.console.FIXED["restart_bot"][1])
+
+    # ---- 📈 日報（毎晩。くわしくは ops.py）
+    def report_now(self) -> str:
+        A, G = self.free.A, self.free.A.paypay_gateway
+        since = ops.day_start()
+        rows = self.free.recent_orders(None, 500)
+        return ops.report_text(admin.sales(G, since), ops.failures(G, since), self.ai_store.cost_day(core.today()),
+                               ops.kuji_rows(rows, since), admin.SHOP_JA)
+
+    async def report_tick(self) -> None:
+        if not ops.report_due(self.settings.get("report_day")):
+            return
+        self.settings.set("report_day", core.today())
+        text = await asyncio.to_thread(self.report_now)
+        await self.notify(f"📈 **きょうの日報**（{core.today()}）\n{text}")
 
     async def mac_check(self) -> list:
         """10分ごと：Mac の健康診断。危険なら新しい注文を自動で一時停止し、直ったら自動で再開する。注意は管理者に知らせる。"""
@@ -1874,6 +1973,25 @@ class FreeBot(discord.Client):
         await self._reply(interaction, AI_REVIEW_FIRST, ephemeral=True, view=ai_review_view(waiting))
         return True
 
+    # ---- 🧾 購入履歴（本人だけ）
+    def history_text(self, uid: int) -> str:
+        G = self.free.A.paypay_gateway
+        rows = [r for r in self.free.recent_orders(uid, 30) if r.get("state") != "unpaid"]
+
+        def state(code: str) -> str:
+            try:
+                ok, why = G.coupon_check(code)
+            except Exception:  # noqa: BLE001
+                return "確認できません"
+            return "未使用" if ok else ("使用済み" if "使" in str(why) else "期限切れ・無効")
+        self.ai_sync(uid)
+        return ops.purchase_history_text(rows, self.ai_store.left(uid), state)
+
+    async def show_history(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        text = await asyncio.to_thread(self.history_text, interaction.user.id)
+        await interaction.followup.send("🧾 **あなたの購入履歴**（新しい順・あなたにしか見えません）\n" + text[:1850], ephemeral=True)
+
     # ---- 🎰 TNくじ（くわしくは kuji.py。引くのはお店が入金を確認したとき）
     async def kuji_buy(self, interaction: discord.Interaction):
         uid = interaction.user.id
@@ -2039,7 +2157,10 @@ class FreeBot(discord.Client):
                 return await channel.send(f"⚠️ {err}{hint}")
             try:
                 async with channel.typing():
-                    ok, out = await asyncio.to_thread(aichat.ask, plan, t.get("hist") or [], text, blocks)
+                    got = await asyncio.to_thread(aichat.ask, plan, t.get("hist") or [], text, blocks)
+                ok, out = got[0], got[1]
+                if len(got) > 2 and got[2]:
+                    self.ai_store.add_cost(plan, got[2])   # 原価の記録（日報・管理パネル）
             except Exception:  # noqa: BLE001  「入力中…」の表示や通信の失敗でも、使った回数は戻す
                 log.exception("free: ai answer failed")
                 ok, out = False, "返事を作れませんでした。回数は戻しました。もう一度どうぞ。"
