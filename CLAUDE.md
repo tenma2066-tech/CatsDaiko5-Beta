@@ -4,17 +4,21 @@
 `docs/PAYPAY_RECEIVE_MIGRATION.md` を読むこと。補足ルールは `docs/CLAUDE_GUIDE.md` にもある
 （※そこが参照する `AGENTS.md` は削除済み。rootには無い）。
 
-## いまの状態（2026-11-30）— まずここを読む
+## いまの状態（2026-12-01）— まずここを読む
 - **お店は Discord に移転済み**。本番は**自宅Mac**で動く Discord ボット（このブランチ `discord-free`。`main` には入れていない）。
   - 中身：`discord_free/`（bot.py・core.py・support.py・records.py・qa.py・terms.py）。お店の本体（app.py）を同じプロセスで動かし、
     `/run` などを中から呼ぶ。詳しくは **`docs/DISCORD_FREE.md`**、経緯は `docs/PAYPAY_RECEIVE_MIGRATION.md` §16。
-  - お金：100円以内は1人1日1回無料（管理者は常に無料）、超過・2回目以降は **Kyash**（Mac に接続済み）。
-    **PayPay（請求リンク方式）も導入済み**：管理パネル「🟥 PayPay」でログイン・受付オン/オフ（2026-11-30 時点で接続済み・受付はオーナーの判断）。
+  - 中身の追加モジュール：代行3種のほか `aichat.py`（AIに相談・有料）・`kuji.py`（TNくじ）・`psp.py`（プロスピ代行の受付＋リセマラ垢販売）・
+    `ops.py`（安全再起動・日報・購入履歴）。パネル設置コマンドは `/free-setup /ai-setup /kuji-setup /psp-setup /buy-setup` など（全15個）。
+  - **プロスピA代行**：受付と垢販売だけ実装。購入エンジン本体は**リポジトリ外** `~/catsdaiko-host/purosupi/`（再配布禁止・絶対コミットしない）。
+    自動実行(Vロード周回)と自動アカ作成は未接続/非対応（検知回避・量産は作らない方針）。詳細はメモ project-prospi-daiko と §16。
+  - お金：無料期間は終了（`free_max=0`・すべて有料）。支払いは **Kyash**（Mac 接続済み）。
+    **PayPay（請求リンク方式）も導入済み**：管理パネル「🟥 PayPay」でログイン・受付オン/オフ（接続済み・受付はオーナーの判断）。残高はポイント抜き表示。
   - 常駐：**無人起動**（2026-11-30〜。ログインしなくても動く）。LaunchDaemon `com.tnshop.boot.{netguard,tor,shop,claude}`。
-    **ボットの再起動は `touch ~/catsdaiko-host/restart.request`**（安全な再起動：実行中・入金確認中の注文が終わるのを待ってから
-    ボットが自分で再起動する。2026-12-01 に pkill でお客さんの実行を中断させたため。すぐ止める必要があるときだけ
-    `pkill -f 'catsdaiko5-beta/.venv/bin/python app.py'`）（launchd が15秒で起動し直す。
-    旧 `launchctl kickstart -k gui/…/com.tnshop.discordfree` は使えない）。ログは `~/catsdaiko-host/logs/app.log`。
+    **ボットの再起動は `touch ~/catsdaiko-host/restart.request`**（安全再起動：実行中・入金確認中の注文が終わるのを待ち、ボットが
+    `os._exit` で自分を終了→launchd が15秒で起動し直す。2026-12-01 実地確認済み。pkill で自分を殺すと取りこぼすため自己終了方式）。
+    緊急で即時なら `pkill -f '^/Users/nakayamatoshirou/ClaudeProjects/catsdaiko5-beta/.venv/bin/python app.py'`（先頭一致 ^ 必須・実行中注文は中断）。
+    ログは `~/catsdaiko-host/logs/app.log`。スラッシュコマンドは `DISCORD_SHOP_GUILD_ID`（設定済み）でギルド即同期。
     Mac の起動・見張り・遠隔操作・バックアップ・障害時の手順は **`docs/MAC_HOST.md`**。Claude は sudo を使えない（root が要る操作はオーナーがコンソールから）。
   - 設定・秘密：**リポジトリ外**の `~/.catsdaiko5.env`（権限600。Discord トークン・Kyash 用の暗号鍵・ANTHROPIC_API_KEY など）。
     データ：`~/catsdaiko-host/data/`（注文台帳・クーポン・実績・無料の記録・パネルの記録）。
