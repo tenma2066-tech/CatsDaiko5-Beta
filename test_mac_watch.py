@@ -188,6 +188,9 @@ class EmergencyOps(EmergencyHandoff):
             await bot._route(x)
             self.assertEqual(bot.extra, "復旧は夜9時ごろ")
             bot.tell_owners.assert_awaited()                                    # 操作は管理者に残る
+            bot.create_ticket = AsyncMock()
+            await bot._route(modal(9, "emg:ticket:modal", subject="件名", body="本文"))
+            bot.create_ticket.assert_awaited_once()                             # 管理者もチケットを作れる
             x = modal(9, "emg:ban:modal", user="9", reason="", confirm="BAN")
             await bot._route(x)                                                 # 数字が短い → 断る
             self.assertIn("ユーザーID", x.response.send_message.await_args.args[0])

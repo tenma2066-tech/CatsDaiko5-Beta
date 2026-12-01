@@ -184,7 +184,8 @@ def check(now: float | None = None) -> bool:
     mins = int((now - last) // 60)
     notify_owner(f"🚨 **自宅Macのお店が止まっています**（{mins}分間、応答がありません）。\n"
                  "Mac の電源・ネット・スリープを確認してください。いまから VPS の緊急用ボットが代わりに入ります。")
-    _emergency_start()
+    if state().get("down"):   # 知らせを送っているあいだに Mac が戻っていたら、入らない（同じトークンで2つつながない）
+        _emergency_start()
     return True
 
 
@@ -255,6 +256,8 @@ def start() -> None:
         while True:
             try:
                 check()
+                if state().get("down") and not _emergency_running():   # 起動に失敗していたら、やり直す（止まっているあいだ毎分）
+                    _emergency_start()
             except Exception:  # noqa: BLE001
                 log.exception("mac_watch: check failed")
             time.sleep(CHECK_EVERY)

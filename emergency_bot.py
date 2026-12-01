@@ -104,8 +104,16 @@ class EmergencyBot(discord.Client):
     async def on_interaction(self, ia: discord.Interaction):
         try:
             await self._route(ia)
-        except discord.HTTPException:
+        except Exception:  # noqa: BLE001  つないだ直後でサーバーの情報がまだ無い、など
             log.exception("emergency: interaction failed")
+            try:
+                msg = "⚠️ うまくいきませんでした。少し待ってから、もう一度お試しください。"
+                if ia.response.is_done():
+                    await ia.followup.send(msg, ephemeral=True)
+                else:
+                    await ia.response.send_message(msg, ephemeral=True)
+            except Exception:  # noqa: BLE001
+                pass
 
     async def _route(self, ia: discord.Interaction):
         data = ia.data or {}
@@ -121,10 +129,10 @@ class EmergencyBot(discord.Client):
                     if c.get("components")}
             if cid == "emg:notice:modal" and owner:
                 return await self.post_notice(ia, vals.get("text", ""))
+            if cid == "emg:ticket:modal":   # 管理者の操作より先に見る（管理者もチケットを作れるように）
+                return await self.create_ticket(ia, vals.get("subject", ""), vals.get("body", ""))
             if cid.startswith("emg:") and owner:
                 return await self.admin_modal(ia, cid, vals)
-            if cid == "emg:ticket:modal":
-                return await self.create_ticket(ia, vals.get("subject", ""), vals.get("body", ""))
             return await self.maint_reply(ia)
         if cid.startswith("emg:") and owner:
             return await self.admin_action(ia, cid)
@@ -365,12 +373,12 @@ class EmergencyBot(discord.Client):
         if ia.user.id not in self.owners() and ia.user.id != owner_of:
             return await ia.response.send_message("本人か管理者だけが閉じられます。", ephemeral=True)
         await ia.response.send_message("🔒 チケットを閉じました。5秒後にこのチャンネルを削除します。")
-        self.mw.drop_handoff_ticket(ia.channel_id)
         await asyncio.sleep(5)
         try:
             await ia.channel.delete(reason="TN SHOP: チケットを閉じた（緊急用ボット）")
         except discord.HTTPException:
             pass
+        self.mw.drop_handoff_ticket(ia.channel_id)   # 消してから忘れる（消す前に Mac と交代しても、Mac が引き継げるように）
 
     async def on_message(self, message: discord.Message):
         if message.author.bot or message.guild is None or message.channel.id not in self.tickets():
