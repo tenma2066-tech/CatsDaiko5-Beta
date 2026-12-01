@@ -21,7 +21,9 @@ TN SHOP の本番は自宅の MacBook Air（M2・macOS 15.4）で動いている
 
 - どれも `KeepAlive`（落ちたら15秒後に起動し直す。ネットの見張りは30秒）。
 - 起動スクリプトは `~/catsdaiko-host/unattended/start-{tor,shop,claude}.sh`。共通部品 `common.sh`：
-  - **二重起動の防止**：同じものが動いていたら起動せず60秒待って終わる（`pgrep`）＋`lockf` のロック。
+  - **二重起動の防止**：同じものが動いていたら起動せず60秒待って終わる（`pgrep -f '^実行ファイルの絶対パス'`）＋`lockf` のロック。
+    型はコマンドの**先頭**だけを見る（2026-12-01：型の文字を含むだけの別のシェル＝`pkill …` を打った Claude のシェルを数えてしまい、
+    ボットの再起動が最大60秒遅れた）。Claude は `^/usr/bin/caffeinate -i -s …/claude remote-control`（claude 本体はプロセス名を書き換えるため）。
   - **ネット待ち**：最大2分待ってから起動（つながらなくても先へ進む。各サービスは自分で再接続する）。
   - スリープ防止：お店は `caffeinate -ims`、Claude は `caffeinate -i -s`（切り替え前と同じ）。`pmset` の SleepDisabled=1 も維持。
 - 元の LaunchAgent 3つ（`local.claude.remote`・`com.tnshop.discordfree`・`sh.brew.tor`）は止めて `~/catsdaiko-host/unattended/backup/agents/` に退避
