@@ -1186,6 +1186,7 @@ class ConsoleView(discord.ui.View):
             _btn(self, "▶️ 開く", "free:adm:con:open", "con_open", discord.ButtonStyle.success, row=0)
         _btn(self, "🧰 操作メニュー", "free:adm:con:menu", "con_menu", discord.ButtonStyle.primary, row=0)
         _btn(self, "🔑 暗証番号", "free:adm:con:pin", "con_pin", row=0)
+        _btn(self, "🧹 チャンネルを綺麗に", "free:adm:con:clean", "con_clean", row=1)
 
 
 class ScreenView(discord.ui.View):
@@ -1514,6 +1515,22 @@ async def _con_pw(ia):
     await ia.response.send_modal(PasswordModal())
 
 
+async def _con_clean(ia):
+    """遠隔操作のチャンネルの古いメッセージ（画面・打った入力・結果）を消す。パネルと、開いているコンソールの画面は残す。"""
+    await _thinking(ia)
+    bot, ch = ia.client, ia.channel
+    keep = {m["message"] for k, m in bot.panels._data.items() if k.split("#", 1)[0] == str(ch.id)}
+    if bot.console_live() and bot.screen.message is not None:
+        keep.add(bot.screen.message.id)
+    try:
+        gone = await ch.purge(limit=500, check=lambda m: m.id not in keep and not m.pinned, bulk=True,
+                              reason="TN SHOP: 遠隔操作のチャンネルを片付け")
+    except discord.Forbidden:
+        return await _send(ia, "⚠️ メッセージを消す権限がありません（このチャンネルで `/console-setup` をもう一度打つと直ります）。")
+    console.audit(ia.user.id, f"チャンネルを片付け（{len(gone)}件）")
+    await _send(ia, f"🧹 {len(gone)}件のメッセージを消しました（パネルと、開いているコンソールの画面は残しています）。")
+
+
 async def _con_menu(ia):
     await _send(ia, "🧰 **操作メニュー**（選ぶだけ）", view=OpsMenu())
 
@@ -1534,7 +1551,7 @@ async def _con_close(ia):
 ACTIONS.update({f"con_{k}": _fixed(k) for k in console.FIXED})
 ACTIONS.update({"con_cmd": _con_cmd, "con_pin": _con_pin, "con_open": _con_open, "con_input": _con_input,
                 "con_ctrlc": _con_ctrlc, "con_close": _con_close, "con_enter": _con_enter, "con_menu": _con_menu,
-                "con_full": _con_full, "con_pw": _con_pw})
+                "con_full": _con_full, "con_pw": _con_pw, "con_clean": _con_clean})
 
 
 # ================================================================ 💸 PayPay の操作（iPhone でログインせずに済むように。ppops.py）

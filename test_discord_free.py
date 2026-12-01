@@ -1970,7 +1970,7 @@ class RemoteConsole(unittest.TestCase):
         for view in (admin.ConsoleView(False), admin.ConsoleView(True), admin.ScreenView()):
             for b in view.children:
                 self.assertIn("callback", b.__dict__, b.custom_id)                     # 処理の無いボタンを置かない
-        self.assertEqual(len(admin.ConsoleView(False).children), 3)                    # パネルは3つだけ（iPhone で押しやすく）
+        self.assertEqual(len(admin.ConsoleView(False).children), 4)                    # 開く・操作メニュー・暗証番号・片付け
         for key in console_keys():
             self.assertIn("con_" + key, admin.ACTIONS)
         self.assertEqual(len(admin.OpsMenu().children[0].options), len(console_keys()))
@@ -2230,6 +2230,31 @@ class CaptchaDM(unittest.TestCase):
             asyncio.run(B.FreeBot.tell_captchas(fake))                                # 2回目は送らない
         self.assertEqual(len(sent), 1)
         self.assertIn("file", sent[0])
+
+
+class ConsoleClean(unittest.TestCase):
+    def test_keeps_panel_and_live_screen(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from discord_free import admin
+        msgs = [SimpleNamespace(id=i, pinned=False) for i in (1, 2, 3, 4)]
+        removed = []
+
+        async def purge(limit, check, bulk, reason):
+            out = [m for m in msgs if check(m)]
+            removed.extend(m.id for m in out)
+            return out
+        panels = core.PanelStore(os.path.join(tempfile.mkdtemp(), "p.json"))
+        panels.put("50", 1, "console")                                            # パネルは残す
+        bot = SimpleNamespace(panels=panels, console_live=lambda: True, screen=SimpleNamespace(message=SimpleNamespace(id=4)))
+        ia = SimpleNamespace(client=bot, channel=SimpleNamespace(id=50, purge=purge), user=SimpleNamespace(id=OWNER),
+                             response=SimpleNamespace(defer=AsyncMock(), is_done=lambda: True),
+                             followup=SimpleNamespace(send=AsyncMock()))
+        with patch("discord_free.console.audit"):
+            asyncio.run(admin._con_clean(ia))
+        self.assertEqual(removed, [2, 3])                                          # 開いているコンソールの画面も残す
 
 
 if __name__ == "__main__":
