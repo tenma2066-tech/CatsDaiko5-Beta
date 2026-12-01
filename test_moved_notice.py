@@ -25,7 +25,8 @@ class MovedNotice(unittest.TestCase):
             self.assertIn(f'href="{URL}"', html, path)                  # 押せるリンク
             self.assertIn("tn-moved-bar", html, path)                    # いちばん上の帯
             self.assertIn('id="tn-moved-x"', html, path)                 # 閉じられるポップアップ
-            self.assertIn("100円以内の注文は無料", html, path)
+            self.assertIn("Discord でご注文を受け付けます", html, path)
+            self.assertNotIn("無料です", html, path)                      # 無料の案内は出さない（2026-12-01 オーナーの指示）
             self.assertLess(html.index("tn-moved-bar"), html.index("</body>"))
             self.assertNotIn("<script>", html.split("tn-moved-bar", 1)[1].split("</style>", 1)[0])   # スクリプトは使わない
 

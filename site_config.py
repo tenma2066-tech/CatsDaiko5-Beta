@@ -30,7 +30,7 @@ REVIEW_POST_ID = re.sub(r"\D", "", _env("REVIEW_POST_ID", "2119246650996932810")
 # URL は https のものだけ使う（それ以外は出さない）。文字はエスケープして出す。
 MOVED_URL = "" if _env("MOVED_URL", "") == "off" else _env("MOVED_URL", "https://discord.gg/7tqPkBMMCc")
 MOVED_TITLE = _env("MOVED_TITLE", "Discordに移行しました！！")
-MOVED_BODY = _env("MOVED_BODY", "これからは Discord でご注文を受け付けます。\n1日1回、100円以内の注文は無料です！")
+MOVED_BODY = _env("MOVED_BODY", "これからは Discord でご注文を受け付けます。")
 MOVED_BUTTON = _env("MOVED_BUTTON", "Discordに参加する")
 # お店を閉じる（1）。新しい注文・支払いを受けず、お店のページは移転のお知らせだけになる。
 # 支払い済みの注文の処理・管理画面・ミニゲームは動いたまま。既定は 0（営業）。VPS は docker-compose で 1 にしている。
