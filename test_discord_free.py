@@ -2832,6 +2832,12 @@ class VpsLinkMac(unittest.TestCase):
         c["sig"] = V.sign(self.TOKEN, c)
         return c
 
+    def test_signature_matches_vps_side(self):
+        # VPS 側（main の admin_link.sign）と同じ値になること。両方のテストに同じ例を置いている。
+        from discord_free import vpslink as V
+        c = {"id": "abc", "op": "pp_send", "args": {"yen": "300", "paypay_id": "tanaka"}, "ts": 1700000000.0, "pin": "1234", "code": "567890"}
+        self.assertEqual(V.sign(self.TOKEN, c), "189e10b8955d41310f2e9d45aa3b66c0c9415c69bd0a55c88048fbe9f0d3b75c")
+
     def test_check_signature_age_and_repeat(self):
         from discord_free import vpslink as V
         self.assertEqual(V.check(self.TOKEN, self._cmd()), "")
