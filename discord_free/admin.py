@@ -302,14 +302,7 @@ class CouponModal(discord.ui.Modal, title="無料クーポンを発行"):
     note = discord.ui.TextInput(label="メモ（任意・だれに渡すかなど）", required=False, max_length=60)
 
     async def on_submit(self, interaction: discord.Interaction):
-        raw = str(self.days.value).strip()
-        if not raw.isdigit() or not 1 <= int(raw) <= 365:
-            return await _send(interaction, "日数は 1〜365 の数字で入れてください。")
-        await _thinking(interaction)
-        G = interaction.client.free.A.paypay_gateway
-        code = await asyncio.to_thread(G.coupon_issue_free, int(raw), str(self.note.value or ""))
-        await _send(interaction, f"🎁 1回無料クーポン：`{code}`（{raw}日間・1回だけ・金額に関係なく0円）\n"
-                                 "お客さんに伝えてください。支払い画面の「🎟 クーポンを使う」で使えます。")
+        await _run_op(interaction, "coupon_free", {"days": str(self.days.value), "note": str(self.note.value or "")})
 
 
 class PauseView(discord.ui.View):
@@ -329,12 +322,12 @@ class PauseView(discord.ui.View):
         async def cb(interaction: discord.Interaction):
             if not _guard(interaction):
                 return await interaction.response.send_message(DENIED, ephemeral=True)
-            shops = [g for g in core.GAMES if admin_ops.paused_shop(g)]
-            shops = [g for g in shops if g != game] if game in shops else shops + [game]
-            menus = admin_ops.paused_menus()
-            admin_ops.set_paused(shops, menus, admin_ops.paused_message(), known_menus=menus)
-            await interaction.response.edit_message(content=pause_text(), view=PauseView())
-            await interaction.client.refresh_panels(set(core.GAMES) | {"admin_orders", "admin_info"})
+            from discord_free import opsreg
+            await interaction.response.defer()
+            await opsreg.call(interaction.client, "pause_set",
+                              {"game": game, "state": "open" if admin_ops.paused_shop(game) else "stop"},
+                              who=interaction.user.id)
+            await interaction.edit_original_response(content=pause_text(), view=PauseView())
         return cb
 
 
@@ -344,17 +337,27 @@ def pause_text() -> str:
 
 
 # ---------------------------------------------------------------- ボタンの動き
+async def _run_op(ia, name: str, args: dict | None = None, *, title: str = "", pin: str = "", code: str = "", followup=False):
+    """操作の台帳（opsreg）を通して実行し、結果を押した人にだけ見せる。VPS の管理画面も同じ台帳を呼ぶ。"""
+    from discord_free import opsreg
+    if not ia.response.is_done():
+        await _thinking(ia)
+    r = await opsreg.call(ia.client, name, args, who=ia.user.id, via="discord", pin=pin, code=code)
+    if r["ok"]:
+        return await _send(ia, r["text"], title=title or r["title"])
+    return await _send(ia, "⚠️ " + r["text"])
+
+
 async def _jobs(ia):
-    await _send(ia, await asyncio.to_thread(jobs_text, ia.client.free.A), title="📋 実行中・順番待ち")
+    await _run_op(ia, "jobs", title="📋 実行中・順番待ち")
 
 
 async def _recent(ia):
-    await _send(ia, await asyncio.to_thread(recent_text, ia.client.free.A), title="🧾 最近の注文（新しい順に12件）")
+    await _run_op(ia, "recent", title="🧾 最近の注文（新しい順に12件）")
 
 
 async def _sales(ia):
-    await _thinking(ia)
-    await _send(ia, await asyncio.to_thread(sales_text, ia.client.free.A.paypay_gateway), title="💰 売上")
+    await _run_op(ia, "sales", title="💰 売上")
 
 
 async def _pause(ia):
@@ -416,9 +419,7 @@ async def _refresh(ia):
 
 def _status(key):
     async def run(ia):
-        await _thinking(ia)
-        n = await ia.client.set_support_status(key)
-        await _send(ia, f"対応状況を {support.status_line(key)} にしました（{n}件の表示を更新）。")
+        await _run_op(ia, "support_status", {"key": key})
     return run
 
 
@@ -437,10 +438,7 @@ async def _verify_mode(ia):
 
 
 async def _state(ia):
-    await _thinking(ia)
-    from discord_free import maclink
-    text = await asyncio.to_thread(state_text, ia.client)
-    await _send(ia, text + "\n" + maclink.status_text(), title="🩺 Kyash・AI・Bot の状態")
+    await _run_op(ia, "state")
 
 
 ACTIONS = {"jobs": _jobs, "recent": _recent, "sales": _sales, "pause": _pause, "today": _today, "lookup": _lookup,
@@ -1144,8 +1142,7 @@ ACTIONS["notify_here"] = _notify_here
 
 # ---- 📈 日報・🤖 AIの原価・🎰 くじの履歴・🛟 安全に再起動（2026-12-01）
 async def _report(ia):
-    await _thinking(ia)
-    await _send(ia, await asyncio.to_thread(ia.client.report_now), title=f"📈 きょうの日報（{core.today()}・いままで）")
+    await _run_op(ia, "report", title=f"📈 きょうの日報（{core.today()}・いままで）")
 
 
 async def _aicost(ia):

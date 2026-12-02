@@ -2480,6 +2480,117 @@ class PayPayOps(unittest.TestCase):
         self.assertIn("成立しません", e.exception.message)
 
 
+class OpsRegistry(unittest.TestCase):
+    """操作の台帳（opsreg）：Discord と VPS が同じ中身を呼ぶ。引数の確かめ・二段構え・監査・一覧。"""
+
+    def setUp(self):
+        from types import SimpleNamespace
+
+        from discord_free import support as S
+        self.st = S.Settings(os.path.join(tempfile.mkdtemp(), "s.json"))
+        self.refreshed = []
+
+        async def refresh(kinds=None):
+            self.refreshed.append(kinds)
+            return 1
+        self.bot = SimpleNamespace(settings=self.st, refresh_panels=refresh)
+
+    def test_catalog_is_plain_data(self):
+        import json
+
+        from discord_free import opsreg as R
+        cat = R.catalog()
+        names = {c["name"] for c in cat}
+        self.assertTrue({"jobs", "recent", "sales", "report", "state", "pause_set", "support_status", "coupon_free"} <= names)
+        json.dumps(cat)                                                    # VPS に送れる形（関数や秘密を含まない）
+        pause = next(c for c in cat if c["name"] == "pause_set")
+        self.assertEqual(pause["kind"], "change")
+        self.assertEqual([x[0] for x in pause["args"][0]["choices"]], list(core.GAMES))
+
+    def test_args_are_checked(self):
+        import asyncio
+
+        from discord_free import opsreg as R
+        r = asyncio.run(R.call(self.bot, "coupon_free", {"days": "999"}))
+        self.assertFalse(r["ok"])
+        self.assertIn("1〜365", r["text"])
+        r = asyncio.run(R.call(self.bot, "pause_set", {"game": "zzz", "state": "stop"}))
+        self.assertIn("選び方", r["text"])
+        r = asyncio.run(R.call(self.bot, "nope"))
+        self.assertIn("ありません", r["text"])
+
+    def test_money_and_console_need_two_step(self):
+        import asyncio
+
+        from discord_free import console as C
+        from discord_free import opsreg as R
+        ran = []
+
+        async def run(bot, a):
+            ran.append(a)
+            return "送りました"
+        R.op("t_money", "テスト送金", "paypay", "money")(run)
+        try:
+            r = asyncio.run(R.call(self.bot, "t_money"))
+            self.assertFalse(r["ok"])
+            self.assertIn("二段構え", r["text"])                             # 設定が無ければ実行しない
+            C.set_pin(self.st, "tn-shop-2026")
+            secret = C.totp_begin(self.st)
+            C.totp_activate(self.st, C.totp_code(secret, int(time.time() // 30)))
+            r = asyncio.run(R.call(self.bot, "t_money", pin="tn-shop-2026", code="000000"))
+            self.assertFalse(r["ok"])                                       # 6桁がまちがい
+            self.assertEqual(ran, [])
+            with patch.object(C, "audit") as audit:
+                r = asyncio.run(R.call(self.bot, "t_money", pin="tn-shop-2026",
+                                       code=C.totp_code(secret, int(time.time() // 30) + 1), who=7, via="vps"))   # 登録に使ったコードは使い回せない
+            self.assertTrue(r["ok"])
+            self.assertEqual(len(ran), 1)
+            self.assertIn("[vps]", audit.call_args[0][1])                     # どこから操作したかを監査に残す
+        finally:
+            R.REG.pop("t_money", None)
+
+    def test_pause_set_and_refresh(self):
+        import asyncio
+
+        import admin_ops
+        from discord_free import opsreg as R
+        state = {"shops": []}
+
+        def set_paused(shops, menus, message="", known_menus=()):
+            state["shops"] = list(shops)
+        with patch.object(admin_ops, "paused_shop", side_effect=lambda g: g in state["shops"]), \
+                patch.object(admin_ops, "paused_menus", return_value=[]), \
+                patch.object(admin_ops, "paused_message", return_value=""), \
+                patch.object(admin_ops, "set_paused", side_effect=set_paused), \
+                patch("discord_free.console.audit"):
+            r = asyncio.run(R.call(self.bot, "pause_set", {"game": "tsum", "state": "stop"}))
+            self.assertTrue(r["ok"])
+            self.assertEqual(state["shops"], ["tsum"])
+            asyncio.run(R.call(self.bot, "pause_set", {"game": "tsum", "state": "stop"}))
+            self.assertEqual(state["shops"], ["tsum"])                     # 2回止めても1つ
+            asyncio.run(R.call(self.bot, "pause_set", {"game": "tsum", "state": "open"}))
+            self.assertEqual(state["shops"], [])
+        self.assertIn("admin_orders", self.refreshed[0])                   # パネルも作り直す
+
+    def test_failure_is_reported_not_raised(self):
+        import asyncio
+
+        from discord_free import opsreg as R
+
+        async def boom(bot, a):
+            raise RuntimeError("こわれた")
+        R.op("t_boom", "テスト", "orders", "change")(boom)
+        try:
+            with patch("discord_free.console.audit") as audit:
+                r = asyncio.run(R.call(self.bot, "t_boom"))
+            self.assertFalse(r["ok"])
+            self.assertIn("こわれた", r["text"])
+            self.assertIn("失敗", audit.call_args[0][1])
+            self.assertEqual(self.refreshed, [])
+        finally:
+            R.REG.pop("t_boom", None)
+
+
 class NyankoFlow(unittest.TestCase):
     def test_summary_and_buttons(self):
         import asyncio
