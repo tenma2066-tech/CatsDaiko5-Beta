@@ -372,18 +372,35 @@ def scan_guard(settings, yen: int, now: float | None = None) -> str:  # noqa: AR
 async def scan_resolve(text: str) -> str:
     """貼られた文字列から支払いリンク（https://qr.paypay.ne.jp/…）を求める。
     まず文字列の中を見て（scan_code_url）、無ければ購入後のリダイレクトを実際にたどる。見つからなければ ""。"""
+    return (await scan_resolve_full(text))["code"]
+
+
+async def scan_resolve_full(text: str) -> dict:
+    """scan_resolve と同じだが、辿った道のりも返す。戻り値 {"code", "chain", "via"}。
+    via は "直接"（文字列の中にあった）か "リダイレクト"（辿って見つけた）。"""
     code = scan_code_url(text)
     if code:
-        return code
+        return {"code": code, "chain": [], "via": "直接"}
     t = str(text or "").strip()
     if t.lower().startswith("https://"):   # リダイレクトで飛ぶ購入後リンクは、辿って探す（お金は動かない）
-        return await G.resolve_payment_link(t)
-    return ""
+        r = await G.resolve_payment_link(t)
+        return {"code": r.get("code") or "", "chain": r.get("chain") or [], "via": "リダイレクト"}
+    return {"code": "", "chain": [], "via": "直接"}
+
+
+def _pick(d: dict, *keys):
+    """辞書から、最初に中身のあるキーの値を返す。"""
+    for k in keys:
+        v = d.get(k)
+        if v not in (None, "", {}, []):
+            return v
+    return None
 
 
 async def scan_info(code_url: str) -> dict:
-    """お店のQRの中身を読む（お金は動かない）。金額・店ID・支払いに要る値を返す。"""
-    code = await scan_resolve(code_url)
+    """お店のQRの中身を読む（お金は動かない）。金額・店・支払いに要る値のほか、分かる限りの情報を返す。"""
+    r = await scan_resolve_full(code_url)
+    code, chain, via = r["code"], r["chain"], r["via"]
     if not code:
         raise OpError("PayPay の支払いリンクが見つかりませんでした"
                       "（…webcashier?code=https://qr.paypay.ne.jp/… か、その QR の URL、購入後に飛ぶリンクを貼ってください）。")
@@ -404,9 +421,48 @@ async def scan_info(code_url: str) -> dict:
     code_val = str(ci.get("code") or "")
     if not (pmid and merchant_id and code_val):
         raise OpError("支払いに必要な情報を読み取れませんでした（PayPay の応答の形が変わった可能性）。PayPay アプリで行ってください。")
-    store = str(mi.get("merchantName") or mi.get("storeName") or mi.get("name") or "")[:60]
+    store = str(_pick(mi, "merchantName", "storeName", "name", "displayName") or "")[:60]
+    # 分かる範囲の「色々」な情報。キー名は PayPay の応答しだいなので、ありそうな候補から拾う。
+    known = {"amount", "merchantInfo", "merchantOrderId", "code"}
     return {"amount": amount, "merchant_id": merchant_id, "merchant_order_id": str(ci.get("merchantOrderId") or ""),
-            "code": code_val, "payment_method_id": pmid, "store": store}
+            "code": code_val, "payment_method_id": pmid, "store": store,
+            "resolved_url": code, "chain": chain, "via": via,
+            "store_id": str(_pick(mi, "storeId", "storeCode") or ""),
+            "merchant_name_full": str(_pick(mi, "merchantName", "storeName", "name") or ""),
+            "currency": str(_pick(ci, "currency") or "JPY"),
+            "note": str(_pick(ci, "orderDescription", "note", "message", "memo") or ""),
+            "expiry": _pick(ci, "expiryDate", "expiresAt", "expireDate", "validUntil"),
+            "pay_method_label": str(_pick(pm, "displayName", "name", "methodName") or "PayPay残高（WALLET）"),
+            "extra_keys": sorted(k for k in ci.keys() if k not in known)}
+
+
+def scan_detail_text(info: dict, *, header: str = "") -> str:
+    """支払いリンクの中身を、分かる限り詳しく1枚に。確認（払う前）と、払ったあとの両方で使う。"""
+    def short(u: str, n: int = 90) -> str:
+        u = str(u or "")
+        return u if len(u) <= n else u[:n - 1] + "…"
+    lines = []
+    if header:
+        lines.append(header)
+    lines.append(f"🏪 お店：**{info.get('store') or '（店名不明）'}**")
+    lines.append(f"💴 金額：**{int(info['amount']):,}円**（{info.get('currency', 'JPY')}）")
+    label = "↪️ リダイレクト先" if info.get("via") == "リダイレクト" else "🔗 支払いリンク"
+    lines.append(f"{label}：{short(info.get('resolved_url'))}")
+    chain = info.get("chain") or []
+    if chain:   # どこを経由して辿り着いたか（購入後リンクのとき）
+        lines.append("🧭 たどった道のり：\n" + "\n".join(f"　{i + 1}. {short(h, 80)}" for i, h in enumerate(chain[:6])))
+    lines.append(f"🧾 支払い方法：{info.get('pay_method_label') or 'PayPay残高'}")
+    if info.get("note"):
+        lines.append(f"📝 メモ：{info['note'][:100]}")
+    if info.get("expiry"):
+        lines.append(f"⏰ 期限：{info['expiry']}")
+    lines.append(f"🆔 加盟店ID：`{info.get('merchant_id') or '—'}`"
+                 + (f"　店舗ID：`{info['store_id']}`" if info.get("store_id") else ""))
+    lines.append(f"🧩 注文番号：`{info.get('merchant_order_id') or '—'}`")
+    lines.append(f"🔑 コード：`{info.get('code') or '—'}`")
+    if info.get("extra_keys"):   # まだ表に出していない、取れている項目（あれば教えてもらって足せる）
+        lines.append("ほかに取れた項目：" + "、".join(info["extra_keys"][:12]))
+    return "\n".join(lines)
 
 
 async def scan_pay(info: dict) -> dict:

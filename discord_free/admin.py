@@ -2125,13 +2125,12 @@ class ScanModal(AuthModal):
         over = ppops.scan_guard(st, int(info["amount"]))
         if over:
             return await _send(ia, f"⛔ {over}")
-        store = info["store"] or "（店名不明）"
         if ppops.scan(st)["dry"]:
-            return await _send(ia, f"🧪 **確認だけモードです（払っていません）**\n"
-                                   f"お店：**{store}**\n金額：**{int(info['amount']):,}円**\n\n"
-                                   "この内容で良ければ「🔀 支払いリンクの設定」で「本番」にして、もう一度どうぞ。")
-        await _send(ia, f"⚠️ **{store}** に **{int(info['amount']):,}円** を PayPay で支払います。"
-                        "**すぐに支払われ、取り消せません。** よろしいですか？", view=ScanConfirm(info))
+            body = ppops.scan_detail_text(info, header="🧪 **確認だけモードです（まだ払っていません）**")
+            return await _send(ia, body + "\n\nこの内容で良ければ「🔀 支払いリンクの設定」で「本番」にして、もう一度どうぞ。",
+                               title="🧪 支払いリンクの中身（確認だけ）")
+        body = ppops.scan_detail_text(info, header="⚠️ この内容で支払います。**すぐに支払われ、取り消せません。**")
+        await _send(ia, body + "\n\nよろしいですか？", title="💠 支払いの確認", view=ScanConfirm(info))
 
 
 class ScanConfirm(discord.ui.View):

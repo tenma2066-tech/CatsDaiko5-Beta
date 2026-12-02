@@ -2254,10 +2254,12 @@ class PayPayOps(unittest.TestCase):
 
         async def follow(url, max_hops=6):
             called.append(url)
-            return qr
+            return {"code": qr, "chain": ["302 https://pay.example.com/y"]}
         with patch.object(O.G, "resolve_payment_link", side_effect=follow):
             self.assertEqual(asyncio.run(O.scan_resolve("https://shop.example.com/buy/abc123")), qr)
-        self.assertEqual(called, ["https://shop.example.com/buy/abc123"])
+            full = asyncio.run(O.scan_resolve_full("https://shop.example.com/buy/abc123"))
+        self.assertEqual(called, ["https://shop.example.com/buy/abc123", "https://shop.example.com/buy/abc123"])
+        self.assertEqual((full["code"], full["via"], full["chain"]), (qr, "リダイレクト", ["302 https://pay.example.com/y"]))
         # 文字列の中に直接あれば、ネットには行かない
         with patch.object(O.G, "resolve_payment_link", side_effect=AssertionError("辿ってはいけない")):
             self.assertEqual(asyncio.run(O.scan_resolve("お店 " + qr)), qr)
@@ -2275,6 +2277,7 @@ class PayPayOps(unittest.TestCase):
             def __init__(self, location, url):
                 self.headers = {"Location": location} if location else {}
                 self.url = url
+                self.status = 302 if location else 200
 
             async def __aenter__(self):
                 return self
@@ -2300,16 +2303,20 @@ class PayPayOps(unittest.TestCase):
         hops = {"https://shop.example.com/x": ("https://pay.example.com/y", "https://shop.example.com/x"),
                 "https://pay.example.com/y": ("paypay://payment?link_key=" + qr, "https://pay.example.com/y")}
         with patch.object(G, "_session", lambda *a, **k: _Sess(hops)):
-            self.assertEqual(asyncio.run(G.resolve_payment_link("https://shop.example.com/x")), qr)
+            r = asyncio.run(G.resolve_payment_link("https://shop.example.com/x"))
+        self.assertEqual(r["code"], qr)
+        self.assertEqual(len(r["chain"]), 2)                                  # 2回ぶんの道のりを返す
+        self.assertTrue(r["chain"][0].startswith("302 https://pay.example.com/y"))
+        self.assertIn(qr, r["chain"][1])
         # リダイレクトせず、最終ページの URL に code= で入っている場合も拾う
         with patch.object(G, "_session", lambda *a, **k: _Sess({"https://redir.example.com/z": (None, "https://www.paypay.ne.jp/app/webcashier?code=" + qr)})):
-            self.assertEqual(asyncio.run(G.resolve_payment_link("https://redir.example.com/z")), qr)
+            self.assertEqual(asyncio.run(G.resolve_payment_link("https://redir.example.com/z"))["code"], qr)
         # どこにも支払いリンクが無ければ空（辿り先が堂々巡りでも止まる）
         with patch.object(G, "_session", lambda *a, **k: _Sess({"https://a.example.com/": ("https://a.example.com/", "https://a.example.com/")})):
-            self.assertEqual(asyncio.run(G.resolve_payment_link("https://a.example.com/")), "")
+            self.assertEqual(asyncio.run(G.resolve_payment_link("https://a.example.com/"))["code"], "")
         # http（非https）や独自スキームは辿らない
         with patch.object(G, "_session", lambda *a, **k: _Sess({})):
-            self.assertEqual(asyncio.run(G.resolve_payment_link("http://shop.example.com/x")), "")
+            self.assertEqual(asyncio.run(G.resolve_payment_link("http://shop.example.com/x"))["code"], "")
 
     def test_scan_switch_and_guard(self):
         from discord_free import ppops as O
