@@ -2109,16 +2109,17 @@ class ScanModal(AuthModal):
         st = ia.client.settings
         if not ppops.scan(st)["on"]:
             return await _send(ia, "⛔ 支払いリンクでの支払いは、いまオフです。「🔀 支払いリンクの設定」でオンにしてください。")
-        code = ppops.scan_code_url(str(self.url.value))
-        if not code:
+        text = str(self.url.value)
+        # 文字列の中に支払いリンクが無く、辿れる https URL でもなければ、ここで弾く（ネットに行く前の速いチェック）。
+        if not ppops.scan_code_url(text) and not text.strip().lower().startswith("https://"):
             return await _send(ia, "⚠️ PayPay の支払いリンクが見つかりませんでした。"
-                                   "`…webcashier?code=https://qr.paypay.ne.jp/…` の形か、その QR の URL を貼ってください。")
+                                   "`…webcashier?code=https://qr.paypay.ne.jp/…` の形・その QR の URL・購入後に飛ぶリンクのどれかを貼ってください。")
         ok, why = self.auth(ia)
         if not ok:
             return await _con_fail(ia, why)
         await ia.response.defer(ephemeral=True, thinking=True)
         try:
-            info = await ppops.scan_info(code)
+            info = await ppops.scan_info(text)
         except ppops.OpError as exc:
             return await _send(ia, f"⚠️ {exc.message}")
         over = ppops.scan_guard(st, int(info["amount"]))

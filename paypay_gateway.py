@@ -19,7 +19,7 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
 import aiohttp
@@ -648,6 +648,41 @@ async def mobile_get_raw(full_url: str):
     （params は空にして update_query を通さない）。戻り値は (HTTPステータス, 本文)。"""
     from yarl import URL
     return await _mobile_get(URL(full_url, encoded=True), {})
+
+
+_QR_LINK_RE = re.compile(r"https://qr\.paypay\.ne\.jp/[A-Za-z0-9._~-]{6,64}", re.I)
+
+
+async def resolve_payment_link(url: str, max_hops: int = 6) -> str:
+    """貼られたリンク（購入後にリダイレクトするもの等）が qr.paypay.ne.jp を直接含まないとき、
+    https のリダイレクトを辿って、最終的な PayPay 支払いリンク（https://qr.paypay.ne.jp/…）を探す。
+    ・辿るのは https だけ・最大 max_hops 回・本文は読まない（URL と Location だけ見る）。
+    ・出口プロキシ（住宅IP）があればそれを通す。見つからなければ ""。お金は動かない。"""
+    from yarl import URL
+    cur = str(url or "").strip()
+    seen: set[str] = set()
+    try:
+        async with _session(timeout=aiohttp.ClientTimeout(total=12, sock_connect=6)) as session:
+            for _ in range(max(1, max_hops)):
+                m = _QR_LINK_RE.search(unquote(cur))     # いまの URL（符号化されていても）に支払いリンクが入っていれば、それ
+                if m:
+                    return m.group(0)
+                if not cur.lower().startswith("https://") or cur in seen:
+                    return ""                            # これ以上は辿れない（http・独自スキーム・堂々巡り）
+                seen.add(cur)
+                try:
+                    async with session.get(cur, allow_redirects=False, headers={"User-Agent": USER_AGENT}) as r:
+                        loc = r.headers.get("Location")
+                        final = str(r.url)
+                except (aiohttp.ClientError, asyncio.TimeoutError):
+                    return ""
+                if not loc:                              # リダイレクトされなかった → 最終 URL の中を最後に一度見る
+                    m = _QR_LINK_RE.search(unquote(final))
+                    return m.group(0) if m else ""
+                cur = str(URL(final).join(URL(loc)))     # 相対 Location も絶対 URL に直す
+    except Exception:  # noqa: BLE001  ネットワーク系はすべて「見つからなかった」に倒す（お金は動かない読み取りのため）
+        return ""
+    return ""
 
 
 async def create_billing_link(amount: int) -> dict:

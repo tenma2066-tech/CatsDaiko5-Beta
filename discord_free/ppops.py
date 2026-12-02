@@ -20,6 +20,7 @@ import json
 import re
 import time
 import uuid
+from urllib.parse import unquote
 
 import paypay_gateway as G
 
@@ -325,17 +326,23 @@ _QR_BARE_RE = re.compile(r"[A-Za-z0-9._~-]{6,64}\Z")
 
 
 def scan_code_url(text: str) -> str:
-    """貼られた文字列から、お店のQRのURL（https://qr.paypay.ne.jp/…）を取り出す。見つからなければ ""。
-    webcashier の code= パラメータ・本文中の qr.paypay.ne.jp リンク・コードだけ、のどれでも受ける。"""
-    t = str(text or "").strip()
-    m = re.search(r"[?&]code=(https://qr\.paypay\.ne\.jp/[A-Za-z0-9._~-]{6,64})", t)
-    if m:
-        return m.group(1)
-    m = _QR_URL_RE.search(t)
-    if m:
-        return m.group(0)
-    if _QR_BARE_RE.fullmatch(t):
-        return "https://qr.paypay.ne.jp/" + t
+    """貼られた文字列から、お店のQRのURL（https://qr.paypay.ne.jp/…）を取り出す（ネットは使わない）。
+    webcashier の code=・link_key=・paypay:// の中・符号化（%3A%2F%2F）・本文中のリンク・コードだけ、のどれでも受ける。
+    実際にリダイレクトして飛ぶ購入後リンクは scan_info が別途たどる。見つからなければ ""。"""
+    raw = str(text or "").strip()
+    # %3A%2F%2F → :// のような符号化を、変わらなくなるまで数回ほどく（二重符号化のリンクもある）。
+    t = raw
+    for _ in range(3):
+        d = unquote(t)
+        if d == t:
+            break
+        t = d
+    for s in (t, raw):
+        m = _QR_URL_RE.search(s)       # 本文・各パラメータ値のどこに入っていても拾う（code=・link_key=・paypay:// 内も含む）
+        if m:
+            return m.group(0)
+    if _QR_BARE_RE.fullmatch(raw):
+        return "https://qr.paypay.ne.jp/" + raw
     return ""
 
 
@@ -364,11 +371,24 @@ def scan_guard(settings, yen: int, now: float | None = None) -> str:
     return check_limit(settings, yen, now)
 
 
+async def scan_resolve(text: str) -> str:
+    """貼られた文字列から支払いリンク（https://qr.paypay.ne.jp/…）を求める。
+    まず文字列の中を見て（scan_code_url）、無ければ購入後のリダイレクトを実際にたどる。見つからなければ ""。"""
+    code = scan_code_url(text)
+    if code:
+        return code
+    t = str(text or "").strip()
+    if t.lower().startswith("https://"):   # リダイレクトで飛ぶ購入後リンクは、辿って探す（お金は動かない）
+        return await G.resolve_payment_link(t)
+    return ""
+
+
 async def scan_info(code_url: str) -> dict:
     """お店のQRの中身を読む（お金は動かない）。金額・店ID・支払いに要る値を返す。"""
-    code = scan_code_url(code_url)
+    code = await scan_resolve(code_url)
     if not code:
-        raise OpError("PayPay の支払いリンク（…webcashier?code=https://qr.paypay.ne.jp/… か、その QR の URL）を貼ってください。")
+        raise OpError("PayPay の支払いリンクが見つかりませんでした"
+                      "（…webcashier?code=https://qr.paypay.ne.jp/… か、その QR の URL、購入後に飛ぶリンクを貼ってください）。")
     full = f"{SCAN_INFO}?code={code}&payPayLang=ja&isScannedFromFile=false"
     try:
         status, res = await G.mobile_get_raw(full)
