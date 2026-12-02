@@ -2126,6 +2126,16 @@ class ScanModal(AuthModal):
         over = ppops.scan_guard(st, int(info["amount"]))
         if over:
             return await _send(ia, f"⛔ {over}")
+        try:   # 中身を Mac のログに残す（リポジトリ外。支払いが断られたとき、何が違うかを確かめる材料）
+            print("pp scan info:", json.dumps(info.pop("raw", None), ensure_ascii=False)[:6000], flush=True)
+        except Exception:  # noqa: BLE001
+            pass
+        try:   # 残高が足りるかを、払う前に見せる（読めなくても先へ進める）
+            bal = await paypay_gateway.mobile_balance_detail()
+            if bal.get("ok") and isinstance(bal.get("balance"), int):
+                info["balance"] = bal["balance"]
+        except Exception:  # noqa: BLE001
+            pass
         if ppops.scan(st)["dry"]:
             body = ppops.scan_detail_text(info, header="🧪 **確認だけモードです（まだ払っていません）**")
             return await _send(ia, body + "\n\nこの内容で良ければ「🔀 支払いリンクの設定」で「本番」にして、もう一度どうぞ。",
@@ -2194,8 +2204,7 @@ async def _scan_execute(ia, info: dict, agree: bool) -> None:
             tail = "\n\n『同じような支払い』等の確認のようです。下の「同意して払う」で、もう一度試せます（まだ支払われていません）。"
             view = ScanAgree(info)
         else:
-            tail = ("\n\nこのままでは通りません（アプリ側での確認が要る種類のようです）。"
-                    "PayPay アプリを開いて、この支払いを行ってください。中身が分かるよう、上の『PayPay の表示』を教えてもらえれば調整します。")
+            tail = "\n\n同意して進める種類の確認ではなく、PayPay 側が断っています。残高・時間をおいての再試行を確かめてください。"
             view = None
         try:   # 中身を Mac のログに残す（リポジトリ外。次に同じことが起きたとき、何を求められたかを確かめられる）
             print("pp scan halfsheet:", json.dumps(hs.raw, ensure_ascii=False)[:3000], flush=True)

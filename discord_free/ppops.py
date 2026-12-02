@@ -471,7 +471,7 @@ async def scan_info(code_url: str) -> dict:
     known = {"amount", "merchantInfo", "merchantOrderId", "code"}
     return {"amount": amount, "merchant_id": merchant_id, "merchant_order_id": str(ci.get("merchantOrderId") or ""),
             "code": code_val, "payment_method_id": pmid, "store": store,
-            "resolved_url": code, "chain": chain, "via": via, "return_url": return_url,
+            "resolved_url": code, "chain": chain, "via": via, "return_url": return_url, "raw": res,
             "store_id": str(_pick(mi, "storeId", "storeCode") or ""),
             "merchant_name_full": str(_pick(mi, "merchantName", "storeName", "name") or ""),
             "currency": str(_pick(ci, "currency") or "JPY"),
@@ -497,6 +497,10 @@ def scan_detail_text(info: dict, *, header: str = "") -> str:
     else:
         lines.append("🔙 購入後の戻り先：PayPay の応答・リンクに見当たりません（下の『ほかに取れた項目』に名前があれば教えてください）")
     lines.append(f"🧾 支払い方法：{info.get('pay_method_label') or 'PayPay残高'}")
+    bal = info.get("balance")
+    if isinstance(bal, int):
+        short_by = int(info["amount"]) - bal
+        lines.append(f"👛 いまの残高：**{bal:,}円**" + (f"　⚠️ **{short_by:,}円 足りません**（このままでは払えません）" if short_by > 0 else "（足ります）"))
     if info.get("note"):
         lines.append(f"📝 メモ：{info['note'][:100]}")
     if info.get("expiry"):
@@ -544,12 +548,14 @@ def _sheet_texts(obj, _budget: int = 400) -> list[str]:
 
 def scan_error_detail(res: dict) -> dict:
     """S9999（ハーフシート）の中身をできるだけ読む。PayPay の表示文・応答の項目名・『同意で通りそうか』を返す。"""
-    payload = res.get("payload") if isinstance(res, dict) else {}
-    texts = _sheet_texts(payload if isinstance(payload, dict) else {})
-    keys = sorted(payload.keys()) if isinstance(payload, dict) else []
-    blob = (" ".join(texts) + " " + " ".join(keys) + " " + _msg(res)).lower()
-    can_agree = any(w in blob for w in ("similar", "同じ", "続け", "いつも", "agree", "もう一度"))
-    return {"texts": texts, "keys": keys, "can_agree": can_agree}
+    # 表示文は payload のほか error.displayErrorResponse に入ることがある（2026-12-02 実機：title・description・buttonList）。
+    body = {k: v for k, v in res.items() if k != "header"} if isinstance(res, dict) else {}
+    texts = _sheet_texts(body)
+    keys = sorted(k2 for v in body.values() if isinstance(v, dict) for k2 in v.keys())
+    blob = (" ".join(texts) + " " + " ".join(keys)).lower()
+    can_agree = any(w in blob for w in ("similar", "同じ", "続け", "agree"))
+    err = body.get("error") if isinstance(body.get("error"), dict) else {}
+    return {"texts": texts, "keys": keys, "can_agree": can_agree, "code": str(err.get("backendResultCode") or "")}
 
 
 async def scan_pay(info: dict, agree: bool = False) -> dict:
@@ -567,7 +573,9 @@ async def scan_pay(info: dict, agree: bool = False) -> dict:
             detail += "\nPayPay の表示：\n" + "\n".join(f"・{t}" for t in d["texts"])
         if d["keys"]:
             detail += "\n（応答の項目：" + "、".join(d["keys"][:15]) + "）"
-        raise HalfSheetError("PayPay が追加の確認を求めました（S9999：ハーフシート）。この支払いはまだ成立していません。",
+        head = ("PayPay が追加の確認を求めました（S9999）。この支払いはまだ成立していません。" if d["can_agree"] else
+                f"PayPay が支払いを断りました（S9999{'・' + d['code'] if d['code'] else ''}）。支払いは成立していません。")
+        raise HalfSheetError(head,
                              detail=detail, can_agree=d["can_agree"] and not agree, raw=res)
     p = _check(status, res, "支払い")
     pi = p.get("paymentInfo") or {}

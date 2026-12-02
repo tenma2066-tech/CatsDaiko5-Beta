@@ -2411,9 +2411,8 @@ class PayPayOps(unittest.TestCase):
             with self.assertRaises(O.HalfSheetError) as e:
                 asyncio.run(O.scan_pay(info))
         self.assertFalse(bodies[0]["agreeSimilarTransactionFlag"])          # 1回目は同意なし
-        self.assertIn("ハーフシート", e.exception.message)
+        self.assertIn("追加の確認", e.exception.message)
         self.assertIn("同じようなお支払い", e.exception.detail)              # 文面を拾って見せる
-        self.assertIn("halfSheet", e.exception.detail)                      # 応答の項目名も
         self.assertTrue(e.exception.can_agree)                              # 「同じ」系なので同意で再試行できる
 
         # 同意して再送すると agreeSimilarTransactionFlag が True
@@ -2431,6 +2430,21 @@ class PayPayOps(unittest.TestCase):
             with self.assertRaises(O.HalfSheetError) as e3:
                 asyncio.run(O.scan_pay(info))
         self.assertFalse(e3.exception.can_agree)
+
+        # 実機の形（2026-12-02）：error.displayErrorResponse に「支払いできませんでした」。断りなので同意ボタンは出さない
+        async def refused(url, params, body):
+            return 200, {"header": {"resultCode": "S9999", "resultMessage": "Specific Error with half sheet"},
+                         "error": {"backendResultCode": "01652076", "displayErrorResponse": {
+                             "title": "支払いできませんでした", "description": "時間を空けて再度お試しください",
+                             "buttonList": [{"actionType": "CLOSE", "title": "閉じる"}]}}}
+        with patch.object(O.G, "_mobile_post", side_effect=refused):
+            with self.assertRaises(O.HalfSheetError) as e4:
+                asyncio.run(O.scan_pay(info))
+        self.assertFalse(e4.exception.can_agree)
+        self.assertIn("断りました", e4.exception.message)
+        self.assertIn("01652076", e4.exception.message)
+        self.assertIn("支払いできませんでした", e4.exception.detail)
+        self.assertIn("足りません", O.scan_detail_text({**info, "balance": 100}))   # 残高不足は払う前に見せる
 
     def test_scan_bad_responses(self):
         import asyncio
