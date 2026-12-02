@@ -152,6 +152,11 @@ class CredStore:
         except Exception:  # noqa: BLE001
             return None
 
+    def count(self) -> int:
+        """預かっている件数（＝作業待ち）。中身は開けない。"""
+        with self._lock:
+            return len(self._d)
+
     def forget(self, ref: str) -> None:
         """代行が終わったら、引き継ぎ情報を消す（預かりっぱなしにしない）。"""
         with self._lock:

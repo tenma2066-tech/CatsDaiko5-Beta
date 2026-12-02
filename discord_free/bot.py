@@ -1154,6 +1154,12 @@ class StatusView(discord.ui.View):
 
 
 # ================================================================ ボット本体
+SETUP_LABELS = {"admin": "🛠 管理パネル（全部まとめて）", "ticket": "🎫 お問い合わせ（チケット）", "qa": "🤖 お問い合わせ（AIがすぐ答える）",
+                "ai": "💬 AIに相談（有料）", "shop": "🛒 購入（チケット・支援）", "kuji": "🎰 TNくじ", "psp": "🎌 プロスピ代行",
+                "record": "🏆 代行実績", "news": "📢 お知らせ", "status": "📡 対応状況の表示", "verify": "✅ 認証",
+                "recruit": "📣 管理者募集", "console": "🖥 Mac の遠隔操作（管理者だけのチャンネルに）"}
+
+
 class FreeBot(discord.Client):
     def __init__(self, free: core.Free, cfg, panels: core.PanelStore,
                  tickets: support.TicketStore, settings: support.Settings):
@@ -1345,6 +1351,24 @@ class FreeBot(discord.Client):
             await interaction.response.send_message(admin.section_text(kinds[0], self), view=admin.VIEWS[kinds[0]](), ephemeral=True)
             for kind in kinds[1:]:
                 await interaction.followup.send(admin.section_text(kind, self), view=admin.VIEWS[kind](), ephemeral=True)
+
+        # ---- /setup：パネルの設置を1つのコマンドにまとめたもの（種類を選ぶ）。中身は上の各コマンドをそのまま呼ぶ。
+        # 古い /xxx-setup は、しばらく残す（docs/PLAN_PANELS_VPS.md 計画1-4）。
+        setup_table = {"ticket": ticket_setup, "admin": admin_setup, "qa": qa_setup, "record": record_setup,
+                       "verify": verify_setup, "shop": buy_setup, "console": console_setup, "kuji": kuji_setup,
+                       "ai": ai_setup, "psp": psp_setup, "recruit": recruit_setup, "news": news_setup, "status": status_setup}
+        setup_names = [(g, f"{core.GAME_LABELS[g]}（代行の受付）") for g in core.GAMES] + list(SETUP_LABELS.items())
+
+        @self.tree.command(name="setup", description="パネルを、いまのチャンネルに置く（種類を選ぶ・管理者だけ）")
+        @app_commands.describe(kind="置くパネルの種類")
+        @app_commands.choices(kind=[app_commands.Choice(name=n[:100], value=v) for v, n in setup_names])
+        async def setup(interaction: discord.Interaction, kind: app_commands.Choice[str]):
+            if interaction.user.id not in self.cfg.owners:
+                return await interaction.response.send_message(DENIED, ephemeral=True)
+            v = kind.value
+            if v in core.GAMES:
+                return await free_setup.callback(interaction, app_commands.Choice(name=core.GAME_LABELS[v], value=v))
+            await setup_table[v].callback(interaction)
 
         if self.cfg.guild_id:
             guild = discord.Object(id=self.cfg.guild_id)
@@ -2235,7 +2259,7 @@ class FreeBot(discord.Client):
         label = psp_mod.product_label(product, laps)
         for o in self.cfg.owners:
             await self.dm(int(o), f"🎌 **プロスピ代行 作業待ち**：{label}" + who + f"\n{extra}\n"
-                          "🔑 引き継ぎ情報・▶️ 開始をDM・✅ 完了（管理パネル「🧾 注文」→「🎌 プロスピ作業待ち」からも）。", v)
+                          "🔑 引き継ぎ情報・▶️ 開始をDM・✅ 完了（管理パネル「🎌 プロスピ」→「🎌 作業待ち」からも）。", v)
 
     # ---- 🎰 TNくじ（くわしくは kuji.py。引くのはお店が入金を確認したとき）
     async def kuji_buy(self, interaction: discord.Interaction):
@@ -2592,6 +2616,15 @@ class FreeBot(discord.Client):
         await interaction.followup.send(f"👀 {n}件を既読にしました（相手のメッセージの印が {support.READ} に変わります）。" if n
                                         else "未読のメッセージはありません。", ephemeral=True)
 
+    async def ticket_who(self, interaction: discord.Interaction):
+        """チケットの中から、そのお客さんの状況・注文へ（管理者だけ）。"""
+        if interaction.user.id not in self.cfg.owners:
+            return await interaction.response.send_message("このボタンは管理者だけが使えます。", ephemeral=True)
+        uid = self.tickets.owner_of(interaction.channel_id)
+        if not uid:
+            return await interaction.response.send_message("このチケットのお客さんが分かりません。", ephemeral=True)
+        await admin.customer_card(interaction, int(uid))
+
     async def news_ping(self, title: str) -> int:
         """お知らせパネルのあるチャンネルで、全員に通知する（パネルの書き換えだけでは通知が飛ばないため）。
         前の通知メッセージは消して、1つだけ残す。戻り値は通知したチャンネルの数。"""
@@ -2672,7 +2705,7 @@ class FreeBot(discord.Client):
     async def gate(self, guild) -> str:
         skip = self.verify_channels()
         if not skip:
-            return "⚠️ 先に、認証用のチャンネルで `/verify-setup` を実行して認証パネルを置いてください（置かないと、だれも何も見えなくなります）。"
+            return "⚠️ 先に、認証用のチャンネルで `/setup`（✅ 認証）を実行して認証パネルを置いてください（置かないと、だれも何も見えなくなります）。"
         role = await support.ensure_role(guild, self.settings)
         changed, same, failed = await support.gate_all(guild, role, self.cfg.owners, skip | self.tickets.ids())
         self.settings.set("verify_gate", True)

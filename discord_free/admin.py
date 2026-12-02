@@ -51,6 +51,11 @@ def section_text(kind: str, bot) -> str:
                 + f"\n認証の方式：**{mode}**" + (f"\n通知チャンネル：<#{nc}>" if nc else "\n通知チャンネル：なし（異常は DM）"))
     if kind == "admin_paypay":
         return head + paypay_summary(bot.settings)
+    if kind == "admin_psp":
+        from discord_free import psp as P
+        first = P.stock_summary(bot.psp_stock.items()).splitlines()[0]
+        return (head + "プロスピ代行の作業待ち（手作業の代行）と、リセマラ垢の在庫。\n"
+                + f"🎌 作業待ち：**{bot.psp_creds.count()}件**　／　{first}")
     if kind == "admin_emergency":
         return head + EMERGENCY_TEXT
     if kind == "admin_prices":
@@ -86,9 +91,6 @@ class OrdersView(discord.ui.View):
         _btn(self, "📈 きょうの日報", "free:adm:report", "report", discord.ButtonStyle.primary, row=1)
         _btn(self, "🤖 AIの原価", "free:adm:aicost", "aicost", row=1)
         _btn(self, "🎰 くじの履歴", "free:adm:kujihist", "kujihist", row=1)
-        _btn(self, "🎌 プロスピ作業待ち", "free:adm:psp", "psp_wait", row=1)
-        _btn(self, "🎁 リセマラ垢を追加", "free:adm:psp:add", "psp_addstock", discord.ButtonStyle.success, row=2)
-        _btn(self, "📦 プロスピ在庫", "free:adm:psp:stock", "psp_stock", row=2)
 
 
 class UsersView(discord.ui.View):
@@ -260,7 +262,10 @@ class LookupModal(discord.ui.Modal, title="お客さんを調べる"):
     uid = discord.ui.TextInput(label="ユーザーID（右クリック／長押し →「IDをコピー」）", max_length=25)
 
     async def on_submit(self, interaction: discord.Interaction):
-        await _run_op(interaction, "lookup", {"user": str(self.uid.value)}, title="🔎 お客さんの状況")
+        raw = str(self.uid.value).strip().strip("<@!>")
+        if not raw.isdigit():
+            return await _send(interaction, "数字のユーザーIDを入れてください。")
+        await customer_card(interaction, int(raw))
 
 
 class ResetModal(discord.ui.Modal, title="無料をリセット"):
@@ -466,7 +471,8 @@ def money_summary() -> str:
     mn = "・".join(f"{SHOP_JA[g]} {v:,}円〜" for g, v in mins.items() if v) or "なし"
     off = payments.PAYPAY_OFF_PCT
     return "\n".join([f"🎁 無料：{core.free_rule()}", f"💳 Kyash 払いの割引：**{off}%引き**" if off else "💳 Kyash 払いの割引：なし",
-                      sale, f"🛒 最低購入額：{mn}"])
+                      sale, f"🛒 最低購入額：{mn}",
+                      f"🔻 PayPay の最低額：{core.PAYPAY_MIN:,}円（これ未満は Kyash だけ）" if core.PAYPAY_MIN > 0 else "🔻 PayPay の最低額：なし"])
 
 
 class PricesView(discord.ui.View):
@@ -478,6 +484,7 @@ class PricesView(discord.ui.View):
         _btn(self, "🛒 最低購入額", "free:adm:price:min", "price_min", row=1)
         _btn(self, "💳 Kyash払いの割引", "free:adm:price:off", "price_off", row=1)
         _btn(self, "🎁 無料のルール", "free:adm:price:free", "price_free", row=2)
+        _btn(self, "🔻 PayPayの最低額", "free:adm:pp:min", "pp_min", row=2)   # 最低額は、ここに1か所にまとめる（もとは 🟥 PayPay）
 
 
 class PriceEditView(discord.ui.View):
@@ -695,6 +702,34 @@ class OrderActionsView(discord.ui.View):
             b = discord.ui.Button(label=label, style=style)
             b.callback = self._mk(action, oid)
             self.add_item(b)
+        # ここから、その注文のお客さん・返金へ（パネルを行き来して ID を打ち直さずに済むように）
+        if o.get("user"):
+            c = discord.ui.Button(label="🔎 このお客さん", style=discord.ButtonStyle.primary, row=1)
+            c.callback = self._customer(int(o["user"]))
+            self.add_item(c)
+        if o.get("amount") and o.get("state") in ("paid", "done", "dead", "hold"):
+            r = discord.ui.Button(label=f"💸 返金の送金リンク（{int(o['amount']):,}円）", style=discord.ButtonStyle.danger, row=1)
+            r.callback = self._refund(int(o["amount"]))
+            self.add_item(r)
+
+    @staticmethod
+    def _customer(uid: int):
+        async def cb(ia: discord.Interaction):
+            if not _guard(ia):
+                return await ia.response.send_message(DENIED, ephemeral=True)
+            await customer_card(ia, uid)
+        return cb
+
+    @staticmethod
+    def _refund(yen: int):
+        async def cb(ia: discord.Interaction):
+            if not _guard(ia):
+                return await ia.response.send_message(DENIED, ephemeral=True)
+            why = _ops_ready(ia.client.settings)
+            if why:
+                return await _send(ia, "⚠️ " + why)
+            await ia.response.send_modal(MoneyModal("link", ia.client.settings, yen_default=yen))
+        return cb
 
     @staticmethod
     def _mk(action, oid):
@@ -711,6 +746,64 @@ class OrderActionsView(discord.ui.View):
 
 async def _order(ia):
     await _send(ia, "操作する注文を選んでください。", view=OrderPickView(ia.client))
+
+
+# ---- 👥 お客さんのカード：調べた結果から、その人の注文・無料のリセット・ブロックへ（注文・チケットからも開ける）
+async def customer_card(ia, uid: int) -> None:
+    from discord_free import opsreg
+    if not ia.response.is_done():
+        await _thinking(ia)
+    r = await opsreg.call(ia.client, "lookup", {"user": str(uid)}, who=ia.user.id)
+    await _send(ia, r["text"] if r["ok"] else "⚠️ " + r["text"], title="🔎 お客さんの状況" if r["ok"] else "",
+                view=CustomerView(ia.client, uid))
+
+
+class CustomerView(discord.ui.View):
+    """1人のお客さんについて、続けてできること。"""
+
+    def __init__(self, bot, uid: int):
+        super().__init__(timeout=900)
+        self.uid = uid
+        rows = bot.free.recent_orders(uid, 25)
+        if rows:
+            opts = []
+            for r in rows:
+                when = datetime.datetime.fromtimestamp(r["created"], core.JST).strftime("%m/%d %H:%M")
+                pay = "無料" if not r["amount"] else f"{r['amount']:,}円"
+                opts.append(discord.SelectOption(label=f"{when}｜{ORDER_STATES.get(r['state'], r['state'])}｜{pay}"[:100],
+                                                 description=(r["summary"] or "（内容なし）")[:100], value=r["order"]))
+            sel = discord.ui.Select(placeholder=f"🧾 この人の注文（{len(rows)}件）を開く", options=opts, row=0)
+
+            async def pick(ia: discord.Interaction):
+                if not _guard(ia):
+                    return await ia.response.send_message(DENIED, ephemeral=True)
+                await ia.response.send_message(embed=_order_embed(ia.client, sel.values[0]),
+                                               view=OrderActionsView(ia.client, sel.values[0]), ephemeral=True)
+            sel.callback = pick
+            self.add_item(sel)
+        blocked = uid in blocked_ids(bot)
+        for label, style, fn in (("♻️ 今日の無料をリセット", discord.ButtonStyle.secondary, self._reset),
+                                 ("✅ ブロックを解除" if blocked else "🚫 ブロックする",
+                                  discord.ButtonStyle.success if blocked else discord.ButtonStyle.danger, self._block(not blocked))):
+            b = discord.ui.Button(label=label, style=style, row=1)
+            b.callback = self._wrap(fn)
+            self.add_item(b)
+
+    @staticmethod
+    def _wrap(fn):
+        async def cb(ia):
+            if not _guard(ia):
+                return await ia.response.send_message(DENIED, ephemeral=True)
+            await fn(ia)
+        return cb
+
+    async def _reset(self, ia):
+        await _run_op(ia, "free_reset", {"user": str(self.uid)})
+
+    def _block(self, on: bool):
+        async def run(ia):
+            await _run_op(ia, "block_set", {"user": str(self.uid), "state": "block" if on else "unblock"})
+        return run
 
 
 ACTIONS["order"] = _order
@@ -737,7 +830,8 @@ def paypay_summary(settings=None) -> str:
             else "⛔ 受付：**オフ**（お客さんには PayPay を出していません）")
     off = payments.PAYPAY_OFF_PCT
     note = (f"\n💡 受付オン・接続ありのあいだは「Kyash 払いの割引（{off}%）」は自動で止まります（PayPay休止中の割引のため）。" if off else "")
-    low = f"\n🔻 PayPay の最低額：**{core.PAYPAY_MIN:,}円**（これ未満の注文は Kyash だけ）" if core.PAYPAY_MIN > 0 else "\n🔻 PayPay の最低額：なし"
+    low = ((f"\n🔻 PayPay の最低額：**{core.PAYPAY_MIN:,}円**（これ未満の注文は Kyash だけ）" if core.PAYPAY_MIN > 0 else "\n🔻 PayPay の最低額：なし")
+           + "（変えるのは「💴 料金・割引」）")
     sc = ppops.scan(settings) if settings is not None else None
     pay = "" if sc is None else ("\n💠 支払いリンクで払う：" + ("⛔ オフ" if not sc["on"] else "🧪 確認だけ" if sc["dry"] else "💰 **本番**（上限なし）"))
     return "\n".join([conn, recv]) + low + pay + note + "\n残高・取引は Mac から直接 PayPay に問い合わせます（お金は動きません）。"
@@ -768,7 +862,6 @@ class PayPayView(discord.ui.View):
         _btn(self, "🔑 PayPayに接続（ログイン）", "free:adm:pp:login", "pp_login", discord.ButtonStyle.primary, row=1)
         _btn(self, "🧪 請求リンクを作ってみる", "free:adm:pp:try", "pp_try", row=1)
         _btn(self, "💸 送金・出金・受け取り・明細", "free:adm:pp:ops", "pp_ops", discord.ButtonStyle.success, row=3)
-        _btn(self, "🔻 PayPayの最低額", "free:adm:pp:min", "pp_min", row=2)
         _btn(self, "✅ 受付をオン", "free:adm:pp:on", "pp_on", discord.ButtonStyle.success, row=2)
         _btn(self, "⛔ 受付をオフ", "free:adm:pp:off", "pp_off", discord.ButtonStyle.danger, row=2)
 
@@ -1179,6 +1272,18 @@ async def _emg_health(ia):
     await _run_op(ia, "mac_health", title="🖥 Mac の状態")
 
 
+class PspAdminView(discord.ui.View):
+    """🎌 プロスピ（管理）：作業待ち・在庫（もとは 🧾 注文・売上 の中。ボタンの custom_id はそのまま）。"""
+
+    def __init__(self):
+        super().__init__(timeout=None)
+        _btn(self, "🎌 作業待ち", "free:adm:psp", "psp_wait", discord.ButtonStyle.primary)
+        _btn(self, "📦 在庫", "free:adm:psp:stock", "psp_stock", discord.ButtonStyle.primary)
+        _btn(self, "🎁 リセマラ垢を追加", "free:adm:psp:add", "psp_addstock", discord.ButtonStyle.success)
+
+
+TITLES["admin_psp"] = "🎌 プロスピ"
+VIEWS["admin_psp"] = PspAdminView
 TITLES["admin_emergency"] = "🛟 緊急用"
 VIEWS["admin_emergency"] = EmergencyView
 ACTIONS.update({"emg_status": _emg_status, "emg_notice": _news_add, "emg_red": _status("closed"), "emg_tickets": _tickets,
@@ -1557,7 +1662,7 @@ async def _con_clean(ia):
         gone = await ch.purge(limit=500, check=lambda m: m.id not in keep and not m.pinned, bulk=True,
                               reason="TN SHOP: 遠隔操作のチャンネルを片付け")
     except discord.Forbidden:
-        return await _send(ia, "⚠️ メッセージを消す権限がありません（このチャンネルで `/console-setup` をもう一度打つと直ります）。")
+        return await _send(ia, "⚠️ メッセージを消す権限がありません（このチャンネルで `/setup`（Mac の遠隔操作）をもう一度打つと直ります）。")
     console.audit(ia.user.id, f"チャンネルを片付け（{len(gone)}件）")
     await _send(ia, f"🧹 {len(gone)}件のメッセージを消しました（パネルと、開いているコンソールの画面は残しています）。")
 
@@ -1682,10 +1787,11 @@ class MoneyModal(AuthModal):
     """金額（＋相手）と二段構え。kind：link（送金リンク）・send（直接送金）・payout（出金）。"""
     TITLES = {"link": "送金リンクを作る", "send": "PayPay ID に送金", "payout": "出金（PayPay銀行）"}
 
-    def __init__(self, kind: str, settings):
+    def __init__(self, kind: str, settings, yen_default: int | None = None):
         super().__init__(self.TITLES[kind], settings)
         self.kind = kind
-        self.yen = discord.ui.TextInput(label="金額（円）", max_length=7)
+        self.yen = discord.ui.TextInput(label="金額（円）", max_length=7,
+                                        default=str(yen_default) if yen_default else None)
         self.add_item(self.yen)
         self.extra = None
         if kind == "link":

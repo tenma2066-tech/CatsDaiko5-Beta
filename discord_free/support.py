@@ -252,6 +252,10 @@ class TicketControls(discord.ui.View):
     async def close(self, interaction: discord.Interaction, _b):
         await interaction.client.ticket_close(interaction)
 
+    @discord.ui.button(label="🔎 お客さんの情報（管理者）", style=discord.ButtonStyle.primary, custom_id="ticket:who")
+    async def who(self, interaction: discord.Interaction, _b):
+        await interaction.client.ticket_who(interaction)
+
 
 # ---------------------------------------------------------------- 認証（「認証済み」ロール）
 VERIFY_ROLE_NAME = "認証済み"

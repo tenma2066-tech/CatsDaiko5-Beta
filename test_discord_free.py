@@ -326,13 +326,14 @@ class TermsAndSupport(unittest.TestCase):
         from discord_free import support
 
         async def run():
-            client = SimpleNamespace(ticket_begin=AsyncMock(), ticket_close=AsyncMock(), ticket_seen_button=AsyncMock())
+            client = SimpleNamespace(ticket_begin=AsyncMock(), ticket_close=AsyncMock(), ticket_seen_button=AsyncMock(),
+                                     ticket_who=AsyncMock())
             ia = SimpleNamespace(client=client)
             await support.TicketPanel().children[0].callback(ia)
-            for btn in support.TicketControls().children:          # 👀 既読にする・🔒 閉じる
+            for btn in support.TicketControls().children:          # 👀 既読にする・🔒 閉じる・🔎 お客さんの情報
                 await btn.callback(ia)
             self.assertEqual((client.ticket_begin.await_count, client.ticket_close.await_count), (1, 1))
-            self.assertEqual(client.ticket_seen_button.await_count, 1)
+            self.assertEqual((client.ticket_seen_button.await_count, client.ticket_who.await_count), (1, 1))
         asyncio.run(run())
 
     def test_lock_keeps_bot_and_owner_writable(self):
@@ -424,14 +425,19 @@ class StatusAndAdmin(unittest.TestCase):
             fake.settings.set("verify_external", False)
             fake.settings.set("blocked", [])
             fake.free.store = SimpleNamespace(users_today=lambda: [])
-            ids = set()
+            from discord_free import psp as P
+            fake.psp_creds, fake.psp_stock = P.CredStore(None), P.StockStore(None)
+            ids, total = set(), 0
             for kind in core.ADMIN_KINDS:
                 text, view = await B.FreeBot.panel_content(fake, kind)
                 self.assertIn("管理者だけ", text)
                 ids |= {c.custom_id for c in view.children}
+                total += len(view.children)
             self.assertTrue({"free:admin:st:open", "free:admin:st:slow", "free:admin:st:closed", "free:admin:lock",
                              "free:admin:gate", "free:admin:ungate", "free:admin:jobs", "free:admin:today",
                              "free:admin:reset"} <= ids)                      # 前の1枚のボタンは全部4枚のどこかにある
+            self.assertTrue({"free:adm:psp", "free:adm:psp:add", "free:adm:psp:stock", "free:adm:pp:min"} <= ids)   # 並べ直しても消えない
+            self.assertEqual(len(ids), total)                                 # 同じボタンが2か所に無い
             text, view = await B.FreeBot.panel_content(fake, "tsum")
             self.assertIn("ツムツム", text)
         asyncio.run(run())
@@ -647,7 +653,7 @@ class Verify(unittest.TestCase):
         fake = SimpleNamespace(panels=SimpleNamespace(all=lambda: [(9, 90, "tsum")]))
         fake.verify_channels = lambda: B.FreeBot.verify_channels(fake)
         msg = asyncio.run(B.FreeBot.gate(fake, guild=None))
-        self.assertIn("/verify-setup", msg)                          # 認証パネルが無いと隠さない（全員が何も見えなくなるため）
+        self.assertIn("/setup", msg)                                 # 認証パネルが無いと隠さない（全員が何も見えなくなるため）
 
     def test_buttons_call_bot(self):
         import asyncio
@@ -2711,6 +2717,91 @@ class OpsRegistry(unittest.TestCase):
             R.REG.pop("t_boom", None)
 
 
+class CrossLinks(unittest.TestCase):
+    """パネル同士のつながり：注文 → お客さん・返金／お客さん → その人の注文・無料のリセット・ブロック。"""
+
+    def _bot(self, blocked=()):
+        from types import SimpleNamespace
+
+        from discord_free import support as S
+        st = S.Settings(os.path.join(tempfile.mkdtemp(), "s.json"))
+        st.set("blocked", list(blocked))
+        order = {"order": "O1", "state": "done", "amount": 1200, "user": U1, "created": time.time(), "summary": "ツム",
+                 "retry": False, "pay": "Kyash", "shop": "tsum", "product": "", "diag": "", "coupon_issued": ""}
+        free = SimpleNamespace(order=lambda oid: dict(order) if oid == "O1" else None,
+                               recent_orders=lambda uid=None, limit=10: [dict(order)] if uid in (None, U1) else [])
+        return SimpleNamespace(settings=st, free=free)
+
+    def test_order_links_to_customer_and_refund(self):
+        import asyncio
+
+        from discord_free import admin
+
+        async def run():
+            v = admin.OrderActionsView(self._bot(), "O1")
+            labels = [c.label for c in v.children]
+            self.assertIn("🔎 このお客さん", labels)
+            self.assertTrue(any(x.startswith("💸 返金の送金リンク（1,200円）") for x in labels))
+        asyncio.run(run())
+
+    def test_customer_card_links(self):
+        import asyncio
+
+        import discord
+
+        from discord_free import admin
+
+        async def run():
+            v = admin.CustomerView(self._bot(), U1)
+            sel = [c for c in v.children if isinstance(c, discord.ui.Select)]
+            self.assertEqual([o.value for o in sel[0].options], ["O1"])           # その人の注文を開ける
+            labels = [c.label for c in v.children if isinstance(c, discord.ui.Button)]
+            self.assertIn("🚫 ブロックする", labels)
+            v2 = admin.CustomerView(self._bot(blocked=[U1]), U1)
+            self.assertIn("✅ ブロックを解除", [c.label for c in v2.children if isinstance(c, discord.ui.Button)])
+        asyncio.run(run())
+
+
+class SetupCommand(unittest.TestCase):
+    """/setup：パネルの設置を1つにまとめたコマンド。登録に失敗するとボットが起動しないので、本物の登録を通して確かめる。"""
+
+    def test_setup_registers_and_dispatches(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from discord import app_commands
+
+        from discord_free import bot as B
+        from discord_free import support
+        tmp = tempfile.mkdtemp()
+
+        async def run():
+            with patch.dict(os.environ, {"PAYPAY_DATA_DIR": ""}):
+                bot = B.FreeBot(SimpleNamespace(), SimpleNamespace(guild_id=123, owners={OWNER}),
+                                core.PanelStore(os.path.join(tmp, "p.json")), support.TicketStore(os.path.join(tmp, "t.json")),
+                                support.Settings(os.path.join(tmp, "s.json")))
+            with patch.object(bot.tree, "sync", AsyncMock()), patch.object(bot.tree, "copy_global_to"):
+                await bot.setup_hook()
+            names = {c.name for c in bot.tree.get_commands()}
+            self.assertIn("setup", names)
+            self.assertIn("news-setup", names)                                    # 古いコマンドもしばらく残す
+            cmd = bot.tree.get_command("setup")
+            values = [c.value for c in cmd.parameters[0].choices]
+            self.assertEqual(len(values), len(set(values)))
+            self.assertLessEqual(len(values), 25)                                  # Discord の選択肢の上限
+            self.assertTrue(set(core.GAMES) <= set(values) and {"admin", "news", "psp", "console"} <= set(values))
+            bot.place_panel = AsyncMock()
+            ia = SimpleNamespace(user=SimpleNamespace(id=OWNER), response=SimpleNamespace(send_message=AsyncMock()))
+            await cmd.callback(ia, app_commands.Choice(name="お知らせ", value="news"))
+            self.assertEqual(bot.place_panel.await_args.args[1], "news")           # 中身は古いコマンドと同じ処理
+            out = SimpleNamespace(user=SimpleNamespace(id=U2), response=SimpleNamespace(send_message=AsyncMock()))
+            await cmd.callback(out, app_commands.Choice(name="お知らせ", value="news"))
+            self.assertEqual(bot.place_panel.await_count, 1)                       # 管理者以外は置けない
+            await bot.close()
+        asyncio.run(run())
+
+
 class NyankoFlow(unittest.TestCase):
     def test_summary_and_buttons(self):
         import asyncio
@@ -3386,7 +3477,7 @@ class Psp(unittest.TestCase):
 
         def ia(uid=OWNER, dm_ok=True):
             client = SimpleNamespace(cfg=SimpleNamespace(owners={OWNER}), psp_creds=creds,
-                                     dm=AsyncMock(return_value=dm_ok))
+                                     dm=AsyncMock(return_value=dm_ok), refresh_panels=AsyncMock())
             return SimpleNamespace(user=SimpleNamespace(id=uid), client=client,
                                    response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock(), is_done=lambda: False))
 

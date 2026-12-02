@@ -315,6 +315,21 @@ async def _lookup(bot, a):
     return await asyncio.to_thread(_admin().lookup_text, bot, _uid(a["user"]))
 
 
+@op("user_orders", "🧾 その人の注文", "users", args=(Arg("user", "ユーザーID", max_len=25),))
+async def _user_orders(bot, a):
+    uid = _uid(a["user"])
+    rows = await asyncio.to_thread(bot.free.recent_orders, uid, 15)
+    if not rows:
+        return f"<@{uid}> の注文はありません。"
+    ad = _admin()
+    out = []
+    for r in rows:
+        when = ad.datetime.datetime.fromtimestamp(r["created"], ad.core.JST).strftime("%m/%d %H:%M")
+        pay = "無料" if not r["amount"] else f"{r['amount']:,}円"
+        out.append(f"・{when}｜{ad.ORDER_STATES.get(r['state'], r['state'])}｜{pay}｜{(r['summary'] or '')[:40]}\n　注文番号 `{r['order']}`")
+    return f"<@{uid}> の注文（新しい順に{len(rows)}件）\n" + "\n".join(out)
+
+
 @op("free_reset", "♻️ 無料をリセット", "users", "change", args=(Arg("user", "ユーザーID", max_len=25),), refresh=("admin_users",))
 async def _free_reset(bot, a):
     uid = _uid(a["user"])
@@ -422,7 +437,7 @@ async def _news_add(bot, a):
     bot.settings.set("news", support.news_add(bot.settings.get("news") or [], a["title"], a["body"]))
     n = await bot.refresh_panels({"news"})
     if not n:
-        return "📢 お知らせを保存しました。まだお知らせパネルがありません。載せたいチャンネルで `/news-setup` を1回だけ実行してください。"
+        return "📢 お知らせを保存しました。まだお知らせパネルがありません。載せたいチャンネルで `/setup`（📢 お知らせ）を1回だけ実行してください。"
     pinged = await bot.news_ping(a["title"])
     return ("📢 お知らせを載せて、全員に通知しました（@everyone）。" if pinged
             else "📢 お知らせを載せました（⚠️ 通知は送れませんでした。ボットに「@everyone にメンション」の権限が要ります）。")
@@ -533,7 +548,7 @@ async def _free_rule_set(bot, a):
 
 def _panels_after_ppmin():
     from discord_free import core
-    return set(core.GAMES) | {"admin_paypay"}
+    return set(core.GAMES) | {"admin_paypay", "admin_prices"}
 
 
 @op("paypay_min_set", "🔻 PayPayの最低額", "money", "change",
@@ -866,7 +881,8 @@ async def _psp_start(bot, a):
     return "▶️ お客さんに開始の連絡を送りました。" if sent else "⚠️ お客さんがDMを閉じているため、連絡を送れませんでした。"
 
 
-@op("psp_done", "✅ プロスピ：完了にする（情報を消す）", "orders", "change", args=(Arg("ref", "受付番号", max_len=60),))
+@op("psp_done", "✅ プロスピ：完了にする（情報を消す）", "orders", "change", args=(Arg("ref", "受付番号", max_len=60),),
+    refresh=("admin_psp",))
 async def _psp_done(bot, a):
     from discord_free import psp as P
     c = await asyncio.to_thread(bot.psp_creds.get, a["ref"])   # 情報を消す前に、お客さんへ完了を知らせる
@@ -888,7 +904,7 @@ async def _psp_stock(bot, a):
     args=(Arg("rank", "ランク・内容", max_len=40), Arg("price", "値段（円）", "int", lo=1, hi=1000000),
           Arg("note", "メモ（お客さんにも見えます）", required=False, max_len=120),
           Arg("trans_cd", "引き継ぎコード（英数字8文字）", max_len=8), Arg("password", "引き継ぎパスワード", max_len=64)),
-    refresh=("psp",))
+    refresh=("psp", "admin_psp"))
 async def _psp_addstock(bot, a):
     from discord_free import psp as P
     if a["price"] > P.ACCT_MAX_PRICE:

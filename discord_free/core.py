@@ -108,7 +108,8 @@ class DailyStore:
             return [u for u, d in self._data.items() if d == today()]
 
 
-ADMIN_KINDS = ("admin_orders", "admin_users", "admin_server", "admin_info", "admin_prices", "admin_paypay", "admin_emergency")   # 管理パネル（同じチャンネルに4枚まとめて置く）
+ADMIN_KINDS = ("admin_orders", "admin_users", "admin_server", "admin_info", "admin_prices", "admin_paypay", "admin_psp",
+               "admin_emergency")   # 管理パネル（同じチャンネルにまとめて置く。足した種類は次の更新で自動で置かれる）
 PANEL_KINDS = GAMES + ("ticket", "admin", "status", "shop", "record", "verify", "qa", "news", "console", "ai", "kuji", "psp", "recruit") + ADMIN_KINDS   # "admin" は前の1枚（起動時に4枚へ置き換える）
 
 
