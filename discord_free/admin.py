@@ -50,7 +50,7 @@ def section_text(kind: str, bot) -> str:
         return (head + "チャンネルの書き込み・見え方と、パネルの更新。\nいま：" + ("・".join(on) if on else "どちらもオフ")
                 + f"\n認証の方式：**{mode}**" + (f"\n通知チャンネル：<#{nc}>" if nc else "\n通知チャンネル：なし（異常は DM）"))
     if kind == "admin_paypay":
-        return head + paypay_summary()
+        return head + paypay_summary(bot.settings)
     if kind == "admin_emergency":
         return head + EMERGENCY_TEXT
     if kind == "admin_prices":
@@ -788,7 +788,7 @@ def _ago(ts: int) -> str:
     return datetime.datetime.fromtimestamp(ts, core.JST).strftime("%m/%d %H:%M") if ts else "—"
 
 
-def paypay_summary() -> str:
+def paypay_summary(settings=None) -> str:
     """管理パネルの見出し：接続・受付・割引の関係（トークンそのものは出さない）。"""
     st = paypay_gateway.mobile_status()
     if st.get("connected"):
@@ -802,7 +802,9 @@ def paypay_summary() -> str:
     off = payments.PAYPAY_OFF_PCT
     note = (f"\n💡 受付オン・接続ありのあいだは「Kyash 払いの割引（{off}%）」は自動で止まります（PayPay休止中の割引のため）。" if off else "")
     low = f"\n🔻 PayPay の最低額：**{core.PAYPAY_MIN:,}円**（これ未満の注文は Kyash だけ）" if core.PAYPAY_MIN > 0 else "\n🔻 PayPay の最低額：なし"
-    return "\n".join([conn, recv]) + low + note + "\n残高・取引は Mac から直接 PayPay に問い合わせます（お金は動きません）。"
+    sc = ppops.scan(settings) if settings is not None else None
+    pay = "" if sc is None else ("\n💠 支払いリンクで払う：" + ("⛔ オフ" if not sc["on"] else "🧪 確認だけ" if sc["dry"] else "💰 **本番**（上限なし）"))
+    return "\n".join([conn, recv]) + low + pay + note + "\n残高・取引は Mac から直接 PayPay に問い合わせます（お金は動きません）。"
 
 
 def paypay_recent_text(limit: int = 15) -> str:
@@ -2036,7 +2038,8 @@ class LimitModal(AuthModal):
 
 async def _pp_ops(ia):
     await _send(ia, "💸 **PayPay の操作**（iPhone でログインせずに済むように）\n"
-                    "お金が出ていく操作（送金リンク・送金・出金）は、毎回 暗証番号＋iPhone の6桁 と確認が要ります。上限つき。",
+                    "お金が出ていく操作（送金リンク・送金・出金・支払いリンク）は、毎回 暗証番号＋iPhone の6桁 と確認が要ります。\n"
+                    "送金リンク・送金・出金は上限つき。支払いリンクは上限なし（「🔀 支払いリンクの設定」でオン/オフ・確認だけ/本番）。",
                 view=PPOpsView(ia.client.settings))
 
 
@@ -2083,6 +2086,7 @@ class ScanCfgView(discord.ui.View):
         await ia.response.edit_message(content=None, embed=discord.Embed(
             title="🔀 支払いリンクの設定", description=scan_cfg_text(ia.client.settings), color=0x5865F2),
             view=ScanCfgView(ia.client.settings))
+        await ia.client.refresh_panels({"admin_paypay"})   # 管理パネルの見出し（支払いリンクの状態）も合わせる
 
     async def _on(self, ia):
         await self._apply(ia, on=True, msg="オン")
@@ -2126,16 +2130,6 @@ class ScanModal(AuthModal):
         over = ppops.scan_guard(st, int(info["amount"]))
         if over:
             return await _send(ia, f"⛔ {over}")
-        try:   # 中身を Mac のログに残す（リポジトリ外。支払いが断られたとき、何が違うかを確かめる材料）
-            print("pp scan info:", json.dumps(info.pop("raw", None), ensure_ascii=False)[:6000], flush=True)
-        except Exception:  # noqa: BLE001
-            pass
-        try:   # 残高が足りるかを、払う前に見せる（読めなくても先へ進める）
-            bal = await paypay_gateway.mobile_balance_detail()
-            if bal.get("ok") and isinstance(bal.get("balance"), int):
-                info["balance"] = bal["balance"]
-        except Exception:  # noqa: BLE001
-            pass
         if ppops.scan(st)["dry"]:
             body = ppops.scan_detail_text(info, header="🧪 **確認だけモードです（まだ払っていません）**")
             return await _send(ia, body + "\n\nこの内容で良ければ「🔀 支払いリンクの設定」で「本番」にして、もう一度どうぞ。",

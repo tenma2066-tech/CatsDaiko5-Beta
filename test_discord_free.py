@@ -2329,6 +2329,10 @@ class PayPayOps(unittest.TestCase):
         self.assertIn("読み取れ", O.scan_guard(self.st, 0))                 # 金額が読めないときだけ止める
         O.set_scan(self.st, dry=False)
         self.assertEqual(O.scan(self.st), {"on": True, "dry": False})
+        from discord_free import admin
+        with patch.object(admin.paypay_gateway, "mobile_status", return_value={"connected": False}):
+            self.assertIn("支払いリンクで払う：💰 **本番**", admin.paypay_summary(self.st))   # 管理パネルの見出しにも状態を出す
+            self.assertNotIn("支払いリンク", admin.paypay_summary())
 
     def test_scan_info_and_pay(self):
         import asyncio
@@ -2338,7 +2342,8 @@ class PayPayOps(unittest.TestCase):
         info_res = {"header": {"resultCode": "S0000"}, "payload": {
             "codeInfo": {"dynamicCodeInfo": {"amount": 1200, "merchantOrderId": "MO-1", "code": "CODE-1",
                                              "merchantInfo": {"merchantId": "M-1", "name": "にゃんこ商店", "storeId": "S-1", "stickerId": "T-1"}}},
-            "paymentMethodInfo": {"paymentMethodIdString": "PM-1"}}}
+            "paymentMethodInfo": {"paymentMethodIdString": "PM-1",
+                                  "walletInfo": {"walletSummary": {"totalBalanceInfo": {"balance": 3000}}}}}}
 
         async def get_raw(full):
             assert "code=" + qr in full and "isScannedFromFile=false" in full
@@ -2347,6 +2352,8 @@ class PayPayOps(unittest.TestCase):
             info = asyncio.run(O.scan_info(qr))
         self.assertEqual(info["amount"], 1200)
         self.assertEqual(info["store"], "にゃんこ商店")
+        self.assertEqual(info["balance"], 3000)                              # 残高は同じ応答から読む（別に問い合わせない）
+        self.assertIn("足ります", O.scan_detail_text(info))
         self.assertEqual((info["merchant_id"], info["code"], info["payment_method_id"]), ("M-1", "CODE-1", "PM-1"))
 
         bodies = []

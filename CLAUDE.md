@@ -25,6 +25,7 @@
     詳細は §16 と、この Mac の Claude の記憶 project-prospi-daiko。
   - お金：無料期間は終了（`free_max=0`・すべて有料）。支払いは **Kyash**（Mac 接続済み）。
     **PayPay（請求リンク方式）も導入済み**：管理パネル「🟥 PayPay」でログイン・受付オン/オフ（接続済み・受付はオーナーの判断）。残高はポイント抜き表示。
+    **💠 支払いリンクで払う**（お店の PayPay 支払いリンクを Discord から払う・管理者専用・上限なし・スイッチは `pp_scan`）も実機で成功済み。`docs/DISCORD_FREE.md`。
   - 常駐：**無人起動**（2026-11-30〜。ログインしなくても動く）。LaunchDaemon `com.tnshop.boot.{netguard,tor,shop,claude}`。
     **ボットの再起動は `touch ~/catsdaiko-host/restart.request`**（安全再起動：実行中・入金確認中の注文が終わるのを待ち、ボットが
     `os._exit` で自分を終了→launchd が15秒で起動し直す。2026-12-01 実地確認済み。pkill で自分を殺すと取りこぼすため自己終了方式）。

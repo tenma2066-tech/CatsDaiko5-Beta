@@ -5,12 +5,14 @@
 - 出金（PayPay銀行だけ。PayPaython-mobile と同じ形。ほかの銀行は未対応）
 - もらった送金リンクの受け取り（中身を確かめてから受け取る）
 - 明細（取引の一覧・詳しい中身・CSV）
+- 支払いリンクで払う（お店の PayPay 支払いリンク＝ORDER_QR を、iPhone で読む代わりに Mac から払う。scan_*）
 
 お金が出ていく操作（送金リンク・送金・出金）の守り：
 - 遠隔操作と同じ二段構え（暗証番号＋iPhone の6桁）。管理者だけ。毎回「本当に？」の確認。
 - 上限：1回 LIMIT_ONCE 円・1日 LIMIT_DAY 円（3つの合計）。設定 `pp_limits` で変えられる（変えるのにも二段構え）。
 - やったことは全部、監査ログ・通知チャンネル・管理者の DM に残す。秘密（トークン）は出さない。
 - PayPay が「詐欺の疑い（S4002）」などで止めたときは、自動で押し切らない（そのまま知らせる）。
+- 支払いリンクだけは上限なし（オーナーの指示）。代わりにスイッチ2つ（機能オン/オフ・確認だけ/本番）と、払う前の中身の表示で守る。
 """
 from __future__ import annotations
 
@@ -464,23 +466,24 @@ async def scan_info(code_url: str) -> dict:
     code_val = str(ci.get("code") or "")
     if not (pmid and merchant_id and code_val):
         raise OpError("支払いに必要な情報を読み取れませんでした（PayPay の応答の形が変わった可能性）。PayPay アプリで行ってください。")
-    store = str(_pick(mi, "merchantName", "storeName", "name", "displayName") or "")[:60]
+    store = str(_pick(mi, "name", "merchantName", "storeName", "displayName") or "")[:60]
+    # 残高（ポイント込みで支払いに使える額）は同じ応答に入っている。別に問い合わせない。
+    ws = ((pm.get("walletInfo") or {}).get("walletSummary") or {})
+    bal = (ws.get("totalBalanceInfo") or {}).get("balance")
     # 購入後にショップへ戻されるURL（戻り先）。応答のどこか、または貼られた元リンクのパラメータから探す。
     return_url = _deep_return_url(p) or _return_url_in_text(code_url)
     # 分かる範囲の「色々」な情報。キー名は PayPay の応答しだいなので、ありそうな候補から拾う。
-    known = {"amount", "merchantInfo", "merchantOrderId", "code"}
     return {"amount": amount, "merchant_id": merchant_id, "merchant_order_id": str(ci.get("merchantOrderId") or ""),
             "code": code_val, "payment_method_id": pmid, "store": store,
-            "resolved_url": code, "chain": chain, "via": via, "return_url": return_url, "raw": res,
+            "resolved_url": code, "chain": chain, "via": via, "return_url": return_url,
+            "balance": bal if isinstance(bal, int) else None,
             "store_id": str(_pick(mi, "storeId", "storeCode") or ""), "sticker_id": str(mi.get("stickerId") or ""),
             "code_type": str((p.get("codeInfo") or {}).get("codeType") or ""),
-            "merchant_name_full": str(_pick(mi, "merchantName", "storeName", "name") or ""),
             "currency": str(_pick(ci, "currency") or "JPY"),
             "note": str(_pick(ci, "orderDescription", "note", "message", "memo") or ""),
             "expiry": _pick(ci, "expiredAt", "expiryDate", "expiresAt", "expireDate", "validUntil"),
             "expires_in": ci.get("expirationCountDownInSeconds") if isinstance(ci.get("expirationCountDownInSeconds"), int) else None,
-            "pay_method_label": str(_pick(pm, "displayName", "name", "methodName") or "PayPay残高（WALLET）"),
-            "extra_keys": sorted(k for k in ci.keys() if k not in known)}
+            "pay_method_label": "PayPay残高"}
 
 
 def scan_detail_text(info: dict, *, header: str = "") -> str:
@@ -497,7 +500,7 @@ def scan_detail_text(info: dict, *, header: str = "") -> str:
     if info.get("return_url"):
         lines.append(f"🔙 購入後の戻り先（ショップに戻るURL）：{short(info['return_url'], 140)}")
     else:
-        lines.append("🔙 購入後の戻り先：PayPay の応答・リンクに見当たりません（下の『ほかに取れた項目』に名前があれば教えてください）")
+        lines.append("🔙 購入後の戻り先：なし（このリンクには設定されていません）")
     lines.append(f"🧾 支払い方法：{info.get('pay_method_label') or 'PayPay残高'}")
     bal = info.get("balance")
     if isinstance(bal, int):
@@ -517,8 +520,6 @@ def scan_detail_text(info: dict, *, header: str = "") -> str:
     chain = info.get("chain") or []
     if chain:   # 貼ったリンクが別URLから辿り着いた場合の経路（戻り先ではなく、払う前の解決の道のり）
         lines.append("🧭 リンクを辿った経路：\n" + "\n".join(f"　{i + 1}. {short(h, 80)}" for i, h in enumerate(chain[:6])))
-    if info.get("extra_keys"):   # まだ表に出していない、取れている項目（あれば教えてもらって足せる）
-        lines.append("ほかに取れた項目：" + "、".join(info["extra_keys"][:12]))
     return "\n".join(lines)
 
 

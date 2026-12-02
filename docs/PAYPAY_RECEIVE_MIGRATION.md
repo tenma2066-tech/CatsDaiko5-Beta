@@ -286,6 +286,14 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-12-02（💠 支払いリンク：仕上げ（まわりとの統合））
+- 実機で支払い成功・お店側の注文完了まで確認できたので、調査用の仮の作りを片づけて、まわりとそろえた。
+- 残高は getBarcodeInfo の応答（walletSummary.totalBalanceInfo）から読み、別の問い合わせをやめた。調査用の生ログ（残高を含む）と
+  「ほかに取れた項目」の表示をやめた（断られたときの生の応答だけ残す）。店名は実機の `merchantInfo.name` を先に見る。
+- 「🟥 PayPay」パネルの見出しに支払いリンクの状態（オフ／確認だけ／本番）を出し、設定を変えたらパネルも更新。
+  「💸 PayPay の操作」の説明に支払いリンクを追記。`docs/DISCORD_FREE.md`・`CLAUDE.md`・`ppops.py` の冒頭に使い方を記載。
+- 主なファイル：`discord_free/ppops.py`・`discord_free/admin.py`・`docs/DISCORD_FREE.md`・`CLAUDE.md`・テスト。
+
 ### 2026-12-02（💠 支払いリンク：S9999「ハーフシート」を扱う）
 - 追記3（同日）：getBarcodeInfo の実機の形を確認（`codeType=ORDER_QR`・`dynamicCodeInfo.merchantInfo{name, storeId, stickerId}`・
   `orderDescription`・`redirectUrl`（＝購入後の戻り先）・`expiredAt`・`expirationCountDownInSeconds`（リンクは約5分で切れる））。残高は足りていた。
