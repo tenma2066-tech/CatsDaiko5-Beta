@@ -18,7 +18,8 @@ for c in python3.12 python3 python; do
   fi
 done
 if [ -z "$PY" ]; then
-  echo "Python 3.12 以上が見つかりません。Codex の環境設定で Python 3.12 を選んでください。" >&2
+  echo "Python 3.12 以上が見つかりません（このお店のコードは 3.12 が要ります）。" >&2
+  echo "AGENTS.md の「インターネットが無くて入れられなかったら」と同じ手順で進め、PR にその旨を書いてください。" >&2
   exit 1
 fi
 echo "使う Python: $($PY --version)"
