@@ -44,7 +44,7 @@
 4. 設置コマンドを `/setup`（種類を選ぶ）1つに。古いコマンドは1回分残してから消す。
 - 注意：ボタンの custom_id はなるべく変えない（置いてあるパネルが反応しなくなる。起動時の作り直しで直るが、念のため）。
 
-### 計画2：VPS の新しい管理画面
+### 計画2：VPS の新しい管理画面 ✅ 2026-12-02（main `299500a`）
 1. ✅ 下調べ：VPS の実行中・入金確認中の注文は0件（/api/state）。今の `main` にタグ `vps-old-admin-2026-12-02` を付けた（戻すときはこれ）。
 2. Mac 側（`discord-free`）：heartbeat に売上のまとめ（日ごと・ゲームごと・支払い方法ごと・最近の注文＝注文番号と送金者）を足す。
    VPS からの伝言（操作）を受け取り、台帳の操作だけを実行し、結果を次の heartbeat で返す。伝言は MAC_LINK_TOKEN で署名を確かめる。最初はスイッチでオフ。
@@ -57,9 +57,11 @@
    ✅ 2026-12-02 デプロイ済み（main `7bc9daa`）：まず `/admin2` に置いた（古い /admin は残したまま）。`admin_link.py`・`admin_v2.py`・
    `templates/admin2.html`。worktree のブランチは `vps-admin-v2`（main に fast-forward で push）。worktree の `.venv` は discord-free の .venv へのリンク、
    テストは `tools/run_tests.sh`（main にも入れた）。
-4. オンにして1回試す（ブラウザで操作 → Discord に反映）。← 🔶 オーナーの確認待ち（2026-12-02）
-5. 古い管理画面を削除（`templates/admin.html`・`static/admin.js`・約60の操作と、それだけが使っていた VPS での PayPay・Kyash 接続など）。
-   **残す**：Mac の見張り（`mac_watch.py`）・バックアップの受け取り口・緊急用ボット・移転のお知らせ・ヘルスチェック。
+4. ✅ オンにして1回試す（ブラウザで操作 → Discord に反映）。2026-12-02 オーナーが /admin2 で確認して OK。
+5. ✅ 2026-12-02 削除して、新しい画面を /admin に（/admin2 は転送）。テストは消した機能の分を消し、残る機能の分は書き直した。
+   （もとの予定：古い管理画面を削除（`templates/admin.html`・`static/admin.js`・約60の操作と、それだけが使っていた VPS での PayPay・Kyash 接続など）。
+   **残す**：Mac の見張り（`mac_watch.py`）・バックアップの受け取り口・緊急用ボット・移転のお知らせ・ヘルスチェック。）
+   ほかに残したもの：ログインの仕組み・`_admin_change_order`（古い Discord 注文ボット discord_shop が使う）。戻すときはタグ `vps-old-admin-2026-12-02`。
 
 ## 記録
 - 各段階の変更は `docs/PAYPAY_RECEIVE_MIGRATION.md` §16 に残す。終わった段階はこのファイルに ✅ を付ける。
