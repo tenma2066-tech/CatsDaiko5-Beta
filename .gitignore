@@ -4,3 +4,6 @@ tsum_engine/tsum_debug.log
 *.log
 tsum_engine/tsum_gs_fulldump.json
 hunt/data/
+
+# 手元の venv（Mac では discord-free の作業ツリーの .venv を指す）
+.venv

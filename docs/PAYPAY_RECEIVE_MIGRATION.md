@@ -286,6 +286,17 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-12-02（VPS：新しい管理画面 /admin2〔売上表・Discord と同じ操作〕／Mac とのやり取り）
+- 依頼「VPS で売上表と、Discord でもできる操作をできるように。今までの管理メニューは全部削除」。計画は discord-free の `docs/PLAN_PANELS_VPS.md`。
+  これは1回目（足すだけ）。古い /admin はまだ残す。オーナーが /admin2 を試して良ければ、2回目で古い管理画面を消して /admin をこちらにする。
+  戻すとき用のタグ：`vps-old-admin-2026-12-02`（このデプロイの前の main）。
+- `admin_link.py`（新規）：Mac の1分ごとの heartbeat（`mac_watch.heartbeat`）の "admin" で、売上のまとめ・操作の一覧・結果を受け取り、
+  応答の "admin" で頼む操作（MAC_LINK_TOKEN の HMAC で署名）を返す。ack が来るまで送り直し、10分で取り消し。暗証番号・6桁は受け取られた時点で消す。
+- `admin_v2.py`＋`templates/admin2.html`（新規）：ログインは今と同じ（パスコード→2段階認証）。売上（今日・7日・30日・最近の注文＝注文番号と送金者・日ごと・CSV）、
+  操作（Mac から届いた一覧で入力欄を作る。お金・遠隔操作は遠隔操作の暗証番号＋iPhone の6桁）、結果（自動で更新）、設定（2段階認証）。
+- `tools/run_tests.sh` を discord-free から持ってきた（Mac で main のテストを安全に回すため）。`.gitignore` に `.venv`。
+- 主なファイル：`admin_link.py`・`admin_v2.py`・`templates/admin2.html`・`mac_watch.py`・`app.py`（blueprint の登録）・`test_admin_v2.py`。
+
 ### 2026-12-01（VPS：緊急用ボット・見張りの不具合の修正〔Discord 関連の総点検〕）
 - 管理者がチケットを作れなかった（`emg:ticket:modal` が管理者の操作の分岐に先に入っていた）→ 順番を直した。
 - 知らせを送っているあいだに Mac が戻ると、緊急用ボットが後から入って同じトークンで2つつながることがあった → 入る直前にもう一度確かめる。

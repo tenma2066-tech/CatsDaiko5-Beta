@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>管理｜{{ shop }}</title>
+<style>
+:root{--ink:#1f2328;--sub:#59636e;--line:#d1d9e0;--bg:#f6f8fa;--card:#fff;--pri:#1f6feb;--ok:#1a7f37;--ng:#cf222e;--warn:#9a6700}
+*{box-sizing:border-box}body{margin:0;font:15px/1.6 -apple-system,BlinkMacSystemFont,"Hiragino Sans",sans-serif;color:var(--ink);background:var(--bg)}
+header{background:#24292f;color:#fff;padding:10px 14px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+header b{font-size:16px}header form{margin:0}
+.wrap{max-width:960px;margin:0 auto;padding:12px}
+.tabs{display:flex;gap:6px;overflow-x:auto;margin:8px 0 12px}.tabs a{flex:0 0 auto;padding:8px 12px;border-radius:999px;background:#fff;border:1px solid var(--line);color:var(--ink);text-decoration:none}
+.tabs a.on{background:var(--pri);color:#fff;border-color:var(--pri)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:12px}
+h2{font-size:16px;margin:0 0 8px}.sub{color:var(--sub);font-size:13px}
+.stat{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.stat div{background:var(--bg);border-radius:8px;padding:8px}.stat b{display:block;font-size:18px}
+table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:6px 4px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+th{color:var(--sub);font-weight:600;white-space:nowrap}td.n{text-align:right;white-space:nowrap}.scroll{overflow-x:auto}
+code{font-size:12px;word-break:break-all}
+label{display:block;font-size:13px;color:var(--sub);margin-top:6px}
+input,select,textarea{width:100%;font:inherit;padding:8px;border:1px solid var(--line);border-radius:8px;background:#fff}
+.btn{display:inline-block;font:inherit;padding:8px 14px;border-radius:8px;border:1px solid var(--line);background:#fff;color:var(--ink);cursor:pointer}
+.btn.pri{background:var(--pri);color:#fff;border-color:var(--pri)}.btn.ng{background:var(--ng);color:#fff;border-color:var(--ng)}.btn.full{width:100%;margin-top:8px}
+details{border:1px solid var(--line);border-radius:8px;margin:6px 0;background:#fff}summary{padding:8px 10px;cursor:pointer;font-weight:600}
+details .in{padding:0 10px 10px}
+.tag{display:inline-block;font-size:11px;padding:1px 6px;border-radius:999px;background:var(--bg);color:var(--sub);margin-left:4px}
+.tag.money,.tag.console{background:#ffebe9;color:var(--ng)}
+.msg{background:#fff8c5;border:1px solid #d4a72c;border-radius:8px;padding:8px 10px;margin-bottom:12px;white-space:pre-wrap}
+.res{white-space:pre-wrap;background:var(--bg);border-radius:8px;padding:8px;font-size:13px;margin-top:6px}
+.ok{color:var(--ok)}.ng{color:var(--ng)}.warn{color:var(--warn)}
+</style></head><body>
+<header><b>🛠 {{ shop }} 管理</b>{% if not login %}<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="logout"><button class="btn">ログアウト</button></form>{% endif %}</header>
+<div class="wrap">
+{% if msg %}<div class="msg">{{ msg }}</div>{% endif %}
+
+{% if login %}
+<div class="card"><h2>ログイン</h2>
+{% if waiting %}
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="unlock_2fa">
+<label for="c">認証アプリの6桁</label><input id="c" name="code" inputmode="numeric" maxlength="7" autocomplete="one-time-code" required autofocus>
+<button class="btn pri full">入る</button></form>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="unlock_cancel"><button class="btn full">やめる</button></form>
+{% else %}
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="unlock">
+<label for="p">管理者パスコード</label><input id="p" name="passcode" type="password" autocomplete="current-password" required autofocus>
+<button class="btn pri full">次へ</button></form>
+{% endif %}</div>
+
+{% else %}
+<div class="card">
+{% if mac.alive and mac.on %}<span class="ok">🟢 Mac のボットとつながっています</span>
+{% elif mac.alive %}<span class="warn">🟡 Mac は動いていますが、この画面とのつながりがオフです</span><div class="sub">Discord の管理パネル「🛡 サーバー」→「🌐 VPS の管理画面（つなぐ・止める）」でオンにしてください。</div>
+{% else %}<span class="ng">🔴 Mac のボットから連絡がありません</span><div class="sub">最後の連絡：{{ when(mac.seen) }}。Mac が止まっている間は、操作は届きません（10分で取り消し）。</div>{% endif %}
+<div class="sub">売上の更新：{{ when(sales.at) }}（5分ごと）</div>
+</div>
+<nav class="tabs">{% for k, v in tabs %}<a href="{{ base }}?tab={{ k }}" class="{{ 'on' if tab == k }}">{{ v }}</a>{% endfor %}</nav>
+
+{% if tab == "sales" %}
+<div class="card"><h2>💰 売上</h2>
+<div class="stat"><div>今日<b>{{ "{:,}".format(sales.today.yen) }}円</b><span class="sub">{{ sales.today.paid }}件・無料{{ sales.today.free }}</span></div>
+<div>7日間<b>{{ "{:,}".format(sales.week.yen) }}円</b><span class="sub">{{ sales.week.paid }}件</span></div>
+<div>30日間<b>{{ "{:,}".format(sales.month.yen) }}円</b><span class="sub">{{ sales.month.paid }}件</span></div></div>
+<p class="sub">支払い済み・実行中・完了の注文を数えています（日本時間）。<a href="{{ base }}/sales.csv">CSV で保存</a></p></div>
+<div class="card"><h2>最近の注文</h2><div class="scroll"><table>
+<tr><th>日時</th><th>注文番号</th><th>部門・内容</th><th>金額</th><th>支払い</th><th>送金者</th><th>状態</th></tr>
+{% for o in sales.orders[:100] %}<tr><td>{{ when(o.at) }}</td><td><code>{{ o.order }}</code></td><td>{{ o.shop }}<div class="sub">{{ o.summary }}</div></td>
+<td class="n">{{ "{:,}".format(o.amount) }}円</td><td>{{ o.method }}</td><td>{{ o.sender or "—" }}</td><td>{{ o.state_ja or o.state }}</td></tr>
+{% else %}<tr><td colspan="7" class="sub">まだ届いていません（Mac とつながると5分以内に出ます）。</td></tr>{% endfor %}
+</table></div></div>
+<div class="card"><h2>日ごと</h2><div class="scroll"><table>
+<tr><th>日付</th><th>売上</th><th>件数</th><th>無料</th><th>部門</th><th>支払い方法</th></tr>
+{% for d in sales.days %}{% if d.yen or d.free %}<tr><td>{{ d.day[5:] }}</td><td class="n">{{ "{:,}".format(d.yen) }}円</td><td class="n">{{ d.paid }}</td><td class="n">{{ d.free }}</td>
+<td>{% for k, v in d.shop.items() %}{{ k }} {{ "{:,}".format(v) }}円<br>{% endfor %}</td><td>{% for k, v in d.method.items() %}{{ k }} {{ "{:,}".format(v) }}円<br>{% endfor %}</td></tr>{% endif %}{% endfor %}
+</table></div></div>
+
+{% elif tab == "ops" %}
+<div class="card"><h2>🛠 操作</h2><p class="sub">Discord の管理パネルと同じ操作です。押すと Mac のボットが実行して、「📜 結果」に返ってきます（ふつう10秒〜1分）。
+赤い印（お金・遠隔操作）は、Discord と同じ遠隔操作の暗証番号と iPhone の6桁が要ります。</p></div>
+{% for g, ops in groups.items() %}<div class="card"><h2>{{ g }}</h2>
+{% for o in ops %}<details><summary>{{ o.label }}<span class="tag {{ o.kind }}">{{ kind_ja.get(o.kind, o.kind) }}</span>{% if o.auth %}<span class="tag money">二段構え</span>{% endif %}</summary><div class="in">
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="op"><input type="hidden" name="op" value="{{ o.name }}">
+{% for a in o.args %}<label>{{ a.label }}{% if not a.required %}（任意）{% endif %}</label>
+{% if a.kind == "choice" %}<select name="arg_{{ a.name }}">{% if not a.required %}<option value="">（変えない）</option>{% endif %}{% for c in a.choices %}<option value="{{ c[0] }}">{{ c[1] }}</option>{% endfor %}</select>
+{% elif a.kind == "int" %}<input name="arg_{{ a.name }}" inputmode="numeric" {% if a.required %}required{% endif %}>
+{% elif a.name in ("password",) %}<input name="arg_{{ a.name }}" type="password" autocomplete="off" {% if a.required %}required{% endif %}>
+{% else %}<input name="arg_{{ a.name }}" autocomplete="off" {% if a.required %}required{% endif %}>{% endif %}{% endfor %}
+{% if o.auth %}<label>遠隔操作の暗証番号</label><input name="pin" type="password" autocomplete="off" required>
+<label>iPhone の6桁</label><input name="code" inputmode="numeric" maxlength="7" autocomplete="one-time-code" required>{% endif %}
+<button class="btn {{ 'ng' if o.kind in ('money', 'console') else 'pri' }} full" {% if o.kind in ('money', 'console', 'change') %}data-confirm="「{{ o.label }}」を実行します。よろしいですか？"{% endif %}>{{ '実行する' if o.kind != 'view' else '見る' }}</button>
+</form></div></details>{% endfor %}</div>
+{% else %}<div class="card sub">操作の一覧がまだ届いていません（Mac とつながると出ます）。</div>{% endfor %}
+
+{% elif tab == "log" %}
+<div class="card"><h2>📜 結果</h2><p class="sub">新しい順。実行中のものは自動で更新します。</p></div>
+{% for c in cmds %}<div class="card" id="c-{{ c.id }}" data-cmd="{{ c.id }}" data-status="{{ c.status }}">
+<b>{{ c.label }}</b> <span class="sub">{{ when(c.ts) }}</span>
+{% if c.shown %}<div class="sub">{{ c.shown }}</div>{% endif %}
+<div class="st">{% if c.status == "done" %}<span class="{{ 'ok' if c.ok else 'ng' }}">{{ '✅ 成功' if c.ok else '⚠️ うまくいきませんでした' }}</span>
+{% elif c.status == "lost" %}<span class="ng">⚠️ Mac に届きませんでした</span>{% elif c.status == "running" %}<span class="warn">⚙️ Mac が実行中…</span>
+{% else %}<span class="warn">⏳ Mac に送るのを待っています…</span>{% endif %}</div>
+{% if c.result %}<div class="res">{{ c.result }}</div>{% endif %}</div>
+{% else %}<div class="card sub">まだありません。</div>{% endfor %}
+
+{% elif tab == "settings" %}
+<div class="card"><h2>管理画面の2段階認証</h2>
+{% if tfa.on %}<p class="ok">有効です（ログインのときに、パスコードのあと6桁を入れます）。</p>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="tfa_disable">
+<label>無効にするなら、いまの6桁</label><input name="code" inputmode="numeric" maxlength="7" required><button class="btn full" data-confirm="2段階認証を無効にします。よろしいですか？">無効にする</button></form>
+{% elif tfa.setup %}<p class="sub">① 認証アプリに鍵を登録します（iPhone なら下のボタン）。</p><p><a class="btn full" href="{{ tfa.setup.uri }}">認証アプリで開く</a></p>
+<p class="sub">手で入れる場合の鍵：<br><code>{{ tfa.setup.secret }}</code></p>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="tfa_confirm"><label>② アプリに出た6桁</label><input name="code" inputmode="numeric" maxlength="7" required><button class="btn pri full">有効にする</button></form>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="tfa_cancel"><button class="btn full">やめる</button></form>
+{% else %}<p class="sub">パスコードが漏れても、スマホが無ければ入れないようにできます（おすすめ）。</p>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="tfa_begin"><button class="btn pri full">設定を始める</button></form>{% endif %}
+</div>
+{% endif %}
+{% endif %}
+</div>
+<script nonce="{{ csp_nonce }}">
+document.addEventListener('click',function(e){
+  var b=e.target.closest&&e.target.closest('[data-confirm]');
+  if(b&&!confirm(b.getAttribute('data-confirm'))){e.preventDefault();e.stopPropagation();}
+},true);
+(function(){ /* 結果：実行中のものだけ3秒ごとに確かめ、終わったら画面を読み直す */
+  var wait=[].slice.call(document.querySelectorAll('[data-cmd]')).filter(function(x){var s=x.getAttribute('data-status');return s==='queued'||s==='running';});
+  if(!wait.length)return;
+  var n=0,t=setInterval(function(){
+    if(++n>200){clearInterval(t);return;}
+    wait.forEach(function(x){
+      fetch('{{ base }}/api/cmd/'+x.getAttribute('data-cmd'),{credentials:'same-origin'}).then(function(r){return r.json();}).then(function(c){
+        if(c.status&&c.status!==x.getAttribute('data-status')){clearInterval(t);location.reload();}
+      }).catch(function(){});
+    });
+  },3000);
+})();
+</script>
+</body></html>

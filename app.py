@@ -5922,5 +5922,9 @@ EXTRA_HTML = _template("extra.html")   # チケット購入・支援BOX・ソー
 REVIEWS_HTML = _template("reviews.html")   # 実績（星と感想）
 BOX_HTML = _template("box.html")           # 意見・質問箱
 
+# 新しい管理画面（売上表と、Discord と同じ操作。Mac のボットに heartbeat で頼む）。古い /admin を消すまでは /admin2。
+from admin_v2 import bp as _admin_v2_bp  # noqa: E402
+app.register_blueprint(_admin_v2_bp)
+
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", "10000")))

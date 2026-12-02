@@ -83,6 +83,7 @@ def heartbeat(info: dict | None = None, now: float | None = None) -> dict:
     now = time.time() if now is None else now
     info = dict(info or {})
     snap = _clean_snap(info.pop("snap", None))
+    admin_in = info.pop("admin", None)   # VPS の管理画面とのやり取り（admin_link.py）。下の「200文字に切る」に入れない
     with _lock:
         st = state()
         was_down = bool(st.get("down"))
@@ -105,7 +106,13 @@ def heartbeat(info: dict | None = None, now: float | None = None) -> dict:
                      f"メンテ中にボタンを押したお客さん {len(waiters)}人には、復旧を DM します。")
         threading.Thread(target=notify_users, args=(waiters, "✅ **お店が復旧しました！** お待たせしました。"
                                                     "パネルからご注文・状況の確認ができます。"), daemon=True).start()
-    return {"ok": True, "recovered": was_down, "handoff": handoff}
+    out = {"ok": True, "recovered": was_down, "handoff": handoff}
+    try:
+        import admin_link
+        out["admin"] = admin_link.receive(admin_in if isinstance(admin_in, dict) else {}, now)
+    except Exception:  # noqa: BLE001  管理画面のやり取りで失敗しても、見張りの応答は必ず返す
+        log.exception("admin link receive failed")
+    return out
 
 
 def add_waiter(uid: int) -> None:
