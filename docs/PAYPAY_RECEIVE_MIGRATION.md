@@ -286,6 +286,16 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-12-02（💠 支払いリンク：S9999「ハーフシート」を扱う）
+- 実機で支払いが `S9999：Specific Error with half sheet` で失敗。これは**PayPay がアプリの下から出る確認画面（ハーフシート）で
+  追加確認を求めた状態で、支払いは成立していない（お金は動いていない）**。よくあるのは「同じようなお支払いが続いています」の確認。
+- 対応：`scan_pay` で S9999 を特別扱いし、応答の入れ子から**表示文（タイトル・本文・ボタン名）と項目名を拾って見せる**
+  （`_sheet_texts`・`scan_error_detail`）。文面やキーに similar/同じ/続け 等があれば **`agreeSimilarTransactionFlag=True` で同意して
+  再試行**できるボタン（`ScanAgree`）を出す。同意で解けない種類（本人確認など）は、PayPay アプリで行うよう案内し、表示文を教えてもらって調整。
+- `scan_pay(info, agree=False/True)`。1回目は同意なし（勝手に押し切らない）。`HalfSheetError`（detail・can_agree・raw）を新設。
+- 注意：ハーフシートの中身・必要なフラグは実機の応答しだい。文面が分かれば判定語・フラグを足す。
+- 主なファイル：`discord_free/ppops.py`（HalfSheetError・scan_error_detail・scan_pay）・`discord_free/admin.py`（_scan_execute・ScanAgree）・テスト。
+
 ### 2026-12-02（💠 支払いリンク：購入後の戻り先URLを拾って表示）
 - オーナーの言う「リダイレクト先」＝**支払い完了後に元のショップへ戻されるURL（戻り先・コールバック）**のことだった
   （前項で出した「リンクを辿った経路」は払う前の解決の話で、別物。表示の言葉も分けた）。

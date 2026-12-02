@@ -2144,22 +2144,60 @@ class ScanConfirm(discord.ui.View):
             return await ia.response.send_message(DENIED, ephemeral=True)
         self.stop()
         await ia.response.edit_message(content="▶️ 支払っています…", view=None)
-        st = ia.client.settings
-        yen = int(self.info["amount"])
-        over = ppops.scan_guard(st, yen)   # 確認のあいだに設定（オフ等）が変わっているかもしれないので、もう一度
-        if over:
-            return await ia.followup.send(f"⛔ {over}", ephemeral=True)
-        try:
-            r = await ppops.scan_pay(self.info)
-            await ia.followup.send(f"✅ **{r['merchant_name'] or self.info.get('store') or 'お店'}** に **{r['amount']:,}円** を支払いました。"
-                                   + (f"\n取引番号 `{r['order_id']}`" if r.get("order_id") else "")
-                                   + (f"\n🔙 購入後の戻り先：{r['return_url']}" if r.get("return_url") else ""), ephemeral=True)
-            await _pp_tell(ia, f"支払いリンクで支払い {r['amount']:,}円（{r['merchant_name'] or self.info.get('store') or '店'}）")
-        except ppops.OpError as exc:
-            await ia.followup.send(f"⚠️ {exc.message}", ephemeral=True)
-            await _pp_tell(ia, f"{'結果不明' if exc.unsure else '失敗'}（支払いリンク {yen:,}円）：{exc.message[:120]}")
+        await _scan_execute(ia, self.info, agree=False)
 
     @discord.ui.button(label="やめる", style=discord.ButtonStyle.secondary)
     async def no(self, ia: discord.Interaction, _b):
         self.stop()
         await ia.response.edit_message(content="やめました。", view=None)
+
+
+class ScanAgree(discord.ui.View):
+    """S9999（ハーフシート）で『同じような支払い』等の確認が出たとき、同意して払い直す。"""
+
+    def __init__(self, info: dict):
+        super().__init__(timeout=180)
+        self.info = info
+
+    @discord.ui.button(label="同意して払う", style=discord.ButtonStyle.danger)
+    async def go(self, ia: discord.Interaction, _b):
+        if not _guard(ia):
+            return await ia.response.send_message(DENIED, ephemeral=True)
+        self.stop()
+        await ia.response.edit_message(content="▶️ 同意して支払っています…", view=None)
+        await _scan_execute(ia, self.info, agree=True)
+
+    @discord.ui.button(label="やめる", style=discord.ButtonStyle.secondary)
+    async def no(self, ia: discord.Interaction, _b):
+        self.stop()
+        await ia.response.edit_message(content="やめました。", view=None)
+
+
+async def _scan_execute(ia, info: dict, agree: bool) -> None:
+    """支払いリンクの支払いを実行して、結果を返す。S9999（ハーフシート）は中身を見せ、同意で再試行できるときはボタンを出す。"""
+    st = ia.client.settings
+    yen = int(info["amount"])
+    over = ppops.scan_guard(st, yen)   # 確認のあいだに設定（オフ等）が変わっているかもしれないので、もう一度
+    if over:
+        return await ia.followup.send(f"⛔ {over}", ephemeral=True)
+    store = info.get("store") or "お店"
+    try:
+        r = await ppops.scan_pay(info, agree=agree)
+        await ia.followup.send(f"✅ **{r['merchant_name'] or store}** に **{r['amount']:,}円** を支払いました。"
+                               + ("（追加確認に同意）" if agree else "")
+                               + (f"\n取引番号 `{r['order_id']}`" if r.get("order_id") else "")
+                               + (f"\n🔙 購入後の戻り先：{r['return_url']}" if r.get("return_url") else ""), ephemeral=True)
+        await _pp_tell(ia, f"支払いリンクで支払い {r['amount']:,}円（{r['merchant_name'] or store}）" + ("／追加確認に同意" if agree else ""))
+    except ppops.HalfSheetError as hs:
+        if hs.can_agree:
+            tail = "\n\n『同じような支払い』等の確認のようです。下の「同意して払う」で、もう一度試せます（まだ支払われていません）。"
+            view = ScanAgree(info)
+        else:
+            tail = ("\n\nこのままでは通りません（アプリ側での確認が要る種類のようです）。"
+                    "PayPay アプリを開いて、この支払いを行ってください。中身が分かるよう、上の『PayPay の表示』を教えてもらえれば調整します。")
+            view = None
+        await ia.followup.send("⚠️ " + hs.message + hs.detail + tail, ephemeral=True, view=view)
+        await _pp_tell(ia, f"支払いリンク：S9999ハーフシートで保留 {yen:,}円" + ("（同意後も保留）" if agree else ""))
+    except ppops.OpError as exc:
+        await ia.followup.send(f"⚠️ {exc.message}", ephemeral=True)
+        await _pp_tell(ia, f"{'結果不明' if exc.unsure else '失敗'}（支払いリンク {yen:,}円）：{exc.message[:120]}")

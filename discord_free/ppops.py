@@ -46,6 +46,17 @@ class OpError(Exception):
         self.unsure = unsure
 
 
+class HalfSheetError(OpError):
+    """PayPay が追加の確認（ハーフシート・S9999）を求めて、支払いが成立しなかった。お金は動いていない。
+    detail＝PayPay の表示文・応答の項目名。can_agree＝『同じような支払い』等で、同意して再試行すれば通りそうか。"""
+
+    def __init__(self, message: str, detail: str = "", can_agree: bool = False, raw: dict | None = None):
+        super().__init__(message)
+        self.detail = detail
+        self.can_agree = can_agree
+        self.raw = raw
+
+
 async def _post(path, params, body, money: bool = False):
     """PayPay への POST。通信の失敗・接続切れ（PayPayError）も OpError にそろえる（呼ぶ側は OpError だけ見ればよい）。"""
     try:
@@ -503,13 +514,61 @@ def scan_detail_text(info: dict, *, header: str = "") -> str:
     return "\n".join(lines)
 
 
-async def scan_pay(info: dict) -> dict:
-    """支払いリンクで実際に払う（お金が出ていく）。info は scan_info の戻り値。"""
+_SHEET_TEXT_KEYS = ("title", "subtitle", "body", "text", "message", "description", "label", "caption",
+                    "buttonlabel", "buttontext", "primarytext", "secondarytext", "header", "heading", "content", "note")
+
+
+def _sheet_texts(obj, _budget: int = 400) -> list[str]:
+    """応答（入れ子）から、人が読める文（タイトル・本文・ボタン名など）だけを集める。重複は除く。"""
+    out: list[str] = []
+    stack = [obj]
+    while stack and _budget > 0:
+        _budget -= 1
+        cur = stack.pop()
+        if isinstance(cur, dict):
+            for k, v in cur.items():
+                if isinstance(v, str) and v.strip() and str(k).lower() in _SHEET_TEXT_KEYS:
+                    out.append(v.strip())
+                elif isinstance(v, (dict, list)):
+                    stack.append(v)
+        elif isinstance(cur, list):
+            stack.extend(cur)
+    seen: set[str] = set()
+    uniq = []
+    for s in out:
+        if s not in seen:
+            seen.add(s)
+            uniq.append(s)
+    return uniq[:12]
+
+
+def scan_error_detail(res: dict) -> dict:
+    """S9999（ハーフシート）の中身をできるだけ読む。PayPay の表示文・応答の項目名・『同意で通りそうか』を返す。"""
+    payload = res.get("payload") if isinstance(res, dict) else {}
+    texts = _sheet_texts(payload if isinstance(payload, dict) else {})
+    keys = sorted(payload.keys()) if isinstance(payload, dict) else []
+    blob = (" ".join(texts) + " " + " ".join(keys) + " " + _msg(res)).lower()
+    can_agree = any(w in blob for w in ("similar", "同じ", "続け", "いつも", "agree", "もう一度"))
+    return {"texts": texts, "keys": keys, "can_agree": can_agree}
+
+
+async def scan_pay(info: dict, agree: bool = False) -> dict:
+    """支払いリンクで実際に払う（お金が出ていく）。info は scan_info の戻り値。
+    agree=True のときは『同じような支払い』等の追加確認（ハーフシート）に同意して送る。"""
     body = {"requestId": str(uuid.uuid4()), "merchantId": info["merchant_id"], "storeId": "", "stickerId": "",
             "amount": int(info["amount"]), "currency": "JPY", "paymentMethodId": info["payment_method_id"],
-            "paymentMethodType": "WALLET", "agreeSimilarTransactionFlag": False, "code": info["code"],
+            "paymentMethodType": "WALLET", "agreeSimilarTransactionFlag": bool(agree), "code": info["code"],
             "merchantOrderId": info["merchant_order_id"], "mode": "DYNAMIC_QR"}
     status, res = await _post(SCAN_PAY, P, body, money=True)
+    if _rc(res) == "S9999":   # ハーフシート：PayPay が追加確認を求めた（まだ成立していない・お金は動いていない）
+        d = scan_error_detail(res)
+        detail = ""
+        if d["texts"]:
+            detail += "\nPayPay の表示：\n" + "\n".join(f"・{t}" for t in d["texts"])
+        if d["keys"]:
+            detail += "\n（応答の項目：" + "、".join(d["keys"][:15]) + "）"
+        raise HalfSheetError("PayPay が追加の確認を求めました（S9999：ハーフシート）。この支払いはまだ成立していません。",
+                             detail=detail, can_agree=d["can_agree"] and not agree, raw=res)
     p = _check(status, res, "支払い")
     pi = p.get("paymentInfo") or {}
     oi = pi.get("orderInfo") or {}

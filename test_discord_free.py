@@ -2394,6 +2394,44 @@ class PayPayOps(unittest.TestCase):
         self.assertIn("購入後の戻り先", O.scan_detail_text(info))
         self.assertIn("https://shop.example.com/thanks", O.scan_detail_text(info))
 
+    def test_scan_halfsheet_s9999(self):
+        import asyncio
+
+        from discord_free import ppops as O
+        info = {"amount": 500, "merchant_id": "M", "merchant_order_id": "O", "code": "C", "payment_method_id": "P", "store": "店"}
+        bodies = []
+
+        async def sheet(url, params, body):
+            bodies.append(body)
+            return 200, {"header": {"resultCode": "S9999", "resultMessage": "Specific Error with half sheet"},
+                         "payload": {"halfSheet": {"title": "同じようなお支払いが続いています",
+                                                   "body": "よろしければ続けてください",
+                                                   "buttonLabel": "続ける"}}}
+        with patch.object(O.G, "_mobile_post", side_effect=sheet):
+            with self.assertRaises(O.HalfSheetError) as e:
+                asyncio.run(O.scan_pay(info))
+        self.assertFalse(bodies[0]["agreeSimilarTransactionFlag"])          # 1回目は同意なし
+        self.assertIn("ハーフシート", e.exception.message)
+        self.assertIn("同じようなお支払い", e.exception.detail)              # 文面を拾って見せる
+        self.assertIn("halfSheet", e.exception.detail)                      # 応答の項目名も
+        self.assertTrue(e.exception.can_agree)                              # 「同じ」系なので同意で再試行できる
+
+        # 同意して再送すると agreeSimilarTransactionFlag が True
+        with patch.object(O.G, "_mobile_post", side_effect=sheet):
+            with self.assertRaises(O.HalfSheetError) as e2:
+                asyncio.run(O.scan_pay(info, agree=True))
+        self.assertTrue(bodies[1]["agreeSimilarTransactionFlag"])
+        self.assertFalse(e2.exception.can_agree)                            # 同意後の再掲はもう同意ボタンを出さない
+
+        # 同意では解けない種類のハーフシートは can_agree=False
+        async def other(url, params, body):
+            return 200, {"header": {"resultCode": "S9999", "resultMessage": "half sheet"},
+                         "payload": {"halfSheet": {"title": "本人確認が必要です"}}}
+        with patch.object(O.G, "_mobile_post", side_effect=other):
+            with self.assertRaises(O.HalfSheetError) as e3:
+                asyncio.run(O.scan_pay(info))
+        self.assertFalse(e3.exception.can_agree)
+
     def test_scan_bad_responses(self):
         import asyncio
 
