@@ -4,6 +4,8 @@
 `docs/PAYPAY_RECEIVE_MIGRATION.md` を読むこと。補足は `docs/CLAUDE_GUIDE.md`。
 
 ## 作業開始の早見
+- **Codex（クラウドのコンテナ）も、このブランチに PR で作業する**（2026-12-02〜）。Codex 向けのルールは `AGENTS.md`、環境づくりは `tools/codex_setup.sh`。
+  Codex の PR（向き先 `discord-free`）は CI を通ってからマージ → この Mac で `git pull --ff-only` → テスト → 安全再起動。Codex に秘密は渡していない。
 - **この作業フォルダ（`~/ClaudeProjects/catsdaiko5-beta`）は本番がそのまま動かしている**。ブランチは `discord-free` から切り替えない。
   `docs/` の編集も、販売用ソースの zip（`source_pack.py`）にすぐ反映される（編集後は `tools/run_tests.sh test_source.py`）。
 - 同期：`git fetch --all --prune` → `git status -sb` → `git pull --ff-only`。`main` 用の作業場所は `../catsdaiko-vps-notice`。
