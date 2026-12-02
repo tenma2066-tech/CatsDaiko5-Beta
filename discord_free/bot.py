@@ -25,7 +25,7 @@ from discord import app_commands
 import puni_service
 import tsum_service
 import admin_ops
-from discord_free import admin, aichat, core, kuji, ops, psp as psp_mod, machealth, maclink, qa, records, recruit, shell, support, terms, watch
+from discord_free import admin, aichat, core, kuji, ops, psp as psp_mod, machealth, maclink, qa, records, recruit, shell, support, terms, vpslink, watch
 from discord_shop.bot import load_config
 
 log = logging.getLogger("discord_free")
@@ -1389,7 +1389,9 @@ class FreeBot(discord.Client):
             self._watch_task = asyncio.create_task(self.watch_loop())
             loop = asyncio.get_running_loop()
             maclink.start(self.heartbeat_info, self.take_handoff,
-                          lambda: asyncio.run_coroutine_threadsafe(self.refresh_panels(), loop))   # 通信だけ切れていた → メンテ表示を戻す   # VPS の見張り・バックアップ・緊急用ボットとの引き継ぎ
+                          lambda: asyncio.run_coroutine_threadsafe(self.refresh_panels(), loop),
+                          response_fn=lambda res: vpslink.handle_response(self, loop, res),   # VPS の管理画面からの操作
+                          sleep_fn=vpslink.sleep_seconds)   # 通信だけ切れていた → メンテ表示を戻す   # VPS の見張り・バックアップ・緊急用ボットとの引き継ぎ
 
     # ---- 遠隔操作のコンソール（shell.py）
     def console_live(self) -> bool:
@@ -1797,6 +1799,7 @@ class FreeBot(discord.Client):
         """VPS に送る「生きています」と、緊急用ボットが使うお店の見取り図（パネル・チケット・管理者）。秘密は入れない。"""
         return {"bot": "ok", "guilds": len(self.guilds), "started": int(self._started),
                 "health": machealth.summary(self.health) if self.health else "",
+                "admin": vpslink.outgoing(self),   # VPS の管理画面へ：売上のまとめ・操作の一覧・結果（オフなら空）
                 "snap": {"guild": int(self.cfg.guild_id or 0), "owners": sorted(int(o) for o in self.cfg.owners),
                          "panels": [[c, m, k] for c, m, k in self.panels.all()],
                          "tickets": {str(c): self.tickets.owner_of(c) for c in self.tickets.ids()}}}

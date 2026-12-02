@@ -47,8 +47,11 @@ def section_text(kind: str, bot) -> str:
               if bot.settings.get(flag)]
         mode = "ベッドロック" if bot.settings.get("verify_external", False) else "このBotの4桁の数字"
         nc = bot.settings.get("notify_channel")
+        from discord_free import vpslink
+        vps = "✅ **つないでいる**（売上を送り、VPS からの操作を受ける）" if vpslink.enabled(bot.settings) else "⛔ 止めている"
         return (head + "チャンネルの書き込み・見え方と、パネルの更新。\nいま：" + ("・".join(on) if on else "どちらもオフ")
-                + f"\n認証の方式：**{mode}**" + (f"\n通知チャンネル：<#{nc}>" if nc else "\n通知チャンネル：なし（異常は DM）"))
+                + f"\n認証の方式：**{mode}**" + (f"\n通知チャンネル：<#{nc}>" if nc else "\n通知チャンネル：なし（異常は DM）")
+                + f"\n🌐 VPS の管理画面：{vps}")
     if kind == "admin_paypay":
         return head + paypay_summary(bot.settings)
     if kind == "admin_psp":
@@ -116,6 +119,7 @@ class ServerView(discord.ui.View):
         _btn(self, "🔁 認証の方式（ベッドロック／このBot）", "free:adm:verifymode", "verify_mode", row=3)
         _btn(self, "🧹 管理パネルを並べ直す", "free:adm:tidy", "tidy", row=3)
         _btn(self, "📣 ここを通知チャンネルにする", "free:adm:notify", "notify_here", discord.ButtonStyle.success, row=4)
+        _btn(self, "🌐 VPS の管理画面（つなぐ・止める）", "free:adm:vpsadmin", "vps_admin", row=4)
 
 
 class InfoView(discord.ui.View):
@@ -1102,6 +1106,14 @@ async def _notify_here(ia):
 
 
 ACTIONS["notify_here"] = _notify_here
+
+
+async def _vps_admin(ia):
+    from discord_free import vpslink
+    await _run_op(ia, "vps_admin_set", {"state": "off" if vpslink.enabled(ia.client.settings) else "on"})
+
+
+ACTIONS["vps_admin"] = _vps_admin
 
 
 # ---- 📈 日報・🤖 AIの原価・🎰 くじの履歴・🛟 安全に再起動（2026-12-01）

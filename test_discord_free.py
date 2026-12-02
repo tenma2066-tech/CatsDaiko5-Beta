@@ -1876,6 +1876,7 @@ class EmergencyHandoffMac(unittest.TestCase):
         fake = SimpleNamespace(guilds=[1], _started=5.0, cfg=SimpleNamespace(guild_id=77, owners={OWNER}, token="SECRET"),
                                panels=panels, tickets=tickets, health={})
         info = B.FreeBot.heartbeat_info(fake)
+        self.assertEqual(info["admin"], {})                                  # VPS の管理画面が使えなくても、見張りの中身は送る
         self.assertEqual(info["snap"]["panels"], [[100, 200, "nyanko"]])
         self.assertEqual(info["snap"]["tickets"], {"300": U1})
         self.assertNotIn("SECRET", str(info))
@@ -2800,6 +2801,104 @@ class SetupCommand(unittest.TestCase):
             self.assertEqual(bot.place_panel.await_count, 1)                       # 管理者以外は置けない
             await bot.close()
         asyncio.run(run())
+
+
+class VpsLinkMac(unittest.TestCase):
+    """VPS の管理画面とのつながり（Mac 側・vpslink.py）：署名・古い/2回目の操作を捨てる・結果は届くまで送る・売上のまとめ。"""
+    TOKEN = "t" * 40
+
+    def setUp(self):
+        from types import SimpleNamespace
+
+        from discord_free import support as S
+        from discord_free import vpslink as V
+        self.tmp = tempfile.TemporaryDirectory()
+        self.p = patch.object(G, "_LEDGER_FILE", Path(self.tmp.name) / "ledger.sqlite3")
+        self.p.start()
+        self.env = patch.dict(os.environ, {"MAC_LINK_TOKEN": self.TOKEN})
+        self.env.start()
+        V._st.update({"sales_at": 0.0, "catalog_at": 0.0, "catalog_hash": "", "results": [], "acks": [], "seen": [], "active_at": 0.0})
+        self.st = S.Settings(os.path.join(self.tmp.name, "s.json"))
+        self.bot = SimpleNamespace(settings=self.st, free=SimpleNamespace(A=SimpleNamespace(paypay_gateway=G, _history_rows=lambda: [])))
+
+    def tearDown(self):
+        self.env.stop()
+        self.p.stop()
+        self.tmp.cleanup()
+
+    def _cmd(self, **kw):
+        from discord_free import vpslink as V
+        c = {"id": kw.pop("id", "c1"), "op": "sales", "args": {}, "ts": time.time(), "pin": "", "code": "", **kw}
+        c["sig"] = V.sign(self.TOKEN, c)
+        return c
+
+    def test_check_signature_age_and_repeat(self):
+        from discord_free import vpslink as V
+        self.assertEqual(V.check(self.TOKEN, self._cmd()), "")
+        bad = self._cmd()
+        bad["args"] = {"x": 1}                                                    # 署名のあとで中身を変えた
+        self.assertEqual(V.check(self.TOKEN, bad), "署名がちがう")
+        self.assertEqual(V.check(self.TOKEN, self._cmd(ts=time.time() - 3600)), "古すぎる")
+        self.assertEqual(V.check("short", self._cmd()), "署名がちがう")             # 合言葉が短すぎる設定では受けない
+        V._st["seen"] = ["c1"]
+        self.assertEqual(V.check(self.TOKEN, self._cmd()), "2回目")
+
+    def test_off_means_nothing_sent_and_nothing_run(self):
+        from discord_free import vpslink as V
+        self.assertEqual(V.outgoing(self.bot), {})
+        ran = []
+        with patch.object(V.asyncio, "run_coroutine_threadsafe", side_effect=lambda c, loop: ran.append(c)), \
+                patch("discord_free.maclink.kick"):
+            V.handle_response(self.bot, None, {"admin": {"commands": [self._cmd()]}})
+        self.assertEqual(ran, [])
+        self.assertIn("オフ", V._st["results"][0]["text"])                         # 断った理由は VPS に返す
+        self.assertEqual(V._st["acks"], ["c1"])
+
+    def test_run_result_resend_until_confirmed(self):
+        import asyncio
+
+        from discord_free import vpslink as V
+        self.st.set("vps_admin", True)
+        coros = []
+        with patch.object(V.asyncio, "run_coroutine_threadsafe", side_effect=lambda c, loop: coros.append(c)), \
+                patch("discord_free.maclink.kick"):
+            n = V.handle_response(self.bot, None, {"admin": {"commands": [self._cmd(), self._cmd()]}})   # 同じ ID が2つ
+            self.assertEqual(n, 1)
+            seen = {}
+
+            async def fake_call(bot, name, args, **kw):
+                seen.update(kw, name=name)
+                return {"ok": True, "title": "売上", "text": "**今日**：<@123> 100円", "kind": "view"}
+            with patch("discord_free.opsreg.call", side_effect=fake_call):
+                asyncio.run(coros[0])
+        self.assertEqual((seen["name"], seen["via"]), ("sales", "vps"))                # VPS からとして台帳を呼ぶ
+        out = V.outgoing(self.bot)
+        self.assertEqual(out["results"][0]["text"], "今日：ユーザー123 100円")           # ブラウザ向けの文に
+        self.assertEqual(V.outgoing(self.bot)["results"][0]["id"], "c1")              # 届いたと言われるまで送り直す
+        with patch("discord_free.maclink.kick"):
+            V.handle_response(self.bot, None, {"admin": {"results_ok": ["c1"]}})
+        self.assertEqual(V.outgoing(self.bot)["results"], [])
+        self.assertEqual(V.sleep_seconds(), V.FAST_EVERY)                             # 操作のあと少しのあいだは速く
+
+    def test_sales_snapshot_counts_and_sender(self):
+        from discord_free import vpslink as V
+        now = time.time()
+        G.history_upsert([{"order_id": "A1", "created": now - 60, "user_id": "u", "amount": 1200, "state": "done", "summary": "ツム",
+                           "diag": "", "shop": "tsum", "base": 1200, "lines": "[]", "coupon_kind": None},
+                          {"order_id": "A2", "created": now - 30, "user_id": "u", "amount": 500, "state": "unpaid", "summary": "にゃんこ",
+                           "diag": "", "shop": "nyanko", "base": 500, "lines": "[]", "coupon_kind": None},
+                          {"order_id": "A3", "created": now - 10, "user_id": "u", "amount": 0, "state": "done", "summary": "無料",
+                           "diag": "", "shop": "nyanko", "base": 0, "lines": "[]", "coupon_kind": None}])
+        with G._ledger() as db:
+            db.execute("INSERT INTO links(digest, order_id, state, created, receiver, amount, sender_id, sender_name, provider) "
+                       "VALUES('d1','A1','paid',?, 'r', 1200, 'sid', 'たなか', 'kyash')", (now,))
+        snap = V.sales_snapshot(self.bot, now)
+        today = V._day(now)
+        self.assertEqual((snap["days"][today]["yen"], snap["days"][today]["paid"], snap["days"][today]["free"]), (1200, 1, 1))
+        self.assertEqual(snap["days"][today]["method"], {"Kyash": 1200})               # 未払いは数えない
+        a1 = next(o for o in snap["orders"] if o["order"] == "A1")
+        self.assertEqual((a1["sender"], a1["method"], a1["amount"]), ("たなか", "Kyash", 1200))   # 注文番号と送金者
+        self.assertEqual(len(snap["orders"]), 3)                                       # 一覧には未払いも出す（状態つき）
 
 
 class NyankoFlow(unittest.TestCase):

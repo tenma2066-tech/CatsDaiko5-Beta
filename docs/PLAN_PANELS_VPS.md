@@ -45,9 +45,14 @@
 - 注意：ボタンの custom_id はなるべく変えない（置いてあるパネルが反応しなくなる。起動時の作り直しで直るが、念のため）。
 
 ### 計画2：VPS の新しい管理画面
-1. 下調べ：VPS に未完了の注文が無いか確認。今の `main` にタグを付け、古い管理画面に戻せるようにする。
+1. ✅ 下調べ：VPS の実行中・入金確認中の注文は0件（/api/state）。今の `main` にタグ `vps-old-admin-2026-12-02` を付けた（戻すときはこれ）。
 2. Mac 側（`discord-free`）：heartbeat に売上のまとめ（日ごと・ゲームごと・支払い方法ごと・最近の注文＝注文番号と送金者）を足す。
    VPS からの伝言（操作）を受け取り、台帳の操作だけを実行し、結果を次の heartbeat で返す。伝言は MAC_LINK_TOKEN で署名を確かめる。最初はスイッチでオフ。
+   ✅ 2026-12-02：`discord_free/vpslink.py`。スイッチは設定 `vps_admin`（「🛡 サーバー」の「🌐 VPS の管理画面」）。
+   決まり：Mac→VPS の heartbeat に `admin`＝{v, on, sales（5分ごと）, catalog＋catalog_hash（変わったとき・30分ごと）, results, ack}。
+   VPS→Mac の応答に `admin`＝{commands, results_ok}。操作＝{id, op, args, ts, pin, code, sig}、
+   sig＝HMAC-SHA256(MAC_LINK_TOKEN, id\nop\nargs（sort_keys の JSON）\nts\npin\ncode)。10分より古い・同じ ID の2回目は捨てる。
+   VPS は ack が来るまで操作を送り直し、Mac は results_ok が来るまで結果を送り直す。操作のあと5分は heartbeat を10秒ごとに。
 3. VPS 側（`main`。作業は `../catsdaiko-vps-notice` の worktree）：新しい `/admin`＝ログイン（今のパスコード＋2段階認証を引き継ぐ）・売上表（CSV も）・操作と結果。
 4. オンにして1回試す（ブラウザで操作 → Discord に反映）。
 5. 古い管理画面を削除（`templates/admin.html`・`static/admin.js`・約60の操作と、それだけが使っていた VPS での PayPay・Kyash 接続など）。

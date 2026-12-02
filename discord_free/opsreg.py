@@ -384,6 +384,19 @@ async def _force_restart(bot, a):
     return f"⚡ 再起動します（中断する注文 {n}件）。15秒ほどで戻ります。"
 
 
+@op("vps_admin_set", "🌐 VPS の管理画面とのつながり", "server", "change",
+    args=(Arg("state", "どうする", "choice", choices=(("on", "✅ つなぐ"), ("off", "⛔ 止める"))),), refresh=("admin_server",))
+async def _vps_admin_set(bot, a):
+    from discord_free import maclink, vpslink
+    on = a["state"] == "on"
+    bot.settings.set("vps_admin", on)
+    if on:
+        vpslink.refresh_sales_soon()
+        maclink.kick()
+        return "🌐 VPS の管理画面とつなぎました。売上と操作の一覧を送ります（1分ほどで画面に出ます）。"
+    return "🌐 VPS の管理画面とのつながりを止めました（売上を送らず、VPS からの操作も実行しません）。"
+
+
 @op("lock_public", "🔒 公開チャンネルを書き込み禁止", "server", "change", refresh=("admin_server",))
 async def _lock_public(bot, a):
     changed, same, failed = await bot.lock_public(await _guild(bot))

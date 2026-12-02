@@ -144,6 +144,11 @@ def send_backup() -> str:
 
 
 _state = {"last_backup": 0.0, "last_result": "", "started": False, "vps_ok": None}
+_wake = threading.Event()   # kick() で、待たずに次の heartbeat を送る（VPS の操作の結果を早く返すため）
+
+
+def kick() -> None:
+    _wake.set()
 
 
 def vps_ok() -> bool | None:
@@ -162,10 +167,12 @@ def _load_last() -> float:
         return 0.0
 
 
-def start(info_fn, handoff_fn=None, recovered_fn=None) -> None:
+def start(info_fn, handoff_fn=None, recovered_fn=None, response_fn=None, sleep_fn=None) -> None:
     """見張りへの送信を、別スレッドで動かす（設定が無ければ何もしない）。info_fn は heartbeat に添える状態（dict）。
     recovered_fn：動いている途中で VPS が「止まっていた→戻った」と判断したとき（通信だけ切れていた）に呼ぶ
-    （緊急用ボットがパネルをメンテ表示にしているので、元に戻すため）。"""
+    （緊急用ボットがパネルをメンテ表示にしているので、元に戻すため）。
+    response_fn：VPS の応答をそのまま渡す（VPS の管理画面からの操作の受け取り。vpslink.py）。
+    sleep_fn：次の送信までの秒数（VPS の操作が動いているあいだは短くする）。無ければ HEARTBEAT_EVERY。"""
     global _handoff_fn
     if handoff_fn is not None:
         _handoff_fn = handoff_fn
@@ -181,6 +188,11 @@ def start(info_fn, handoff_fn=None, recovered_fn=None) -> None:
             except Exception:  # noqa: BLE001
                 info = {}
             res = send_heartbeat(info)
+            if res and response_fn:
+                try:
+                    response_fn(res)
+                except Exception:  # noqa: BLE001  操作の受け取りで失敗しても、見張りは止めない
+                    log.exception("maclink: response handler failed")
             if res and res.get("recovered") and recovered_fn:
                 try:
                     recovered_fn()
@@ -203,7 +215,12 @@ def start(info_fn, handoff_fn=None, recovered_fn=None) -> None:
                 else:
                     _state["backup_retry"] = time.time() + 3600
                 log.warning("maclink: %s", _state["last_result"])
-            time.sleep(HEARTBEAT_EVERY)
+            try:
+                wait = float(sleep_fn()) if sleep_fn else HEARTBEAT_EVERY
+            except Exception:  # noqa: BLE001
+                wait = HEARTBEAT_EVERY
+            _wake.wait(max(1.0, wait))
+            _wake.clear()
     threading.Thread(target=loop, daemon=True, name="maclink").start()
 
 
