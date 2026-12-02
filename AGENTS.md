@@ -4,11 +4,12 @@
 オーナー（依頼主）はスマホから日本語の短い文で頼みます。**返答・コミット・PR・画面の文言は日本語。結論を先に、短く。**
 
 ## 作業を始める前に：環境の準備（毎回・最初に）
-Codex の環境設定（セットアップスクリプト）は使っていない。**作業の最初に、自分で次を実行する**：
+依存は、オーナーが Codex の環境に入れたセットアップスクリプトで入っている（2026-12-02〜）。**作業の最初に確かめる**：
 ```
-bash tools/codex_setup.sh
+python3 -c "import flask, discord, aiohttp, pytest" && echo 準備OK
 ```
-- 成功したら、そのまま作業へ（最後に `bash tools/run_tests.sh` を全部通す）。
+- 「準備OK」なら、セットアップは不要。そのまま作業へ（最後に `bash tools/run_tests.sh` を全部通す）。
+- 失敗したら（入っていない）、自分で `bash tools/codex_setup.sh` を実行する。成功したら作業へ。
 - **インターネットが無くて入れられなかったら**（pip が接続エラーになる）：何度もやり直さない。代わりに
   1. `python3 -m compileall -q discord_free *.py`（構文の確認）
   2. 入っているものだけで動くテストがあれば回す（`python3 -m pytest -q test_discord_free.py` など。動かなければ無理に回さない）
