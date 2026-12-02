@@ -1,0 +1,42 @@
+name: CI (discord-free)
+# 本番の Mac が動かしているブランチ discord-free の検査。シークレットは使わず、デプロイもしない。
+# 中身は tools/run_tests.sh（手元と同じ）：ruff ＋ smoke ＋ selftest ＋ test_*.py 全部。
+
+on:
+  push:
+    branches: [discord-free]
+  pull_request:
+    branches: [discord-free]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-discord-free-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt -c constraints.txt pytest ruff playwright
+          python -m playwright install --with-deps chromium
+
+      - name: Lint and tests
+        run: bash tools/run_tests.sh

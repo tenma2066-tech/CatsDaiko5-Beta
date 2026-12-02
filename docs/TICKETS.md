@@ -35,7 +35,7 @@
 - 入金確認後：`_deliver_product` が「ダウンロードの権利」を渡して `done`（クーポンは発行しない）。注文は **30日**残す（`SOURCE_KEEP_DAYS`・注文の `keep`）。
 - ダウンロード：`GET /api/source/download/<注文番号>`。本人（または注文番号で呼び戻した人）で、完了したソースコードの注文だけ。
 - zip は `source_pack.py` が、いま動いているコードから作る（変更があったときだけ作り直す）。
-  - 入れるものは許可リスト（`INCLUDE`）。`instance/`・台帳・ログ・`.env`・`xbot/`・`exchange/`・`CLAUDE.md`・`AGENTS.md`・サーバーの鍵の指紋は入らない。
+  - 入れるものは許可リスト（`INCLUDE`）。`instance/`・台帳・ログ・`.env`・`xbot/`・`exchange/`・`CLAUDE.md`・サーバーの鍵の指紋は入らない。
   - 店名・問い合わせ先・ドメイン・検索の所有確認・レビュー用ポストは `REPLACE` で置き換える（`site_config.py` の既定値は空になる）。
   - 店名や連絡先が**描き込まれた画像**（`static/flow.*`・`tsum-flow.*`・`ogp-nyanko.jpg`・`ogp-tsum.jpg`）は入れない。無くても画面は成り立つ。
   - 置き換え後に持ち主の情報（`FORBIDDEN`）が残っていたら、zip を作らずエラーにする。**新しく持ち主の情報をコードに書いたら、`REPLACE` と `FORBIDDEN` に足すこと。**

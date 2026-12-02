@@ -74,6 +74,9 @@ def core():
 
 # ---------------------------------------------------------------- メニュー表
 # value: 数量の入力が要るメニュー（min/max は安全上限。超える指定は受け付けない）
+# ストア用メダルのゲーム内の上限（エンジンのプレミアムBOX+補充も同じ45万で止める）。これを超える指定は付与できず失敗していた（2026-12-02）。
+TSUM_MEDAL_CAP = 450_000
+
 MENUS = {
     "tsum_nickname":    {"label": "ニックネーム変更", "price": "tsum_nickname", "text": (1, 16),
                          "desc": "プレイヤー名（ニックネーム）を変更します（最大16文字）", "order": 5},
@@ -98,10 +101,10 @@ MENUS = {
                          "unit": "点", "desc": "好きなスコアを指定できます", "order": 40},
     "tsum_score_max":   {"label": "スコアMAX", "price": "tsum_score_max",
                          "desc": "スコアを上限にします", "order": 41},
-    "tsum_medal":       {"label": "メダル指定", "price": "tsum_medal", "value": (1, 100_000_000),
-                         "unit": "枚", "desc": "ストア用メダルを追加します（上限1億枚）", "order": 50},
+    "tsum_medal":       {"label": "メダル指定", "price": "tsum_medal", "value": (1, TSUM_MEDAL_CAP),
+                         "unit": "枚", "desc": "ストア用メダルを追加します（上限45万枚）", "order": 50},
     "tsum_medal_max":   {"label": "メダルMAX", "price": "tsum_medal_max",
-                         "desc": "メダルを上限（1億枚）まで増やします", "order": 51},
+                         "desc": "メダルを上限（45万枚）まで増やします", "order": 51},
     "tsum_level_max":   {"label": "プレイヤーレベルMAX", "price": "tsum_level_max",
                          "desc": "経験値を入れてプレイヤーレベルを上限にします", "order": 60},
     "tsum_guest_create": {"label": "ゲストアカウント生成", "price": "tsum_guest_create",
@@ -218,8 +221,9 @@ def check_account(mode: str, login_id: str, password: str):
 def _forge_kwargs(menu: str, qty: dict) -> dict:
     """1つのメニューを、ゲーム側へ渡す引数に変える。"""
     c = core()
-    presets = {"tsum_score_max": "score_max", "tsum_level_max": "level_max",
-               "tsum_coin_max": "coin_max", "tsum_medal_max": "medal_max"}
+    if menu == "tsum_medal_max":   # エンジンの既定（1億）ではなく、ゲームの上限45万枚にする
+        return {"medal": TSUM_MEDAL_CAP}
+    presets = {"tsum_score_max": "score_max", "tsum_level_max": "level_max", "tsum_coin_max": "coin_max"}
     if menu in presets:
         field, value = c.MAX_PRESETS[presets[menu]]
         return {field: value}
@@ -228,7 +232,7 @@ def _forge_kwargs(menu: str, qty: dict) -> dict:
     if menu == "tsum_score":
         return {"score": int(qty[menu])}
     if menu == "tsum_medal":
-        return {"medal": int(qty[menu])}
+        return {"medal": min(int(qty[menu]), TSUM_MEDAL_CAP)}
     if menu == "tsum_tsum_lv":
         return {"tsum_lv": MYTSUM_AUTO}
     if menu == "tsum_tsum_lv_pick":

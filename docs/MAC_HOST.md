@@ -40,8 +40,9 @@ nc -z 127.0.0.1 9050 && echo tor-ok
 - **ボットの再起動**：`launchctl kickstart -k gui/$(id -u)/com.tnshop.discordfree` は**もう使えない**。
   代わりに **`touch ~/catsdaiko-host/restart.request`**（安全な再起動：実行中・入金確認中の注文が終わるのを待ってボットが自分で再起動。
   待つあいだは新しい実行を始めない。管理パネル「🛟 安全に再起動」も同じ）。どうしてもすぐ止めるときだけ
-  `pkill -f 'catsdaiko5-beta/.venv/bin/python app.py'`（launchd が15秒で起動し直す。sudo 不要。実行中の注文は中断される）。
-  遠隔操作パネルの「🔄 ボットを再起動」は両方の方式に対応済み。
+  `pkill -f "^$HOME/ClaudeProjects/catsdaiko5-beta/.venv/bin/python app.py"`
+  （**先頭一致 `^` 必須**。launchd が15秒で起動し直す。sudo 不要。実行中の注文は中断される）。
+  遠隔操作パネルの「🔄 ボットを再起動」も、安全な再起動の予約になる。
 - **Mac の再起動**：遠隔操作パネルの「🔁 Mac を再起動」（osascript）はログイン前は効かない。コンソールで `sudo shutdown -r now`。
 - **Mac の画面で直接 `claude` を動かさない**（認証の保存先が食い違うおそれ。§2）。
 

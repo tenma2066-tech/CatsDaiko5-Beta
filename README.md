@@ -69,6 +69,8 @@ for t in test_*.py; do python -m unittest "${t%.py}"; done   # 全部
 ruff check .
 ```
 
+本番を動かしているマシンでは直接回さない（本番と同じ `/tmp/bcsfe*` を読み書き・削除するテストがある）。`tools/run_tests.sh` があれば、それを使う。
+
 ## もっと知る
 
 - 新しい部門を足す：`docs/DEPARTMENTS.md`

@@ -25,7 +25,7 @@ from discord import app_commands
 import puni_service
 import tsum_service
 import admin_ops
-from discord_free import admin, aichat, core, kuji, ops, psp as psp_mod, machealth, maclink, qa, records, shell, support, terms, watch
+from discord_free import admin, aichat, core, kuji, ops, psp as psp_mod, machealth, maclink, qa, records, recruit, shell, support, terms, watch
 from discord_shop.bot import load_config
 
 log = logging.getLogger("discord_free")
@@ -151,7 +151,7 @@ def record_embed() -> discord.Embed:
                      for k, label in records.LABELS.items())
     e.add_field(name="部門ごと", value=per, inline=False)
     e.add_field(name="\u200b", value="**🗨️ 最近の感想**", inline=False)
-    for r in records.recent(5):
+    for r in records.recent_mixed():   # 部門ごとに数件ずつ（にゃんこだけで埋まらないように）
         _review_field(e, r, 120)
     e.set_footer(text="「📜 もっと見る」で最新20件・部門のボタンで部門ごとの感想を表示します。感想は代行の完了時に書いていただいたものです（お名前・注文の内容は出ません）。")
     return e
@@ -215,6 +215,7 @@ def review_button(key: str, shop: str, reveal: str | None = None, label: str = "
     return ReviewButton(key, shop, must=bool(reveal), label=label)
 
 
+REVIEW_GATE_DAYS = 30   # これより前に完了した注文は、感想がなくても次の注文を止めない
 REVIEW_FIRST = ("✅ 完了しました！\n"
                 "結果（引継ぎコードなど）は、**星と感想（20文字以上）**を書くと表示されます。"
                 "感想は代行実績に載ります（お名前や注文の内容は出ません）。")
@@ -338,20 +339,28 @@ def history_button() -> discord.ui.Button:
     return b
 
 
+class PspMenuSelect(discord.ui.Select):
+    """周回メニューのプルダウン。用語に説明を付けて選びやすく（元は6個のボタンだった）。"""
+
+    def __init__(self):
+        options = [discord.SelectOption(label=psp_mod.menu_option(key)[0][:100],
+                                        description=psp_mod.menu_option(key)[1][:100], value=key)
+                   for key in psp_mod.MENU_ORDER]
+        super().__init__(placeholder="▶️ 周回メニューを選ぶ…", min_values=1, max_values=1,
+                         options=options, custom_id="psp:menu")
+
+    async def callback(self, interaction: discord.Interaction):
+        await interaction.client.psp_buy(interaction, self.values[0])
+
+
 class PspPanel(discord.ui.View):
-    """🎌 プロスピ代行のパネル（置く用・常駐用で共通）。商品ごとにボタン → 引き継ぎ情報のモーダル。"""
+    """🎌 プロスピ代行のパネル（置く用・常駐用で共通）。周回メニュー（プルダウン）→ 引き継ぎ情報のモーダル。"""
 
     def __init__(self):
         super().__init__(timeout=None)
-        for key in ("rank", "rank_energy", "m10", "m20", "m30", "mcustom"):
-            label = psp_mod.PRODUCTS[key][0]
-            b = discord.ui.Button(label=f"{label}（{psp_mod.price(key):,}円〜）" if psp_mod.PRODUCTS[key][4]
-                                  else f"{label}（{psp_mod.price(key):,}円）",
-                                  style=discord.ButtonStyle.primary, custom_id=f"psp:buy:{key}", row=0 if key.startswith("rank") else 1)
-            b.callback = self._mk(key)
-            self.add_item(b)
+        self.add_item(PspMenuSelect())
         acct = discord.ui.Button(label="🎁 初期アカウント（リセマラ）", style=discord.ButtonStyle.success,
-                                 custom_id="psp:acct", row=2)
+                                 custom_id="psp:acct", row=1)
         acct.callback = self._acct
         self.add_item(acct)
         self.add_item(history_button())
@@ -359,12 +368,6 @@ class PspPanel(discord.ui.View):
     @staticmethod
     async def _acct(interaction: discord.Interaction):
         await interaction.client.psp_acct_buy(interaction)
-
-    @staticmethod
-    def _mk(key):
-        async def cb(interaction: discord.Interaction):
-            await interaction.client.psp_buy(interaction, key)
-        return cb
 
 
 class PspModal(discord.ui.Modal):
@@ -1198,6 +1201,8 @@ class FreeBot(discord.Client):
         self.add_view(QAPanel())
         self.add_view(AIPanel())
         self.add_view(KujiPanel())
+        self.add_view(PspPanel())   # 周回メニュー（プルダウン）を再起動後も押せるように
+        self.add_view(recruit.RecruitPanel())
         self.add_view(AIThreadView())
         self.add_view(admin.ConsoleView(False))   # 遠隔操作（開く／閉じる の両方の形）と、コンソールの画面の下のボタン
         self.add_view(admin.ConsoleView(True))
@@ -1301,6 +1306,13 @@ class FreeBot(discord.Client):
             if interaction.user.id not in self.cfg.owners:
                 return await interaction.response.send_message(DENIED, ephemeral=True)
             await self.place_panel(interaction, "psp", "プロスピ代行パネル")
+
+        @self.tree.command(name="recruit-setup", description="管理者募集のパネルを、いまのチャンネルに置く（管理者だけ）")
+        async def recruit_setup(interaction: discord.Interaction):
+            if interaction.user.id not in self.cfg.owners:
+                return await interaction.response.send_message(DENIED, ephemeral=True)
+            await self.place_panel(interaction, "recruit", "管理者募集パネル",
+                                   note="\nパネルの「✏️ 内容を編集」で必要要項・前金・仕事・特典・条件を書き、「📣 全員に通知」で知らせます。")
 
         @self.tree.command(name="news-setup", description="お知らせパネルを、いまのチャンネルに置く（管理者だけ）")
         async def news_setup(interaction: discord.Interaction):
@@ -1574,6 +1586,15 @@ class FreeBot(discord.Client):
             ops.RESTART_FILE.unlink()
         except OSError:
             pass
+
+    async def force_restart(self, by: str, who: int = 0) -> None:
+        """⚡ 強制再起動：実行中の注文を待たずに、すぐボットを終了する（launchd が15秒で起動し直す）。
+        中断した注文は、起動時に2時間以内なら自動で続きから実行される（ops.AUTO_RESUME_WITHIN）。"""
+        self.cancel_restart()   # 予約が残っていると、起動後にもう一度再起動してしまうため消す
+        n = len(await asyncio.to_thread(self.busy_now))
+        admin.console.audit(who, f"強制再起動（実行中 {n}件を中断）")
+        await self.notify(f"⚡ **強制再起動します**（頼んだ人：{by}・実行中の注文 {n}件は中断し、起動後に自動で再開を試みます）。15秒ほどで戻ります。")
+        threading.Timer(2.0, lambda: os._exit(0)).start()   # 通知を送り切ってから終了（restart_tick と同じ理由で自己終了）
 
     async def restart_tick(self) -> None:
         p = await asyncio.to_thread(self.restart_pending)
@@ -1862,6 +1883,8 @@ class FreeBot(discord.Client):
             return kuji.panel_text(), KujiPanel()
         if kind == "psp":
             return psp_mod.panel_text(), PspPanel()
+        if kind == "recruit":
+            return "", recruit.RecruitPanel()   # 中身は埋め込み（panel_embed）
         if kind == "console":
             return admin.console_panel_text(self), admin.ConsoleView(self.console_live())
         if kind == "verify":
@@ -1880,6 +1903,8 @@ class FreeBot(discord.Client):
             return await asyncio.to_thread(record_embed)
         if kind == "news":
             return support.news_embed(self.settings.get("news") or [])
+        if kind == "recruit":
+            return recruit.embed(self.settings)
         return None
 
     async def _place(self, ch, kind: str, ready: bool | None = None) -> str:
@@ -2200,14 +2225,17 @@ class FreeBot(discord.Client):
             await self.dm(uid, psp_mod.queued_text(product, laps))
         extra = "🤖 エンジン接続済み：自動で代行します。" if psp_mod.engine_on() else "✋ オーナー作業待ち：手作業で代行してください。"
         who = f"・<@{uid}>" if uid else ""
+        ref = res.get("ref", "")
         v = discord.ui.View(timeout=None)
-        v.add_item(psp_cred_button(res.get("ref", "")))
+        v.add_item(psp_cred_button(ref))
+        v.add_item(admin.psp_start_button(ref))
+        v.add_item(admin.psp_done_button(ref))
         await self.notify(f"🎌 **プロスピ代行の入金**：{psp_mod.product_label(product, laps)}"
                           + ("・エナジー有" if res.get("energy") else "") + who + f"\n{extra}")
         label = psp_mod.product_label(product, laps)
         for o in self.cfg.owners:
             await self.dm(int(o), f"🎌 **プロスピ代行 作業待ち**：{label}" + who + f"\n{extra}\n"
-                          "下のボタンで引き継ぎ情報を見られます（管理パネル「🧾 注文」→「🎌 プロスピ作業待ち」からも）。", v)
+                          "🔑 引き継ぎ情報・▶️ 開始をDM・✅ 完了（管理パネル「🧾 注文」→「🎌 プロスピ作業待ち」からも）。", v)
 
     # ---- 🎰 TNくじ（くわしくは kuji.py。引くのはお店が入金を確認したとき）
     async def kuji_buy(self, interaction: discord.Interaction):
@@ -2707,6 +2735,22 @@ class FreeBot(discord.Client):
             v.add_item(review_button(key, shop))
         return "✅ 完了しました！", v
 
+    def pending_review(self, uid: int) -> tuple[str, str, str] | None:
+        """まだ感想を書いていない、完了したゲームの代行（いちばん新しい1件）。(key, 部門, 内容の要約)。無ければ None。
+        「感想を書くまで次の注文に進めない」に使う（2026-12-01。ツムツムは受け取るものが無く、感想を書かずに終わる人が多かった）。
+        管理者・チケット等の商品・REVIEW_GATE_DAYS より前の注文は対象外。"""
+        if self.free.unlimited(uid):
+            return None
+        since = time.time() - REVIEW_GATE_DAYS * 86400
+        for r in self.free.recent_orders(uid, 20):
+            if r.get("state") != "done" or r.get("product") or float(r.get("created") or 0) < since:
+                continue
+            if self.reviewed("dc:" + r["order"]):
+                continue
+            shop = r.get("shop") if r.get("shop") in ("tsum", "puni") else "nyanko"
+            return "dc:" + r["order"], shop, str(r.get("summary") or "")
+        return None
+
     def reviewed(self, key: str) -> bool:
         """その注文の感想がもうあるか。感想は「実行の番号」でも「注文の番号」でも書かれる（どの画面から開いたかで変わる）ので、
         両方を見る（片方で書いたのに、もう片方の画面でまた書かされて実績が二重になるのを防ぐ）。"""
@@ -2791,6 +2835,15 @@ class FreeBot(discord.Client):
         uid = interaction.user.id
         if self.is_blocked(uid):
             return await interaction.response.send_message(BLOCKED_MSG, ephemeral=True)
+        pend = await asyncio.to_thread(self.pending_review, uid)
+        if pend:   # 前の代行の感想を書くまで、次の注文に進めない
+            key, shop, summary = pend
+            v = discord.ui.View(timeout=None)
+            v.add_item(review_button(key, shop, label="⭐ 前回の感想を書く"))
+            return await interaction.response.send_message(
+                f"⭐ **前回のご注文の感想がまだです**（{core.GAME_LABELS.get(shop, '')}・{summary[:50]}）\n"
+                "感想を書いていただくと、次のご注文に進めます（星1〜5・20文字以上）。\n"
+                "書き終わったら、もう一度「🎮 注文する」を押してください。", view=v, ephemeral=True)
         if game in ("tsum", "puni") and not self.free.unlimited(uid) and self.login_wait_text(uid):
             return await interaction.response.send_message(self.login_wait_text(uid), ephemeral=True)
         if admin_ops.paused_shop(game) and not self.free.unlimited(uid):
@@ -2898,7 +2951,8 @@ class FreeBot(discord.Client):
             res = o.get("result") or {}
             secret = (core.result_text({"result": res}) if res else "完了しました。") + core.coupon_line(o)
             shop = "tsum" if o.get("tsum") else "puni" if o.get("puni") else "nyanko"
-            head, v = await self.result_view(interaction.user.id, "dc:" + order_id, shop, secret, must_review=bool(res))
+            # 受け取るものが無い注文（ツムツムのコインなど）も、完了したら感想を書いてもらう（以前は感想の欄が出なかった）
+            head, v = await self.result_view(interaction.user.id, "dc:" + order_id, shop, secret, must_review=True)
             return await self._reply(interaction, head, ephemeral=True, view=v)
         if state == "unpaid":
             amount = int(o.get("amount") or 0)

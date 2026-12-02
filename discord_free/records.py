@@ -134,6 +134,19 @@ def recent(limit: int = 5, shop: str | None = None) -> list[dict]:
     return out
 
 
+# パネルの「最近の感想」は部門ごとに数件ずつ出す。全部門まとめて新しい順だと、件数の多いにゃんこだけで埋まり、
+# ツムツム・ぷにぷにが出てこなかったため（2026-12-01）。感想が無い部門は飛ばす。
+RECENT_PER = {"nyanko": 2, "tsum": 2, "puni": 1, "ai": 1}
+
+
+def recent_mixed(per: dict | None = None) -> list[dict]:
+    """部門ごとの最新を数件ずつ集めて、新しい順に並べる。"""
+    out = []
+    for shop, n in (per or RECENT_PER).items():
+        out += recent(n, shop)
+    return sorted(out, key=lambda r: r["when"], reverse=True)
+
+
 def bars(dist: dict, width: int = 14) -> str:
     """★ごとの件数の棒グラフ（等幅で揃える）。"""
     top = max(dist.values()) or 1

@@ -1,17 +1,28 @@
 # CLAUDE.md — Claude Code 作業ガイド（このリポジトリ）
 
 このファイルは Claude Code セッション開始時に自動で読まれる。作業を始める前にここと、PayPay 関連なら
-`docs/PAYPAY_RECEIVE_MIGRATION.md` を読むこと。補足ルールは `docs/CLAUDE_GUIDE.md` にもある
-（※そこが参照する `AGENTS.md` は削除済み。rootには無い）。
+`docs/PAYPAY_RECEIVE_MIGRATION.md` を読むこと。補足は `docs/CLAUDE_GUIDE.md`。
+
+## 作業開始の早見
+- **この作業フォルダ（`~/ClaudeProjects/catsdaiko5-beta`）は本番がそのまま動かしている**。ブランチは `discord-free` から切り替えない。
+  `docs/` の編集も、販売用ソースの zip（`source_pack.py`）にすぐ反映される（編集後は `tools/run_tests.sh test_source.py`）。
+- 同期：`git fetch --all --prune` → `git status -sb` → `git pull --ff-only`。`main` 用の作業場所は `../catsdaiko-vps-notice`。
+  取得設定に `main` と `discord-free` の両方があること（`git config --get-all remote.origin.fetch`。無ければ
+  `git config --add remote.origin.fetch '+refs/heads/discord-free:refs/remotes/origin/discord-free'`）。
+- テスト：**`tools/run_tests.sh` だけを使う**（下の「開発環境」）。
+- 再起動：`touch ~/catsdaiko-host/restart.request`。記録：`docs/PAYPAY_RECEIVE_MIGRATION.md` §16。
+- 読む順：下の「いまの状態」→ `docs/DISCORD_FREE.md`（お店の中身）→ `docs/MAC_HOST.md`（Mac の運用・障害対応）。
+  `docs/SETUP.md`・`docs/VPS_DEPLOY.md`・`README.md` は主に Web のお店（VPS）の説明。
 
 ## いまの状態（2026-12-01）— まずここを読む
 - **お店は Discord に移転済み**。本番は**自宅Mac**で動く Discord ボット（このブランチ `discord-free`。`main` には入れていない）。
   - 中身：`discord_free/`（bot.py・core.py・support.py・records.py・qa.py・terms.py）。お店の本体（app.py）を同じプロセスで動かし、
     `/run` などを中から呼ぶ。詳しくは **`docs/DISCORD_FREE.md`**、経緯は `docs/PAYPAY_RECEIVE_MIGRATION.md` §16。
   - 中身の追加モジュール：代行3種のほか `aichat.py`（AIに相談・有料）・`kuji.py`（TNくじ）・`psp.py`（プロスピ代行の受付＋リセマラ垢販売）・
-    `ops.py`（安全再起動・日報・購入履歴）。パネル設置コマンドは `/free-setup /ai-setup /kuji-setup /psp-setup /buy-setup` など（全15個）。
+    `ops.py`（安全再起動・日報・購入履歴）。パネル設置コマンドは `/free-setup /ai-setup /kuji-setup /psp-setup /buy-setup /recruit-setup` など（全16個）。
   - **プロスピA代行**：受付と垢販売だけ実装。購入エンジン本体は**リポジトリ外** `~/catsdaiko-host/purosupi/`（まだ完成していない）。
-    自動実行(Vロード周回)と自動アカ作成はまだ作れていない。この機能は管理者のみの実行Bot方針）。詳細はメモ project-prospi-daiko と §16。
+    自動実行(Vロード周回)と自動アカ作成はまだ作れていない（この機能は管理者のみが実行できる Bot にする方針）。
+    詳細は §16 と、この Mac の Claude の記憶 project-prospi-daiko。
   - お金：無料期間は終了（`free_max=0`・すべて有料）。支払いは **Kyash**（Mac 接続済み）。
     **PayPay（請求リンク方式）も導入済み**：管理パネル「🟥 PayPay」でログイン・受付オン/オフ（接続済み・受付はオーナーの判断）。残高はポイント抜き表示。
   - 常駐：**無人起動**（2026-11-30〜。ログインしなくても動く）。LaunchDaemon `com.tnshop.boot.{netguard,tor,shop,claude}`。
@@ -27,8 +38,7 @@
   支払い済み注文の処理・管理画面・ミニゲームは動いたまま。VPS は止めない方針（オーナーの指示）。
 - `main` を変える（＝VPS に反映する）ときは、Mac の作業ツリーを切り替えず、`git worktree` で別の作業場所を作る
   （`../catsdaiko-vps-notice` を使った）。Mac のボットは作業ツリーのコードをそのまま動かしているため。
-- テスト：`.venv/bin/python -m pytest -q test_discord_free.py`（台帳はテストごとに `G._LEDGER_FILE` を差し替える）。
-  ブラウザのテストは `XBOT_CHROMIUM="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"` で手元でも回せる。
+- テスト：`tools/run_tests.sh test_discord_free.py`（台帳はテストごとに `G._LEDGER_FILE` を差し替える）。くわしくは下の「開発環境」。
 - 招待URL（Discord のドメイン）はコード・ドキュメントに書かない（販売用ソースの検査に引っかかり、ソース購入のダウンロードが壊れる）。
 
 ## これは何か
@@ -39,28 +49,31 @@ TN SHOP（にゃんこ大戦争／ツムツム／ぷにぷに の代行、チケ
 ## いちばん大事な3つ
 - **`main` への push ＝ 本番反映**（利用者がいる）。下のテストを通してから push する。
 - **リポジトリは Public**。トークン・電話番号・パスワード・顧客情報を、コミットにも Actions のログにも
-  コードにも出さない。秘密は GitHub Secrets だけ。（`puni_engine/ywp_auto.py` にゲームのキーがあるため Private 推奨。）
+  コードにも出さない。秘密は GitHub Secrets（VPS）と、リポジトリ外の `~/.catsdaiko5.env`（Mac）だけに置く。（`puni_engine/ywp_auto.py` にゲームのキーがあるため Private 推奨。）
 - **返答・コミット・画面の文言は日本語**。依頼主はスマホで読む。結論を先に、短く。
 
 ## 開発環境（この作業機に常設済み）
 - `uv` + Python 3.12 + venv が `.venv/` にある（依存・pytest・ruff 入り）。`.venv` は git 無視。
-- テスト：`.venv/bin/python -m pytest test_paypay_billing.py test_paypay_mobile.py`（関連する `test_paypay_*.py` も）。
-  - **全体を回すときは `-s` を付ける**（付けないと pytest のキャプチャとログの相互作用で
-    `ValueError: I/O operation on closed file` が多発し連鎖失敗する。CIは別実行で通る）。`exchange` と `xbot` は別物なので
-    `--ignore=exchange --ignore=xbot`。
-- lint：`.venv/bin/ruff check .`（設定は `ruff.toml`。見るのは構文・未定義名・未使用importだけ）。
+- テスト：`tools/run_tests.sh`（ruff ＋ smoke ＋ selftest ＋ `test_*.py` 全部）。一部だけは `tools/run_tests.sh test_paypay_billing.py`。
+  - **この Mac で `pytest`・`selftest.py` を直接回さない**。本番と同じ `/tmp/bcsfe*` を読み書き・削除するテストがある。
+    スクリプトは作業ツリーを一時フォルダに写し、`sandbox-exec` で本番の場所への書き込み・秘密の読み取りを禁じて回す。
+  - ファイルごとに別々に回す（まとめて回すと連鎖して失敗する）。`exchange` と `xbot` は別物で対象外。
+  - ブラウザのテストは Playwright と Chrome が無ければ飛ばされる。Playwright の入った環境では
+    `XBOT_CHROMIUM="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"` を付けて回す（この Mac の `.venv` には未導入。CI では実行される）。
+- lint だけなら `.venv/bin/ruff check .`（設定は `ruff.toml`。見るのは構文・未定義名・未使用importだけ）。
+- CI：`discord-free` への push と PR で `.github/workflows/discord-free-ci.yml`（中身は `tools/run_tests.sh`。デプロイはしない）。
 - 依存を入れ直すなら `uv pip install -r requirements.txt -c constraints.txt pytest ruff`。
 - ブラウザ：Playwright の chromium はこの環境のCDN不通で入らない。**WAF通過やUI確認はシステムの
   Google Chrome（Playwright `channel="chrome"`）で代替**できる。
 
-## デプロイと確認
-- push すると `.github/workflows/vps-deploy.yml`（Deploy to VPS）と CI が走る。
+## デプロイと確認（`main`＝VPS）
+- `main` に push すると `.github/workflows/vps-deploy.yml`（Deploy to VPS）と CI が走る。
 - 確認：`gh run list --repo tenma2066-tech/CatsDaiko5-Beta` で最新 run が success か見る。
   `curl -s -o /dev/null -w "%{http_code}" https://nyanko-daiko-tnshop.duckdns.org/health` が 200。
 - `docs/**`・`**.md`・`exchange/**`・`xbot/**` だけの変更はデプロイをスキップする（paths-ignore）。
 - デプロイが異様に長いときは撤去済みの `waf` コンテナが復活していないか見る（pypi不通で延々再試行する）。
 
-## PayPay 受け取り（最重要・経緯は docs/PAYPAY_RECEIVE_MIGRATION.md）
+## PayPay 受け取り（移転前の VPS の記録。Mac の現状は「いまの状態」・経緯は docs/PAYPAY_RECEIVE_MIGRATION.md）
 - 受け取りは**モバイルアプリAPI（app4 BFF・Bearer）**。トークンは**自宅Macで発行**して管理画面に取り込む方式。
   VPSはWAFに弾かれて発行できない。アプリ版は 5.72.2 を名乗る（PayPayが古い版を禁止したため）。
 - **請求リンク方式**（お店が請求リンクを作り→お客さんが払い→取引履歴で照合。受け取りPOST=S9999 を使わない）を

@@ -109,6 +109,7 @@ class ServerView(discord.ui.View):
         _btn(self, "🔄 全パネルを今すぐ最新に", "free:adm:refresh", "refresh", discord.ButtonStyle.primary, row=2)
         _btn(self, "🛟 安全に再起動", "free:adm:saferestart", "safe_restart", discord.ButtonStyle.danger, row=2)
         _btn(self, "✖ 再起動の予約をやめる", "free:adm:cancelrestart", "cancel_restart", row=2)
+        _btn(self, "⚡ 強制再起動", "free:adm:forcerestart", "force_restart", discord.ButtonStyle.danger, row=2)
         _btn(self, "🔁 認証の方式（ベッドロック／このBot）", "free:adm:verifymode", "verify_mode", row=3)
         _btn(self, "🧹 管理パネルを並べ直す", "free:adm:tidy", "tidy", row=3)
         _btn(self, "📣 ここを通知チャンネルにする", "free:adm:notify", "notify_here", discord.ButtonStyle.success, row=4)
@@ -1167,6 +1168,36 @@ async def _cancel_restart(ia):
     await _send(ia, "✖ 再起動の予約をやめました。新しい実行の受付も元に戻しました。")
 
 
+class ForceRestartConfirm(discord.ui.View):
+    """⚡ 強制再起動の確認。実行中の注文は中断されるので、件数を見せてから押してもらう（5分で無効）。"""
+
+    def __init__(self):
+        super().__init__(timeout=300)
+
+    @discord.ui.button(label="⚡ 今すぐ再起動する", style=discord.ButtonStyle.danger)
+    async def go(self, interaction: discord.Interaction, _b):
+        if not _guard(interaction):
+            return await interaction.response.send_message(DENIED, ephemeral=True)
+        self.stop()
+        await interaction.response.edit_message(content="⚡ 再起動します。15秒ほどで戻ります。", view=None)
+        await interaction.client.force_restart(f"<@{interaction.user.id}>", interaction.user.id)
+
+    @discord.ui.button(label="やめる", style=discord.ButtonStyle.secondary)
+    async def no(self, interaction: discord.Interaction, _b):
+        self.stop()
+        await interaction.response.edit_message(content="やめました。", view=None)
+
+
+async def _force_restart(ia):
+    await _thinking(ia)
+    n = len(await asyncio.to_thread(ia.client.busy_now))
+    warn = (f"⚠️ いま **実行中・入金確認中の注文が {n}件** あります。**中断されます**"
+            "（2時間以内の注文は、起動後に自動で続きから再開を試みます。うまくいかなければお客さんに「もう一度実行」の DM が届きます）。"
+            if n else "いま実行中の注文はありません。")
+    await _send(ia, "⚡ **強制再起動**：注文の終わりを待たずに、すぐボットを再起動します。\n" + warn +
+                "\n-# 待てるときは「🛟 安全に再起動」を使ってください。", view=ForceRestartConfirm())
+
+
 async def _psp_wait(ia):
     """プロスピ代行で、入金済み・まだ引き継ぎ情報を消していない注文の一覧（管理者が手作業で代行するとき）。"""
     await _thinking(ia)
@@ -1185,12 +1216,32 @@ async def _psp_wait(ia):
         who = f"<@{r['user']}>" if r.get("user") else "（不明）"
         out.append(f"`{when}` {P.product_label(res.get('product_key',''), int(res.get('laps') or 0))}"
                    + ("・エナジー有" if res.get("energy") else "") + f"　{who}")
-        if len(v.children) < 20:
+        if len(v.children) < 21:   # 1注文=3ボタン（Discord の上限25以内に収める）
             v.add_item(B.psp_cred_button(ref))
+            v.add_item(psp_start_button(ref))
             v.add_item(psp_done_button(ref))
     if not out:
         return await _send(ia, "🎌 作業待ちのプロスピ代行はありません。", title="🎌 プロスピ作業待ち")
-    await _send(ia, "\n".join(out[:15]) + "\n-# 🔑 で引き継ぎ情報・✅ で完了（情報を消す）。", title="🎌 プロスピ作業待ち", view=v)
+    await _send(ia, "\n".join(out[:15]) + "\n-# 🔑 引き継ぎ情報・▶️ 開始をDM・✅ 完了（お客さんに完了DM＋情報を消す）。",
+                title="🎌 プロスピ作業待ち", view=v)
+
+
+def psp_start_button(ref: str) -> discord.ui.Button:
+    """作業待ちの注文で、お客さんに「開始しました」の定型DMを送る（手作業の代行のとき）。"""
+    b = discord.ui.Button(label="▶️ 開始をDM", style=discord.ButtonStyle.primary)
+
+    async def cb(ia):
+        if not _guard(ia):
+            return await ia.response.send_message(DENIED, ephemeral=True)
+        from discord_free import psp as P
+        c = await asyncio.to_thread(ia.client.psp_creds.get, ref)
+        if not c:
+            return await ia.response.send_message("この注文は見つかりません（完了済みかもしれません）。", ephemeral=True)
+        sent = await ia.client.dm(int(c["uid"]), P.started_text(c.get("product", ""), int(c.get("laps") or 0)))
+        await ia.response.send_message("▶️ お客さんに開始の連絡を送りました。" if sent
+                                       else "⚠️ お客さんがDMを閉じているため、連絡を送れませんでした。", ephemeral=True)
+    b.callback = cb
+    return b
 
 
 def psp_done_button(ref: str) -> discord.ui.Button:
@@ -1199,8 +1250,15 @@ def psp_done_button(ref: str) -> discord.ui.Button:
     async def cb(ia):
         if not _guard(ia):
             return await ia.response.send_message(DENIED, ephemeral=True)
+        from discord_free import psp as P
+        c = await asyncio.to_thread(ia.client.psp_creds.get, ref)   # 情報を消す前に、お客さんへ完了を知らせる
+        sent = False
+        if c:
+            sent = await ia.client.dm(int(c["uid"]), P.done_text(c.get("product", ""), int(c.get("laps") or 0)))
         await asyncio.to_thread(ia.client.psp_creds.forget, ref)
-        await ia.response.send_message("✅ 完了にしました。預かっていた引き継ぎ情報を消しました。", ephemeral=True)
+        tail = ("お客さんに完了DMを送りました。" if sent
+                else "（お客さんがDMを閉じているため、完了DMは届いていません。）" if c else "")
+        await ia.response.send_message("✅ 完了にしました。預かっていた引き継ぎ情報を消しました。" + tail, ephemeral=True)
     b.callback = cb
     return b
 
@@ -1238,7 +1296,7 @@ class PspStockModal(discord.ui.Modal, title="リセマラ垢を在庫に追加")
 
 
 ACTIONS.update({"report": _report, "aicost": _aicost, "kujihist": _kujihist, "safe_restart": _safe_restart,
-                "cancel_restart": _cancel_restart, "psp_wait": _psp_wait,
+                "cancel_restart": _cancel_restart, "force_restart": _force_restart, "psp_wait": _psp_wait,
                 "psp_addstock": _psp_addstock, "psp_stock": _psp_stock})
 
 
@@ -1717,13 +1775,17 @@ class PPOpsView(discord.ui.View):
         super().__init__(timeout=900)
         self.settings = settings
         lim = ppops.limits(settings)
+        sc = ppops.scan(settings)
+        scan_lbl = "💠 支払いリンクで払う" + ("（🧪確認だけ）" if sc["on"] and sc["dry"] else "" if sc["on"] else "（⛔オフ）")
         for label, fn, style, row in (("💸 送金リンクを作る（返金など）", self._link, discord.ButtonStyle.primary, 0),
                                       ("👤 PayPay ID に送金", self._send, discord.ButtonStyle.primary, 0),
                                       ("🏦 出金（PayPay銀行）", self._payout, discord.ButtonStyle.primary, 1),
                                       ("↩️ 送金リンクを取り消す", self._cancel, discord.ButtonStyle.secondary, 1),
                                       ("📥 もらったリンクを受け取る", self._accept, discord.ButtonStyle.success, 2),
                                       ("🧾 明細", self._history, discord.ButtonStyle.secondary, 2),
-                                      (f"⚙️ 上限（1回{lim['once']:,}円・1日{lim['day']:,}円）", self._limits, discord.ButtonStyle.secondary, 3)):
+                                      (f"⚙️ 上限（1回{lim['once']:,}円・1日{lim['day']:,}円）", self._limits, discord.ButtonStyle.secondary, 3),
+                                      ("🔀 支払いリンクの設定", self._scan_cfg, discord.ButtonStyle.secondary, 3),
+                                      (scan_lbl, self._scan, discord.ButtonStyle.danger, 4)):
             b = discord.ui.Button(label=label, style=style, row=row)
             b.callback = self._wrap(fn)
             self.add_item(b)
@@ -1774,6 +1836,12 @@ class PPOpsView(discord.ui.View):
 
     async def _limits(self, ia):
         await self._money(ia, LimitModal(self.settings))
+
+    async def _scan(self, ia):
+        await self._money(ia, ScanModal(self.settings))
+
+    async def _scan_cfg(self, ia):
+        await _send(ia, scan_cfg_text(self.settings), title="🔀 支払いリンクの設定", view=ScanCfgView(self.settings))
 
 
 class MoneyModal(AuthModal):
@@ -1972,3 +2040,128 @@ async def _pp_ops(ia):
 
 
 ACTIONS["pp_ops"] = _pp_ops
+
+
+# ---------------------------------------------------------------- 支払いリンク（お店のQR）で支払う
+def scan_cfg_text(settings) -> str:
+    sc = ppops.scan(settings)
+    on = "✅ **オン**（使える）" if sc["on"] else "⛔ **オフ**（使えない）"
+    dry = "🧪 **確認だけ**（金額と店を見るだけ・実際には払わない）" if sc["dry"] else "💰 **本番**（実際にお金が出ていく）"
+    return (f"お店の PayPay 支払いリンク（…webcashier?code=… の QR）を、iPhone で読む代わりに Mac から払います。\n\n"
+            f"・機能：{on}\n・モード：{dry}\n・1回の天井：**{ppops.SCAN_MAX:,}円**（固定）＋ 送金などと共通の上限\n\n"
+            "💡 まず「使う（オン）」＋「確認だけ」で、金額と店名が正しく出るか試してください。"
+            "大丈夫なら「本番」にすると、実際に払えます。お金が動く操作なので、払うたびに 暗証番号＋iPhone の6桁 と確認が要ります。")
+
+
+class ScanCfgView(discord.ui.View):
+    def __init__(self, settings):
+        super().__init__(timeout=900)
+        sc = ppops.scan(settings)
+        for label, fn, style in ((("☑️ 使う（オン）" if sc["on"] else "✅ 使う（オン）にする"), self._on,
+                                  discord.ButtonStyle.secondary if sc["on"] else discord.ButtonStyle.success),
+                                 (("☑️ 使わない（オフ）" if not sc["on"] else "⛔ 使わない（オフ）にする"), self._off,
+                                  discord.ButtonStyle.secondary if not sc["on"] else discord.ButtonStyle.danger),
+                                 (("☑️ 確認だけ" if sc["dry"] else "🧪 確認だけにする"), self._dry,
+                                  discord.ButtonStyle.secondary if sc["dry"] else discord.ButtonStyle.primary),
+                                 (("☑️ 本番" if not sc["dry"] else "💰 本番にする（実際に払う）"), self._real,
+                                  discord.ButtonStyle.secondary if not sc["dry"] else discord.ButtonStyle.danger)):
+            b = discord.ui.Button(label=label, style=style)
+            b.callback = self._wrap(fn)
+            self.add_item(b)
+
+    def _wrap(self, fn):
+        async def cb(ia):
+            if not _guard(ia):
+                return await ia.response.send_message(DENIED, ephemeral=True)
+            await fn(ia)
+        return cb
+
+    async def _apply(self, ia, *, on=None, dry=None, msg: str):
+        ppops.set_scan(ia.client.settings, on=on, dry=dry)
+        await _pp_tell(ia, "支払いリンクの設定：" + msg)
+        await ia.response.edit_message(content=None, embed=discord.Embed(
+            title="🔀 支払いリンクの設定", description=scan_cfg_text(ia.client.settings), color=0x5865F2),
+            view=ScanCfgView(ia.client.settings))
+
+    async def _on(self, ia):
+        await self._apply(ia, on=True, msg="オン")
+
+    async def _off(self, ia):
+        await self._apply(ia, on=False, msg="オフ")
+
+    async def _dry(self, ia):
+        await self._apply(ia, dry=True, msg="確認だけ")
+
+    async def _real(self, ia):
+        await self._apply(ia, dry=False, msg="本番（実際に払う）")
+
+
+class ScanModal(AuthModal):
+    """支払いリンクの URL ＋ 二段構え。読み取り（金額・店）→ 確認 → 支払い。"""
+
+    def __init__(self, settings):
+        super().__init__("支払いリンクで支払う", settings)
+        self.url = discord.ui.TextInput(label="支払いリンク（…webcashier?code=… か QR の URL）",
+                                        style=discord.TextStyle.paragraph, max_length=400)
+        self.add_item(self.url)
+
+    async def on_submit(self, ia: discord.Interaction):
+        st = ia.client.settings
+        if not ppops.scan(st)["on"]:
+            return await _send(ia, "⛔ 支払いリンクでの支払いは、いまオフです。「🔀 支払いリンクの設定」でオンにしてください。")
+        code = ppops.scan_code_url(str(self.url.value))
+        if not code:
+            return await _send(ia, "⚠️ PayPay の支払いリンクが見つかりませんでした。"
+                                   "`…webcashier?code=https://qr.paypay.ne.jp/…` の形か、その QR の URL を貼ってください。")
+        ok, why = self.auth(ia)
+        if not ok:
+            return await _con_fail(ia, why)
+        await ia.response.defer(ephemeral=True, thinking=True)
+        try:
+            info = await ppops.scan_info(code)
+        except ppops.OpError as exc:
+            return await _send(ia, f"⚠️ {exc.message}")
+        over = ppops.scan_guard(st, int(info["amount"]))
+        if over:
+            return await _send(ia, f"⛔ {over}")
+        store = info["store"] or "（店名不明）"
+        if ppops.scan(st)["dry"]:
+            return await _send(ia, f"🧪 **確認だけモードです（払っていません）**\n"
+                                   f"お店：**{store}**\n金額：**{int(info['amount']):,}円**\n\n"
+                                   "この内容で良ければ「🔀 支払いリンクの設定」で「本番」にして、もう一度どうぞ。")
+        await _send(ia, f"⚠️ **{store}** に **{int(info['amount']):,}円** を PayPay で支払います。"
+                        "**すぐに支払われ、取り消せません。** よろしいですか？", view=ScanConfirm(info))
+
+
+class ScanConfirm(discord.ui.View):
+    def __init__(self, info: dict):
+        super().__init__(timeout=180)
+        self.info = info
+
+    @discord.ui.button(label="支払う", style=discord.ButtonStyle.danger)
+    async def go(self, ia: discord.Interaction, _b):
+        if not _guard(ia):
+            return await ia.response.send_message(DENIED, ephemeral=True)
+        self.stop()
+        await ia.response.edit_message(content="▶️ 支払っています…", view=None)
+        st = ia.client.settings
+        yen = int(self.info["amount"])
+        over = ppops.scan_guard(st, yen)   # 確認のあいだに設定・合計が変わっているかもしれないので、もう一度
+        if over:
+            return await ia.followup.send(f"⛔ {over}", ephemeral=True)
+        try:
+            r = await ppops.scan_pay(self.info)
+            ppops.record_spend(st, "pay", yen, order_id=r.get("order_id", ""))
+            await ia.followup.send(f"✅ **{r['merchant_name'] or self.info.get('store') or 'お店'}** に **{r['amount']:,}円** を支払いました。"
+                                   + (f"\n取引番号 `{r['order_id']}`" if r.get("order_id") else ""), ephemeral=True)
+            await _pp_tell(ia, f"支払いリンクで支払い {r['amount']:,}円（{r['merchant_name'] or self.info.get('store') or '店'}）")
+        except ppops.OpError as exc:
+            if exc.unsure:   # 通っているかもしれない → 今日の合計に数えておく（上限を超えて二重に払わないように）
+                ppops.record_spend(st, "pay", yen)
+            await ia.followup.send(f"⚠️ {exc.message}", ephemeral=True)
+            await _pp_tell(ia, f"{'結果不明' if exc.unsure else '失敗'}（支払いリンク {yen:,}円）：{exc.message[:120]}")
+
+    @discord.ui.button(label="やめる", style=discord.ButtonStyle.secondary)
+    async def no(self, ia: discord.Interaction, _b):
+        self.stop()
+        await ia.response.edit_message(content="やめました。", view=None)

@@ -868,6 +868,21 @@ class ReviewFirst(unittest.TestCase):
             self.assertTrue(self.fake.reviewed("dc:JOB1"))
             self.assertFalse(self.fake.reviewed("dc:OTHER"))
 
+    def test_next_order_waits_for_review(self):
+        """完了した代行の感想を書くまで、次の注文に進めない（受け取るものが無いツムツムも）。管理者・古い注文・商品は対象外。"""
+        import time as _t
+        from discord_free import records
+        me = self.fake.free.shop.owner_of(U1)
+        now = _t.time()
+        orders = {"T1": {"owner": me, "state": "done", "job": {"mode": "tsum"}, "amount": 0, "created": now - 60, "summary": "ツムツム代行"},
+                  "OLD": {"owner": me, "state": "done", "amount": 0, "created": now - 40 * 86400},
+                  "TK": {"owner": me, "state": "done", "product": {"type": "once"}, "amount": 100, "created": now}}
+        with patch.dict(A._orders, orders, clear=True):
+            self.assertEqual(self.B.FreeBot.pending_review(self.fake, U1)[:2], ("dc:T1", "tsum"))
+            self.assertIsNone(self.B.FreeBot.pending_review(self.fake, OWNER))          # 管理者は止めない
+            records.add("dc:T1", "tsum", 5, "ツムツムの代行がとても早くて助かりました。")
+            self.assertIsNone(self.B.FreeBot.pending_review(self.fake, U1))             # 書いたら進める（古い注文・商品は数えない）
+
     def _ia(self):
         from types import SimpleNamespace
         from unittest.mock import AsyncMock
@@ -1006,6 +1021,20 @@ class RecordLook(unittest.TestCase):
         self.assertTrue(only.fields and all("ツムツム" in f.name for f in only.fields))  # 部門で絞れる
         self.assertIn("🕒 ", only.fields[0].value)                                       # 詳しい日時
 
+    def test_recent_shows_every_department(self):
+        """にゃんこが大量でも、最近の感想にツムツム・ぷにぷにが出る。"""
+        from discord_free import bot as B
+        from discord_free import records
+        records.add("dc:t", "tsum", 5, "ツムツムの代行がとても早くて助かりました。")
+        records.add("dc:p", "puni", 5, "ぷにぷにの代行がとても丁寧で助かりました。")
+        for i in range(20):
+            records.add(f"dc:n{i}", "nyanko", 5, "にゃんこの代行がとても早くて助かりました。")
+        shops = [r["shop"] for r in records.recent_mixed()]
+        self.assertEqual((shops.count("nyanko"), shops.count("tsum"), shops.count("puni")), (2, 1, 1))
+        names = " ".join(f.name for f in B.record_embed().fields)
+        self.assertIn("ツムツム", names)
+        self.assertIn("ぷにぷに", names)
+
     def test_bars(self):
         from discord_free import records
         b = records.bars({5: 10, 4: 5, 3: 0, 2: 0, 1: 1}).splitlines()
@@ -1134,6 +1163,7 @@ class AdminPanels(unittest.TestCase):
         from discord_free import watch
         self.bot.login_guard = watch.LoginGuard()
         self.bot.login_wait_text = lambda uid: B.FreeBot.login_wait_text(self.bot, uid)
+        self.bot.pending_review = lambda uid: None   # 感想待ちの注文は無い（感想の確認は ReviewFirst で見る）
 
         def ia(uid):
             return SimpleNamespace(user=SimpleNamespace(id=uid), response=SimpleNamespace(send_message=AsyncMock()))
@@ -2198,6 +2228,91 @@ class PayPayOps(unittest.TestCase):
         self.assertEqual(admin._ops_ready(self.st), "")
         self.assertIn("pp_ops", admin.ACTIONS)
 
+    def test_scan_code_url(self):
+        from discord_free import ppops as O
+        qr = "https://qr.paypay.ne.jp/28180104qjn89iFRTANx7EmC"
+        full = ("https://www.paypay.ne.jp/app/webcashier?code=" + qr
+                + "&pid=QRCode&link_key=" + qr + "&af_dp=paypay://payment")
+        self.assertEqual(O.scan_code_url(full), qr)                       # webcashier の code= を拾う
+        self.assertEqual(O.scan_code_url("お店 " + qr + " です"), qr)       # 本文中のリンク
+        self.assertEqual(O.scan_code_url("28180104qjn89iFRTANx7EmC"), qr)  # コードだけ
+        self.assertEqual(O.scan_code_url("https://example.com/x"), "")     # 別のリンクは拾わない
+        self.assertEqual(O.scan_code_url(""), "")
+
+    def test_scan_switch_and_guard(self):
+        from discord_free import ppops as O
+        self.assertEqual(O.scan(self.st), {"on": False, "dry": True})       # 既定は オフ＋確認だけ
+        self.assertIn("いまオフ", O.scan_guard(self.st, 100))               # オフなら払えない
+        O.set_scan(self.st, on=True)
+        self.assertEqual(O.scan(self.st), {"on": True, "dry": True})
+        self.assertEqual(O.scan_guard(self.st, 3000), "")                   # オン・上限内は通る
+        self.assertIn("1回", O.scan_guard(self.st, O.SCAN_MAX + 1))         # 固定の天井
+        O.record_spend(self.st, "pay", O.LIMIT_DAY)
+        self.assertIn("今日の上限", O.scan_guard(self.st, 100))             # 1日の上限にも数える
+        O.set_scan(self.st, dry=False)
+        self.assertEqual(O.scan(self.st), {"on": True, "dry": False})
+
+    def test_scan_info_and_pay(self):
+        import asyncio
+
+        from discord_free import ppops as O
+        qr = "https://qr.paypay.ne.jp/28180104qjn89iFRTANx7EmC"
+        info_res = {"header": {"resultCode": "S0000"}, "payload": {
+            "codeInfo": {"dynamicCodeInfo": {"amount": 1200, "merchantOrderId": "MO-1", "code": "CODE-1",
+                                             "merchantInfo": {"merchantId": "M-1", "merchantName": "にゃんこ商店"}}},
+            "paymentMethodInfo": {"paymentMethodIdString": "PM-1"}}}
+
+        async def get_raw(full):
+            assert "code=" + qr in full and "isScannedFromFile=false" in full
+            return 200, info_res
+        with patch.object(O.G, "mobile_get_raw", side_effect=get_raw):
+            info = asyncio.run(O.scan_info(qr))
+        self.assertEqual(info["amount"], 1200)
+        self.assertEqual(info["store"], "にゃんこ商店")
+        self.assertEqual((info["merchant_id"], info["code"], info["payment_method_id"]), ("M-1", "CODE-1", "PM-1"))
+
+        bodies = []
+
+        async def post(url, params, body):
+            bodies.append(body)
+            return 200, {"header": {"resultCode": "S0000"}, "payload": {"paymentInfo": {
+                "orderInfo": {"orderId": "ORD-9", "statusInfo": {"orderStatus": "COMPLETED"}},
+                "participantDetails": {"title": "にゃんこ商店", "amountDetail": {"amount": {"value": 1200}}}}}}
+        with patch.object(O.G, "_mobile_post", side_effect=post):
+            r = asyncio.run(O.scan_pay(info))
+        self.assertEqual((r["amount"], r["order_id"], r["merchant_name"]), (1200, "ORD-9", "にゃんこ商店"))
+        b = bodies[0]
+        self.assertEqual(b["mode"], "DYNAMIC_QR")
+        self.assertEqual(b["paymentMethodType"], "WALLET")
+        self.assertEqual((b["merchantId"], b["code"], b["paymentMethodId"], b["amount"]), ("M-1", "CODE-1", "PM-1", 1200))
+        self.assertFalse(b["agreeSimilarTransactionFlag"])
+        self.assertNotEqual(b["requestId"], "97e4b15d-2e8a-499d-8d21-78d8953cdced")  # 毎回あたらしい（ライブラリの固定値を使わない）
+
+    def test_scan_bad_responses(self):
+        import asyncio
+
+        from discord_free import ppops as O
+        qr = "https://qr.paypay.ne.jp/28180104qjn89iFRTANx7EmC"
+
+        async def no_amount(full):   # 金額の決まっていないリンクは断る
+            return 200, {"header": {"resultCode": "S0000"}, "payload": {"codeInfo": {"dynamicCodeInfo": {
+                "merchantInfo": {"merchantId": "M-1"}, "code": "C", "merchantOrderId": "O"}},
+                "paymentMethodInfo": {"paymentMethodIdString": "PM-1"}}}
+        with patch.object(O.G, "mobile_get_raw", side_effect=no_amount):
+            with self.assertRaises(O.OpError) as e:
+                asyncio.run(O.scan_info(qr))
+        self.assertIn("金額", e.exception.message)
+
+        info = {"amount": 100, "merchant_id": "M", "merchant_order_id": "O", "code": "C", "payment_method_id": "P", "store": "店"}
+
+        async def failed(url, params, body):   # 支払いが成立しなかった状態は失敗にする
+            return 200, {"header": {"resultCode": "S0000"}, "payload": {"paymentInfo": {
+                "orderInfo": {"orderId": "X", "statusInfo": {"orderStatus": "FAILED"}}, "participantDetails": {}}}}
+        with patch.object(O.G, "_mobile_post", side_effect=failed):
+            with self.assertRaises(O.OpError) as e:
+                asyncio.run(O.scan_pay(info))
+        self.assertIn("成立しません", e.exception.message)
+
 
 class NyankoFlow(unittest.TestCase):
     def test_summary_and_buttons(self):
@@ -2702,6 +2817,40 @@ class OpsTools(unittest.TestCase):
             asyncio.run(B.FreeBot.restart_tick(fake))
             self.assertEqual(len(exits), 1)                                    # 2回目はしない
 
+    def test_force_restart_does_not_wait(self):
+        """⚡ 強制再起動：実行中があっても待たずに終了。予約は消す（起動後に二重に再起動しない）。"""
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from discord_free import bot as B
+        from discord_free import ops
+        from discord_free import support as S
+        st = S.Settings(os.path.join(tempfile.mkdtemp(), "s.json"))
+        fake = SimpleNamespace(settings=st, free=SimpleNamespace(A=SimpleNamespace(_drain_until=999.0)), notify=AsyncMock(),
+                               busy_now=lambda: [{"state": "started"}])
+        fake.cancel_restart = lambda: B.FreeBot.cancel_restart(fake)
+        exits = []
+
+        class FakeTimer:
+            def __init__(self, delay, fn):
+                self.fn = fn
+
+            def start(self):
+                exits.append(self.fn)
+        with patch.object(ops, "RESTART_FILE", Path(tempfile.mkdtemp()) / "restart.request"), \
+                patch.object(B.threading, "Timer", FakeTimer), patch.object(B.os, "_exit"), \
+                patch.object(B.admin.console, "audit"):
+            ops.RESTART_FILE.write_text("")
+            st.set("restart_pending", {"at": time.time(), "by": "x"})
+            asyncio.run(B.FreeBot.force_restart(fake, "<@1>", 1))
+            self.assertEqual(len(exits), 1)                                    # 実行中があっても待たない
+            self.assertFalse(ops.RESTART_FILE.exists())
+            self.assertFalse((st.get("restart_pending") or {}).get("at"))     # 予約は消した
+            self.assertIn("1件", fake.notify.await_args.args[0])
+            exits[0]()
+            B.os._exit.assert_called_once_with(0)
+
     def test_admin_buttons_have_actions(self):
         from discord_free import admin
         for view in (admin.OrdersView(), admin.ServerView()):
@@ -2809,12 +2958,57 @@ class Psp(unittest.TestCase):
         from discord_free import bot as B
         from discord_free import psp
         self.assertIn("psp", core.PANEL_KINDS)
-        ids = [c.custom_id for c in B.PspPanel().children]
-        self.assertTrue(all(f"psp:buy:{k}" in ids for k in psp.PRODUCTS))
+        panel = B.PspPanel()
+        sel = next(c for c in panel.children if getattr(c, "custom_id", "") == "psp:menu")
+        self.assertEqual({o.value for o in sel.options}, set(psp.PRODUCTS))   # 全商品がプルダウンに並ぶ
+        self.assertTrue(all(o.description for o in sel.options))             # 各商品に説明がつく（わかりやすく）
+        self.assertEqual(len(sel.options), len(psp.MENU_ORDER))
+        ids = [getattr(c, "custom_id", "") for c in panel.children]
+        self.assertIn("psp:acct", ids)
         self.assertIn("free:history", ids)                     # 🧾 購入履歴も付く
         m = B.PspModal(None, "mcustom")
         self.assertEqual(len(m.children), 3)                   # コード・パスワード・周回数
         self.assertEqual(len(B.PspModal(None, "m10").children), 2)
+
+    def test_start_done_texts(self):
+        from discord_free import psp
+        self.assertIn("★M 10周", psp.started_text("m10", 10))
+        self.assertIn("ログインしないで", psp.started_text("m10", 10))
+        self.assertIn("完了", psp.done_text("m20", 20))
+        self.assertIn("★M 20周", psp.done_text("m20", 20))
+
+    def test_wait_buttons_notify_customer(self):
+        """作業待ちの ▶️開始 / ✅完了 ボタンが、お客さんに定型DMを送る（完了は情報も消す）。"""
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from discord_free import admin, psp
+        creds = psp.CredStore(None)                            # path None＝暗号化なしの素の保持（テスト用）
+        creds.put("refX", U1, "m10", 10, "ABCD1234", "pw")
+
+        def ia(uid=OWNER, dm_ok=True):
+            client = SimpleNamespace(cfg=SimpleNamespace(owners={OWNER}), psp_creds=creds,
+                                     dm=AsyncMock(return_value=dm_ok))
+            return SimpleNamespace(user=SimpleNamespace(id=uid), client=client,
+                                   response=SimpleNamespace(send_message=AsyncMock()))
+
+        async def run():
+            i = ia()
+            await admin.psp_start_button("refX").callback(i)
+            self.assertEqual(i.client.dm.await_args.args[0], U1)
+            self.assertIn("開始", i.client.dm.await_args.args[1])
+            self.assertIsNotNone(creds.get("refX"))            # 開始では消さない
+
+            i2 = ia()
+            await admin.psp_done_button("refX").callback(i2)
+            self.assertIn("完了", i2.client.dm.await_args.args[1])
+            self.assertIsNone(creds.get("refX"))               # 完了で引き継ぎ情報を消す
+
+            bad = ia(uid=U2)                                    # 管理者以外は弾く・DMしない
+            await admin.psp_start_button("refX").callback(bad)
+            bad.client.dm.assert_not_awaited()
+        asyncio.run(run())
 
 
 class ThroughAppPsp(ThroughApp):
@@ -2901,3 +3095,76 @@ class ThroughAppPspAcct(ThroughApp):
                                               {"ref": "pspacct12345", "price": 999999})[0], 400)   # 上限超え
         self.assertEqual(self.free.shop._call(U1, "post", "/api/psp/account/order",
                                               {"ref": "bad ref", "price": 300})[0], 400)
+
+
+class Recruit(unittest.TestCase):
+    """📣 管理者募集：内容は自由に設定・応募はオーナーへ・通知は @everyone（確認つき）。"""
+
+    def setUp(self):
+        from discord_free import support as S
+        self.tmp = tempfile.TemporaryDirectory()
+        self.st = S.Settings(os.path.join(self.tmp.name, "s.json"))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _ia(self, uid):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        bot = SimpleNamespace(settings=self.st, cfg=SimpleNamespace(owners={OWNER}), refresh_panels=AsyncMock(),
+                              dm=AsyncMock(return_value=True), notify=AsyncMock())
+        return SimpleNamespace(user=SimpleNamespace(id=uid, display_name="たろう"), client=bot, channel=SimpleNamespace(send=AsyncMock()),
+                               response=SimpleNamespace(send_message=AsyncMock(), send_modal=AsyncMock(), edit_message=AsyncMock()))
+
+    def test_post_embed_and_apps(self):
+        from discord_free import recruit as R
+        self.assertIn("準備中", R.embed(self.st).description)
+        R.save_post(self.st, {"need": "Discordに毎日いられる", "deposit": "1000円", "job": "チケット対応", "perk": "割引", "cond": "15歳以上"},
+                    open_=True)
+        e = R.embed(self.st)
+        self.assertEqual([f.name for f in e.fields], [label for _, label in R.FIELDS])
+        self.assertIn("1000円", e.fields[1].value)
+        self.assertFalse(R.add_app(self.st, U1, "a", {"intro": "よろしく", "skill": "対応", "time": "夜", "note": ""}))
+        self.assertTrue(R.add_app(self.st, U1, "a", {"intro": "更新", "skill": "x", "time": "夜", "note": ""}))   # 1人1件（上書き）
+        self.assertEqual(len(R.apps(self.st)), 1)
+        self.assertIn("更新", R.apps_text(self.st))
+        R.set_open(self.st, False)
+        self.assertIn("締め切", R.embed(self.st).description)
+        self.assertTrue(R.announce_text().startswith("@everyone"))
+
+    def test_panel_buttons_and_guards(self):
+        import asyncio
+
+        from discord_free import bot as B
+        from discord_free import core as C
+        from discord_free import recruit as R
+        self.assertIn("recruit", C.PANEL_KINDS)
+        v = R.RecruitPanel()
+        self.assertEqual({c.custom_id for c in v.children},
+                         {"recruit:apply", "recruit:edit", "recruit:announce", "recruit:list", "recruit:toggle"})
+        self.assertTrue(hasattr(B, "recruit"))
+
+        async def run():
+            x = self._ia(U1)                                          # 管理者以外は編集・一覧・通知できない
+            for btn in (v.edit, v.list_, v.announce, v.toggle):
+                await btn.callback(x)
+                self.assertEqual(x.response.send_message.await_args.args[0], R.DENIED)
+            y = self._ia(U1)                                          # 締め切り中は応募できない
+            await v.apply.callback(y)
+            self.assertIn("締め切", y.response.send_message.await_args.args[0])
+            R.save_post(self.st, {"need": "n"}, open_=True)
+            z = self._ia(U1)
+            await v.apply.callback(z)
+            z.response.send_modal.assert_awaited_once()                # 募集中なら応募フォーム
+            m = R.ApplyModal()
+            m.intro._value, m.skill._value, m.when._value, m.note._value = "はじめまして", "チケット対応", "夜", ""
+            w = self._ia(U2)
+            await m.on_submit(w)
+            self.assertIn(str(U2), R.apps(self.st))
+            w.client.dm.assert_awaited()                               # オーナーに届く
+            o = self._ia(OWNER)                                        # 通知は確認のあと @everyone を許可して送る
+            conf = R.AnnounceConfirm(o.channel)
+            await conf.go.callback(o)
+            kw = o.channel.send.await_args.kwargs
+            self.assertTrue(kw["allowed_mentions"].everyone)
+        asyncio.run(run())

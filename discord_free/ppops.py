@@ -31,7 +31,10 @@ SEND = BASE + "/p2p/v3/executeP2PSendMoney"
 SEARCH = BASE + "/p2p/v3/searchP2PUser"
 PAYOUT_INFO = BASE + "/bff/v2/getPayoutDisplayInfo"
 PAYOUT = BASE + "/bff/v2/executePayout"
+SCAN_INFO = BASE + "/bff/v2/getBarcodeInfo"      # お店のQR（支払いリンク）の中身を見る（読むだけ）
+SCAN_PAY = BASE + "/bff/v2/executePayment"       # その支払いを実行する（お金が出ていく）
 LIMIT_ONCE, LIMIT_DAY = 5000, 10000
+SCAN_MAX = 5000                                   # 支払いリンク1回の、さらに上の天井（上限とは別の固定の歯止め）
 
 
 class OpError(Exception):
@@ -310,3 +313,99 @@ def detail_text(rows: list[dict], txn: str) -> str:
             return (f"🧾 **取引の詳細**\n日時：{r['when']}\n種類：{KIND_JA.get(r['kind'], r['kind'])}\n金額：{amt}\n"
                     f"相手：{r['who'] or '—'}\n題名：{r['title'] or '—'}\n状態：{r['status'] or '—'}\n取引番号：`{r['id']}`")
     return "最近の取引（約60件）の中に、その取引番号はありませんでした。"
+
+
+# ---------------------------------------------------------------- 支払いリンク（お店のQR）で支払う
+# お店が出す PayPay の支払いリンク（例：https://www.paypay.ne.jp/app/webcashier?code=https://qr.paypay.ne.jp/XXXX…）を、
+# iPhone でQRを読む代わりに Mac から払う。金額はリンク側に決まっている（DYNAMIC_QR）。金額の決まっていないリンクは断る。
+# ふだんの送金・出金と同じ守り（管理者だけ・二段構え・上限・毎回「本当に？」の確認・監査ログ）に加えて、
+# 二つのスイッチで段階的に開ける（scan_on＝機能そのもの／scan_dry＝「確認だけ（払わない）」）。
+_QR_URL_RE = re.compile(r"https://qr\.paypay\.ne\.jp/[A-Za-z0-9._~-]{6,64}")
+_QR_BARE_RE = re.compile(r"[A-Za-z0-9._~-]{6,64}\Z")
+
+
+def scan_code_url(text: str) -> str:
+    """貼られた文字列から、お店のQRのURL（https://qr.paypay.ne.jp/…）を取り出す。見つからなければ ""。
+    webcashier の code= パラメータ・本文中の qr.paypay.ne.jp リンク・コードだけ、のどれでも受ける。"""
+    t = str(text or "").strip()
+    m = re.search(r"[?&]code=(https://qr\.paypay\.ne\.jp/[A-Za-z0-9._~-]{6,64})", t)
+    if m:
+        return m.group(1)
+    m = _QR_URL_RE.search(t)
+    if m:
+        return m.group(0)
+    if _QR_BARE_RE.fullmatch(t):
+        return "https://qr.paypay.ne.jp/" + t
+    return ""
+
+
+def scan(settings) -> dict:
+    """支払いリンクのスイッチ。on＝機能を使う／dry＝確認だけ（金額と店を見るだけで、実際には払わない）。
+    既定は on=False・dry=True（出した直後は、オンにしても最初は『確認だけ』で安全に試せる）。"""
+    d = settings.get("pp_scan") or {}
+    return {"on": bool(d.get("on", False)), "dry": bool(d.get("dry", True))}
+
+
+def set_scan(settings, on: bool | None = None, dry: bool | None = None) -> dict:
+    cur = scan(settings)
+    nxt = {"on": cur["on"] if on is None else bool(on), "dry": cur["dry"] if dry is None else bool(dry)}
+    settings.set("pp_scan", nxt)
+    return nxt
+
+
+def scan_guard(settings, yen: int, now: float | None = None) -> str:
+    """支払う前の最終チェック（機能オフ・固定天井・1回/1日の上限）。問題があれば理由、なければ ""。"""
+    if not scan(settings)["on"]:
+        return "支払いリンクでの支払いは、いまオフです（「🔀 支払いリンクの設定」でオンにできます）。"
+    if not isinstance(yen, int) or yen <= 0:
+        return "金額を読み取れませんでした。"
+    if yen > SCAN_MAX:
+        return f"支払いリンクは1回 {SCAN_MAX:,}円まで（安全のための固定の天井）。{yen:,}円は PayPay アプリで行ってください。"
+    return check_limit(settings, yen, now)
+
+
+async def scan_info(code_url: str) -> dict:
+    """お店のQRの中身を読む（お金は動かない）。金額・店ID・支払いに要る値を返す。"""
+    code = scan_code_url(code_url)
+    if not code:
+        raise OpError("PayPay の支払いリンク（…webcashier?code=https://qr.paypay.ne.jp/… か、その QR の URL）を貼ってください。")
+    full = f"{SCAN_INFO}?code={code}&payPayLang=ja&isScannedFromFile=false"
+    try:
+        status, res = await G.mobile_get_raw(full)
+    except G.PayPayError as exc:
+        raise OpError(exc.message) from None
+    p = _check(status, res, "支払いリンクの確認")
+    ci = (p.get("codeInfo") or {}).get("dynamicCodeInfo") or {}
+    pm = p.get("paymentMethodInfo") or {}
+    mi = ci.get("merchantInfo") or {}
+    amount = ci.get("amount")
+    if not isinstance(amount, int) or amount <= 0:
+        raise OpError("この支払いリンクは金額が決まっていないか、読み取れませんでした（金額の決まったリンクだけ払えます）。")
+    pmid = str(pm.get("paymentMethodIdString") or "")
+    merchant_id = str(mi.get("merchantId") or "")
+    code_val = str(ci.get("code") or "")
+    if not (pmid and merchant_id and code_val):
+        raise OpError("支払いに必要な情報を読み取れませんでした（PayPay の応答の形が変わった可能性）。PayPay アプリで行ってください。")
+    store = str(mi.get("merchantName") or mi.get("storeName") or mi.get("name") or "")[:60]
+    return {"amount": amount, "merchant_id": merchant_id, "merchant_order_id": str(ci.get("merchantOrderId") or ""),
+            "code": code_val, "payment_method_id": pmid, "store": store}
+
+
+async def scan_pay(info: dict) -> dict:
+    """支払いリンクで実際に払う（お金が出ていく）。info は scan_info の戻り値。"""
+    body = {"requestId": str(uuid.uuid4()), "merchantId": info["merchant_id"], "storeId": "", "stickerId": "",
+            "amount": int(info["amount"]), "currency": "JPY", "paymentMethodId": info["payment_method_id"],
+            "paymentMethodType": "WALLET", "agreeSimilarTransactionFlag": False, "code": info["code"],
+            "merchantOrderId": info["merchant_order_id"], "mode": "DYNAMIC_QR"}
+    status, res = await _post(SCAN_PAY, P, body, money=True)
+    p = _check(status, res, "支払い")
+    pi = p.get("paymentInfo") or {}
+    oi = pi.get("orderInfo") or {}
+    pd = pi.get("participantDetails") or {}
+    amt = ((pd.get("amountDetail") or {}).get("amount") or {}).get("value")
+    status_s = str((oi.get("statusInfo") or {}).get("orderStatus") or "")
+    if status_s and status_s.upper() in ("FAILED", "CANCELED", "CANCELLED", "ERROR"):
+        raise OpError(f"支払いは成立しませんでした（状態：{status_s}）。明細を確かめてください。")
+    return {"order_id": str(oi.get("orderId") or ""), "status": status_s,
+            "amount": amt if isinstance(amt, int) else int(info["amount"]),
+            "merchant_name": str(pd.get("title") or info.get("store") or "")[:60]}

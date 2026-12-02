@@ -642,6 +642,14 @@ async def _mobile_post(path_url: str, params: dict, json_body: dict):
     return status, body
 
 
+async def mobile_get_raw(full_url: str):
+    """クエリに生の URL が入る GET（getBarcodeInfo の code= は https://qr.paypay.ne.jp/… という URL）。
+    aiohttp は params で渡すと値を再エンコードし code が壊れるため、全部を URL に組み込み encoded=True で送る
+    （params は空にして update_query を通さない）。戻り値は (HTTPステータス, 本文)。"""
+    from yarl import URL
+    return await _mobile_get(URL(full_url, encoded=True), {})
+
+
 async def create_billing_link(amount: int) -> dict:
     """お店の請求リンク（P2P Code）を作る。お客さんはこのリンクに払う。戻り値は {link, code}。"""
     if not isinstance(amount, int) or not 1 <= amount <= 1000000:
