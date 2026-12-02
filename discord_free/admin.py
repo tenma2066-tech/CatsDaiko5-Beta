@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import io
 import datetime
@@ -2196,7 +2197,12 @@ async def _scan_execute(ia, info: dict, agree: bool) -> None:
             tail = ("\n\nこのままでは通りません（アプリ側での確認が要る種類のようです）。"
                     "PayPay アプリを開いて、この支払いを行ってください。中身が分かるよう、上の『PayPay の表示』を教えてもらえれば調整します。")
             view = None
-        await ia.followup.send("⚠️ " + hs.message + hs.detail + tail, ephemeral=True, view=view)
+        try:   # 中身を Mac のログに残す（リポジトリ外。次に同じことが起きたとき、何を求められたかを確かめられる）
+            print("pp scan halfsheet:", json.dumps(hs.raw, ensure_ascii=False)[:3000], flush=True)
+        except Exception:  # noqa: BLE001
+            pass
+        kw = {"view": view} if view is not None else {}   # view=None は discord.py が受け付けない
+        await ia.followup.send(("⚠️ " + hs.message + hs.detail + tail)[:1900], ephemeral=True, **kw)
         await _pp_tell(ia, f"支払いリンク：S9999ハーフシートで保留 {yen:,}円" + ("（同意後も保留）" if agree else ""))
     except ppops.OpError as exc:
         await ia.followup.send(f"⚠️ {exc.message}", ephemeral=True)
