@@ -688,7 +688,7 @@ async def _pp_scan_cfg(bot, a):
     return "支払いリンク：" + ("✅ オン" if sc["on"] else "⛔ オフ") + "・" + ("🧪 確認だけ" if sc["dry"] else "💰 本番（実際に払う）")
 
 
-@op("pp_scan_preview", "💠 支払いリンクの中身を見る（払わない）", "paypay", args=(Arg("url", "支払いリンク", max_len=600),))
+@op("pp_scan_preview", "💠 支払いリンク・請求リンクの中身を見る（払わない）", "paypay", args=(Arg("url", "支払いリンク", max_len=600),))
 async def _pp_scan_preview(bot, a):
     from discord_free import ppops
     try:
@@ -782,7 +782,7 @@ async def _pp_limits_set(bot, a):
     return f"⚙️ 上限を 1回 {a['once']:,}円・1日 {a['day']:,}円 にしました。"
 
 
-@op("pp_scan_pay", "💠 支払いリンクで払う", "paypay", "money",
+@op("pp_scan_pay", "💠 支払いリンク・請求リンクで払う", "paypay", "money",
     args=(Arg("url", "支払いリンク", max_len=600), Arg("yen", "払う金額（確認した金額。違えば払わない）", "int", lo=1, hi=10000000),
           Arg("agree", "『同じような支払い』の確認に同意", "choice", choices=(("no", "しない"), ("yes", "同意する")), required=False)))
 async def _pp_scan_pay(bot, a):

@@ -1727,7 +1727,7 @@ class PPOpsView(discord.ui.View):
         self.settings = settings
         lim = ppops.limits(settings)
         sc = ppops.scan(settings)
-        scan_lbl = "💠 支払いリンクで払う" + ("（🧪確認だけ）" if sc["on"] and sc["dry"] else "" if sc["on"] else "（⛔オフ）")
+        scan_lbl = "💠 支払いリンク・請求リンクで払う" + ("（🧪確認だけ）" if sc["on"] and sc["dry"] else "" if sc["on"] else "（⛔オフ）")
         for label, fn, style, row in (("💸 送金リンクを作る（返金など）", self._link, discord.ButtonStyle.primary, 0),
                                       ("👤 PayPay ID に送金", self._send, discord.ButtonStyle.primary, 0),
                                       ("🏦 出金（PayPay銀行）", self._payout, discord.ButtonStyle.primary, 1),
@@ -2028,7 +2028,7 @@ class ScanModal(AuthModal):
 
     def __init__(self, settings):
         super().__init__("支払いリンクで支払う", settings)
-        self.url = discord.ui.TextInput(label="支払いリンク（…webcashier?code=… か QR の URL）",
+        self.url = discord.ui.TextInput(label="支払いリンク・請求リンク（PayPay の URL）",
                                         style=discord.TextStyle.paragraph, max_length=400)
         self.add_item(self.url)
 
@@ -2040,7 +2040,7 @@ class ScanModal(AuthModal):
         # 文字列の中に支払いリンクが無く、辿れる https URL でもなければ、ここで弾く（ネットに行く前の速いチェック）。
         if not ppops.scan_code_url(text) and not text.strip().lower().startswith("https://"):
             return await _send(ia, "⚠️ PayPay の支払いリンクが見つかりませんでした。"
-                                   "`…webcashier?code=https://qr.paypay.ne.jp/…` の形・その QR の URL・購入後に飛ぶリンクのどれかを貼ってください。")
+                                   "`…webcashier?code=https://qr.paypay.ne.jp/…` の形・QR の URL・個人の請求リンク（`qr.paypay.ne.jp/p2p01_…`）・購入後に飛ぶリンクのどれかを貼ってください。")
         ok, why = self.auth(ia)
         if not ok:
             return await _con_fail(ia, why)

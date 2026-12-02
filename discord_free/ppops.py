@@ -455,8 +455,16 @@ async def scan_info(code_url: str) -> dict:
     except G.PayPayError as exc:
         raise OpError(exc.message) from None
     p = _check(status, res, "支払いリンクの確認")
-    ci = (p.get("codeInfo") or {}).get("dynamicCodeInfo") or {}
+    cinfo = p.get("codeInfo") or {}
+    ci = cinfo.get("dynamicCodeInfo") or {}
     pm = p.get("paymentMethodInfo") or {}
+    uci = cinfo.get("userCodeInfo") or p.get("userCodeInfo")
+    if not ci and isinstance(uci, dict):   # 個人の請求リンク（p2p01_…）：その人に、その金額を送る
+        return _p2p_info(uci, pm, code, chain, via, str(cinfo.get("codeType") or ""))
+    if not ci:
+        keys = "、".join(sorted(cinfo.keys())[:12]) or "なし"
+        raise OpError(f"このリンクの種類は、まだ払えません（種類 {cinfo.get('codeType') or '不明'}・項目 {keys}）。"
+                      "この文をそのまま管理者（Claude）に伝えてもらえれば対応します。")
     mi = ci.get("merchantInfo") or {}
     amount = ci.get("amount")
     if not isinstance(amount, int) or amount <= 0:
@@ -486,6 +494,24 @@ async def scan_info(code_url: str) -> dict:
             "pay_method_label": "PayPay残高"}
 
 
+def _p2p_info(uci: dict, pm: dict, code: str, chain: list, via: str, code_type: str) -> dict:
+    """個人の請求リンク（PayPay の「請求」・qr.paypay.ne.jp/p2p01_…）。中身は 請求した人・金額。
+    払い方は「PayPay ID に送金」と同じ（executeP2PSendMoney でその人に送る。移植元ライブラリと同じ形）。"""
+    ui = uci.get("userInfo") or {}
+    amount = uci.get("amount")
+    if not isinstance(amount, int) or amount <= 0:
+        raise OpError("この請求リンクは金額が決まっていません（金額の決まった請求リンクだけ払えます。金額を決めて送るなら「👤 PayPay ID に送金」）。")
+    ext = str(ui.get("externalUserId") or ui.get("externalId") or "")
+    if not ext:
+        raise OpError("請求した人を特定できませんでした（PayPay の応答の形が変わった可能性）。PayPay アプリで行ってください。")
+    ws = ((pm.get("walletInfo") or {}).get("walletSummary") or {})
+    bal = (ws.get("totalBalanceInfo") or {}).get("balance")
+    return {"kind": "p2p", "amount": amount, "receiver_id": ext, "store": str(ui.get("displayName") or "")[:40],
+            "resolved_url": code, "chain": chain, "via": via, "return_url": "", "code_type": code_type,
+            "balance": bal if isinstance(bal, int) else None, "currency": "JPY", "pay_method_label": "PayPay残高（送金）",
+            "merchant_id": "", "merchant_order_id": "", "code": "", "payment_method_id": "", "store_id": "", "sticker_id": ""}
+
+
 def scan_detail_text(info: dict, *, header: str = "") -> str:
     """支払いリンクの中身を、分かる限り詳しく1枚に。確認（払う前）と、払ったあとの両方で使う。"""
     def short(u: str, n: int = 90) -> str:
@@ -494,10 +520,16 @@ def scan_detail_text(info: dict, *, header: str = "") -> str:
     lines = []
     if header:
         lines.append(header)
-    lines.append(f"🏪 お店：**{info.get('store') or '（店名不明）'}**")
+    p2p = info.get("kind") == "p2p"
+    if p2p:
+        lines.append(f"👤 請求した人：**{info.get('store') or '（名前なし）'}**（PayPay の請求リンク・この人に送金します）")
+    else:
+        lines.append(f"🏪 お店：**{info.get('store') or '（店名不明）'}**")
     lines.append(f"💴 金額：**{int(info['amount']):,}円**（{info.get('currency', 'JPY')}）")
     # 購入後にショップに戻されるURL（＝あなたの言う「リダイレクト先」）。取れたときだけ出す。
-    if info.get("return_url"):
+    if p2p:
+        pass   # 個人への請求には、戻り先はない
+    elif info.get("return_url"):
         lines.append(f"🔙 購入後の戻り先（ショップに戻るURL）：{short(info['return_url'], 140)}")
     else:
         lines.append("🔙 購入後の戻り先：なし（このリンクには設定されていません）")
@@ -512,10 +544,11 @@ def scan_detail_text(info: dict, *, header: str = "") -> str:
         lines.append(f"⏰ 期限：あと **{max(0, info['expires_in']) // 60}分{max(0, info['expires_in']) % 60}秒**（切れたら、お店でリンクを作り直してください）")
     elif info.get("expiry"):
         lines.append(f"⏰ 期限：{info['expiry']}")
-    lines.append(f"🆔 加盟店ID：`{info.get('merchant_id') or '—'}`"
-                 + (f"　店舗ID：`{info['store_id']}`" if info.get("store_id") else ""))
-    lines.append(f"🧩 注文番号：`{info.get('merchant_order_id') or '—'}`")
-    lines.append(f"🔑 コード：`{info.get('code') or '—'}`")
+    if not p2p:
+        lines.append(f"🆔 加盟店ID：`{info.get('merchant_id') or '—'}`"
+                     + (f"　店舗ID：`{info['store_id']}`" if info.get("store_id") else ""))
+        lines.append(f"🧩 注文番号：`{info.get('merchant_order_id') or '—'}`")
+        lines.append(f"🔑 コード：`{info.get('code') or '—'}`")
     lines.append(f"🔗 支払いリンク：{short(info.get('resolved_url'))}")   # 払う対象のQRリンク（戻り先ではない）
     chain = info.get("chain") or []
     if chain:   # 貼ったリンクが別URLから辿り着いた場合の経路（戻り先ではなく、払う前の解決の道のり）
@@ -565,7 +598,12 @@ def scan_error_detail(res: dict) -> dict:
 
 async def scan_pay(info: dict, agree: bool = False) -> dict:
     """支払いリンクで実際に払う（お金が出ていく）。info は scan_info の戻り値。
-    agree=True のときは『同じような支払い』等の追加確認（ハーフシート）に同意して送る。"""
+    agree=True のときは『同じような支払い』等の追加確認（ハーフシート）に同意して送る。
+    個人の請求リンク（kind=p2p）は、その人に送金する（「PayPay ID に送金」と同じ executeP2PSendMoney）。"""
+    if info.get("kind") == "p2p":
+        r = await send_money(info["receiver_id"], int(info["amount"]))
+        return {"order_id": r.get("order_id", ""), "status": "", "amount": int(info["amount"]),
+                "merchant_name": info.get("store") or "", "return_url": ""}
     body = {"requestId": str(uuid.uuid4()), "merchantId": info["merchant_id"],
             # storeId・stickerId は getBarcodeInfo の値をそのまま返す（空で送ると 01652076 で断られた。2026-12-02 実機）。
             "storeId": info.get("store_id", ""), "stickerId": info.get("sticker_id", ""),

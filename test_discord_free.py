@@ -2461,6 +2461,47 @@ class PayPayOps(unittest.TestCase):
         self.assertIn("支払いできませんでした", e4.exception.detail)
         self.assertIn("足りません", O.scan_detail_text({**info, "balance": 100}))   # 残高不足は払う前に見せる
 
+    def test_scan_p2p_request_link(self):
+        import asyncio
+
+        from discord_free import ppops as O
+        qr = "https://qr.paypay.ne.jp/p2p01_AbCdEfGhIjKl"
+        self.assertEqual(O.scan_code_url("払ってね " + qr), qr)                  # 個人の請求リンクも拾う
+        res = {"header": {"resultCode": "S0000"}, "payload": {
+            "codeInfo": {"codeType": "P2P_CODE", "dynamicCodeInfo": None,
+                         "userCodeInfo": {"amount": 800, "userInfo": {"displayName": "すずき", "externalUserId": "EXT-9"}}},
+            "paymentMethodInfo": {"walletInfo": {"walletSummary": {"totalBalanceInfo": {"balance": 5000}}}}}}
+
+        async def get_raw(full):
+            return 200, res
+        with patch.object(O.G, "mobile_get_raw", side_effect=get_raw):
+            info = asyncio.run(O.scan_info(qr))
+        self.assertEqual((info["kind"], info["amount"], info["receiver_id"], info["store"]), ("p2p", 800, "EXT-9", "すずき"))
+        text = O.scan_detail_text(info)
+        self.assertIn("請求した人", text)
+        self.assertIn("足ります", text)
+        sent = []
+
+        async def send(ext, yen):
+            sent.append((ext, yen))
+            return {"order_id": "P2P-1"}
+        with patch.object(O, "send_money", side_effect=send):
+            r = asyncio.run(O.scan_pay(info))
+        self.assertEqual(sent, [("EXT-9", 800)])                                 # その人に、その金額を送る
+        self.assertEqual((r["order_id"], r["amount"], r["merchant_name"]), ("P2P-1", 800, "すずき"))
+
+        res["payload"]["codeInfo"]["userCodeInfo"]["amount"] = None              # 金額の決まっていない請求は断る
+        with patch.object(O.G, "mobile_get_raw", side_effect=get_raw):
+            with self.assertRaises(O.OpError) as e:
+                asyncio.run(O.scan_info(qr))
+        self.assertIn("金額が決まっていません", e.exception.message)
+
+        res["payload"]["codeInfo"] = {"codeType": "SOMETHING_NEW"}               # 知らない種類は、種類と項目名を出して断る
+        with patch.object(O.G, "mobile_get_raw", side_effect=get_raw):
+            with self.assertRaises(O.OpError) as e:
+                asyncio.run(O.scan_info(qr))
+        self.assertIn("SOMETHING_NEW", e.exception.message)
+
     def test_scan_bad_responses(self):
         import asyncio
 

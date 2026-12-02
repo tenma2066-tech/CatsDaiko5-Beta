@@ -286,6 +286,16 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-12-02（💠 支払いリンク：個人の請求リンク（p2p01_…）にも払えるように）
+- 依頼「請求リンクを入れれば、それにも払えるように」。「💠 支払いリンク・請求リンクで払う」に、個人の請求リンク
+  （PayPay の「請求」・`https://qr.paypay.ne.jp/p2p01_…`）を貼れるようにした。
+- 読み方：同じ `getBarcodeInfo` で、応答の `codeInfo.userCodeInfo`（移植元ライブラリは `payload.userCodeInfo`。両方見る）から
+  金額・請求した人（displayName・externalUserId）を読む。払い方は「👤 PayPay ID に送金」と同じ `executeP2PSendMoney` でその人に送る
+  （移植元ライブラリに請求リンク専用の払い方は無い。qrCodeId は空のまま＝ライブラリと同じ）。金額の決まっていない請求リンクは断る。
+- 確認の画面は「👤 請求した人」と金額・残高。支払いリンクと同じく、確認だけ/本番・二段構え・払う直前の読み直し（金額が変われば払わない）・上限なし。
+- 知らない種類のリンクは、種類と項目名を出して断る（実物の形が分かれば足せるように）。
+- 主なファイル：`discord_free/ppops.py`（_p2p_info・scan_info・scan_pay・scan_detail_text）・`admin.py`・`opsreg.py`（表示名）・テスト。
+
 ### 2026-12-02（計画2-1・2-2：古い VPS 管理画面のタグ／Mac 側の VPS とのつながり〔既定オフ〕）
 - 今の `main` にタグ `vps-old-admin-2026-12-02`（古い管理画面に戻すとき用）。VPS の実行中・入金確認中は0件だった。
 - `discord_free/vpslink.py`（新規）：1分ごとの heartbeat に、売上のまとめ（30日分の日ごと・ゲームごと・支払い方法ごと、最近300件の注文＝
