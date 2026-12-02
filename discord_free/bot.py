@@ -1381,7 +1381,7 @@ class FreeBot(discord.Client):
         log.warning("discord free bot ready as %s（管理者 %d人）", self.user, len(self.cfg.owners))
         if not self._refreshed:
             self._refreshed = True
-            for step in (self.refresh_panels, self.after_restart):   # ここで失敗しても、見張り・VPS との連絡は必ず始める
+            for step in (self.refresh_panels, self.after_restart, self.open_bots_on_boot):   # ここで失敗しても、見張り・VPS との連絡は必ず始める
                 try:
                     await step()
                 except Exception:  # noqa: BLE001
@@ -2673,7 +2673,7 @@ class FreeBot(discord.Client):
             return
         guild = channel.guild
         try:
-            keep = await support.owner_members(guild, self.cfg.owners)
+            keep = await support.keep_list(guild, self.cfg.owners)   # 管理者＋ボットのロール
             if self.settings.get("lock_public") and support.is_public(channel, guild.default_role):
                 await support.lock_channel(channel, guild, keep)
                 log.warning("free: 新しい公開チャンネル #%s を書き込み禁止にしました", channel.name)
@@ -2683,6 +2683,33 @@ class FreeBot(discord.Client):
                 log.warning("free: 新しいチャンネル #%s を認証済みの人だけに見せます", channel.name)
         except discord.HTTPException:
             log.exception("free: auto lock/gate failed (#%s)", channel.name)
+
+    async def on_guild_role_create(self, role):
+        """ボットが新しく入った（ボットのロールができた）→ 締めているチャンネルでも、そのボットが見られて・書けるようにする。"""
+        if not role.is_bot_managed():
+            return
+        await self.open_for_bots(role.guild, f"新しいボットのロール @{role.name}")
+
+    async def open_bots_on_boot(self) -> None:
+        """起動のたびに1回：締めたチャンネルにボットのロールの例外が足りていなければ足す（足りていれば何も変えない）。"""
+        gid = int(self.cfg.guild_id or 0)
+        if gid and (self.settings.get("lock_public") or self.settings.get("verify_gate")):
+            guild = self.get_guild(gid)
+            if guild is not None:
+                await self.open_for_bots(guild, "起動時の確認")
+
+    async def open_for_bots(self, guild, why: str = "") -> None:
+        """書き込み禁止・認証の隠しをかけたチャンネルに、ボットのロールの例外を足す（もう足してあれば何もしない）。"""
+        try:
+            if self.settings.get("lock_public"):
+                await support.lock_all(guild, self.cfg.owners, self.tickets.ids(), self.verified_role(guild),
+                                       thread_ids={c for c, _m, k in self.panels.all() if k == "ai"})
+            role = guild.get_role(int(self.settings.get("verify_role") or 0))
+            if self.settings.get("verify_gate") and role is not None:
+                await support.gate_all(guild, role, self.cfg.owners, self.verify_channels() | self.tickets.ids())
+            log.warning("free: 締めたチャンネルでボットを通すようにしました（%s）", why or "起動時")
+        except discord.HTTPException:
+            log.exception("free: open for bots failed")
 
     # ---- 認証
     async def verify_begin(self, interaction: discord.Interaction):

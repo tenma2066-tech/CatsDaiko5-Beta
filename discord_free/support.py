@@ -142,11 +142,23 @@ async def owner_members(guild, owner_ids) -> list:
     return out
 
 
+def bot_roles(guild) -> list:
+    """サーバーに入っているボットのロール（ボットを入れると Discord が自動で作る）。
+    ボットを入れられるのはサーバーを管理できる人だけなので、締めたチャンネルでもボットは通す
+    （通さないと、あとから入れたボットがチャンネルを見られず・書けず、動かない。2026-12-02「全自動石垢販売BOT」）。"""
+    return [r for r in getattr(guild, "roles", []) if getattr(r, "is_bot_managed", lambda: False)()]
+
+
+async def keep_list(guild, owner_ids) -> list:
+    """締めたチャンネルでも見える・書ける相手：管理者＋ボットのロール（こちらのボット自身は lock/gate が別に入れる）。"""
+    return await owner_members(guild, owner_ids) + bot_roles(guild)
+
+
 async def lock_all(guild, owner_ids=(), skip_ids=(), verified_role=None, thread_ids=()) -> tuple[int, int, list[str]]:
     """全公開チャンネルを書き込み禁止に。戻り値 (変えた数, もともと禁止の数, 失敗したチャンネル名)。"""
     changed = same = 0
     failed: list[str] = []
-    keep = await owner_members(guild, owner_ids)
+    keep = await keep_list(guild, owner_ids)
     for ch in guild.text_channels:
         if ch.id in skip_ids or not is_public(ch, guild.default_role, verified_role):
             continue
@@ -370,7 +382,7 @@ async def gate_all(guild, role, owner_ids=(), skip_ids=()) -> tuple[int, int, li
     """@everyone が見られる全チャンネルを、認証済みの人だけに見せる。skip_ids（認証パネルのチャンネル）は残す。"""
     changed = same = 0
     failed: list[str] = []
-    keep = await owner_members(guild, owner_ids)
+    keep = await keep_list(guild, owner_ids)
     for ch in guild.channels:
         if not _gateable(ch) or ch.id in skip_ids or not ch.permissions_for(guild.default_role).view_channel:
             continue

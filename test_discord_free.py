@@ -368,6 +368,60 @@ class TermsAndSupport(unittest.TestCase):
         asyncio.run(run())
 
 
+class BotsPassLockedChannels(unittest.TestCase):
+    """あとから入れたボット（例：全自動石垢販売BOT）も、締めたチャンネルを見られて・書けること。"""
+
+    def test_bot_roles_are_kept(self):
+        import asyncio
+        from types import SimpleNamespace
+
+        import discord
+
+        from discord_free import support
+
+        class FakeChannel:
+            def __init__(self):
+                self.ow = {}
+
+            def overwrites_for(self, target):
+                return discord.PermissionOverwrite(**dict(self.ow.get(target.id, {})))
+
+            async def set_permissions(self, target, overwrite, reason=None):
+                self.ow[target.id] = dict((k, v) for k, v in overwrite if v is not None)
+
+        bot_role = SimpleNamespace(id=50, is_bot_managed=lambda: True)
+        normal = SimpleNamespace(id=51, is_bot_managed=lambda: False)
+        everyone, me, verified = discord.Object(id=1), discord.Object(id=2), discord.Object(id=9)
+        guild = SimpleNamespace(default_role=everyone, me=me, roles=[everyone, normal, bot_role], owner_id=0,
+                                get_member=lambda i: None)
+
+        async def run():
+            self.assertEqual(support.bot_roles(guild), [bot_role])                # ふつうのロールは入れない
+            keep = await support.keep_list(guild, [])
+            self.assertEqual(keep, [bot_role])
+            ch = FakeChannel()
+            await support.lock_channel(ch, guild, keep)
+            self.assertTrue(ch.ow[50]["send_messages"])                          # ボットは書ける
+            ch2 = FakeChannel()
+            await support.gate_channel(ch2, guild, verified, keep)
+            self.assertTrue(ch2.overwrites_for(bot_role).view_channel)            # ボットは見える
+            self.assertFalse(ch2.overwrites_for(everyone).view_channel)           # 未認証の人には見せないまま
+            self.assertNotIn(51, ch2.ow)
+        asyncio.run(run())
+
+    def test_new_bot_role_triggers_open(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from discord_free import bot as B
+        fake = SimpleNamespace(open_for_bots=AsyncMock())
+        asyncio.run(B.FreeBot.on_guild_role_create(fake, SimpleNamespace(is_bot_managed=lambda: False, guild=None, name="x")))
+        fake.open_for_bots.assert_not_awaited()
+        asyncio.run(B.FreeBot.on_guild_role_create(fake, SimpleNamespace(is_bot_managed=lambda: True, guild="G", name="石垢BOT")))
+        fake.open_for_bots.assert_awaited_once()
+
+
 class StatusAndAdmin(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
