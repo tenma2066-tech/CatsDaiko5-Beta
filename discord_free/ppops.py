@@ -35,7 +35,6 @@ PAYOUT = BASE + "/bff/v2/executePayout"
 SCAN_INFO = BASE + "/bff/v2/getBarcodeInfo"      # お店のQR（支払いリンク）の中身を見る（読むだけ）
 SCAN_PAY = BASE + "/bff/v2/executePayment"       # その支払いを実行する（お金が出ていく）
 LIMIT_ONCE, LIMIT_DAY = 5000, 10000
-SCAN_MAX = 5000                                   # 支払いリンク1回の、さらに上の天井（上限とは別の固定の歯止め）
 
 
 class OpError(Exception):
@@ -360,15 +359,14 @@ def set_scan(settings, on: bool | None = None, dry: bool | None = None) -> dict:
     return nxt
 
 
-def scan_guard(settings, yen: int, now: float | None = None) -> str:
-    """支払う前の最終チェック（機能オフ・固定天井・1回/1日の上限）。問題があれば理由、なければ ""。"""
+def scan_guard(settings, yen: int, now: float | None = None) -> str:  # noqa: ARG001  now は呼び出し側の互換のため残す
+    """支払う前の最終チェック。上限・天井は設けない（オーナーの指示）。金額はQR側に決まっていて、
+    払う前に店名・金額を見て確認する作りが歯止め。問題があれば理由、なければ ""。"""
     if not scan(settings)["on"]:
         return "支払いリンクでの支払いは、いまオフです（「🔀 支払いリンクの設定」でオンにできます）。"
     if not isinstance(yen, int) or yen <= 0:
         return "金額を読み取れませんでした。"
-    if yen > SCAN_MAX:
-        return f"支払いリンクは1回 {SCAN_MAX:,}円まで（安全のための固定の天井）。{yen:,}円は PayPay アプリで行ってください。"
-    return check_limit(settings, yen, now)
+    return ""
 
 
 async def scan_resolve(text: str) -> str:

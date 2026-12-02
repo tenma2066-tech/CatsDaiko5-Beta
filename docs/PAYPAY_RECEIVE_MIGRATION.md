@@ -299,7 +299,8 @@ python3 mint_paypay_token.py
   https を最大6回たどって**最終的な支払いリンクを探す（`paypay_gateway.resolve_payment_link`→`ppops.scan_resolve`。本文は読まず URL と Location だけ・
   出口プロキシ経由・お金は動かない）。
 - スイッチ（段階的に開ける）：**機能オン/オフ** と **「確認だけ（払わない）」オン/オフ** の2つ（設定 `pp_scan`・既定は オフ＋確認だけ）。
-  上限は既存の「⚙️ 上限」（1回/1日）に加えて、固定の天井 `SCAN_MAX=5,000円`。「🔀 支払いリンクの設定」パネルで切り替え。
+  **上限・天井はなし**（2026-12-02 オーナーの指示で撤去。金額はリンク側に決まっていて、払う前に店名・金額を見て確認するのが歯止め。
+  管理者だけ・二段構え・毎回確認は残す）。送金・出金・送金リンクの「⚙️ 上限」は従来どおり。「🔀 支払いリンクの設定」パネルで切り替え。
   **使い方**：まず「使う（オン）」＋「確認だけ」で金額・店名が正しく出るか試す → 大丈夫なら「本番」にして実際に払う。
 - 主なファイル：`discord_free/ppops.py`（`scan_code_url`/`scan`/`set_scan`/`scan_guard`/`scan_info`/`scan_pay`）・
   `paypay_gateway.py`（`mobile_get_raw`）・`discord_free/admin.py`（PPOpsView にボタン2つ・`ScanModal`/`ScanConfirm`/`ScanCfgView`）・テスト。

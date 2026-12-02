@@ -2048,7 +2048,7 @@ def scan_cfg_text(settings) -> str:
     on = "✅ **オン**（使える）" if sc["on"] else "⛔ **オフ**（使えない）"
     dry = "🧪 **確認だけ**（金額と店を見るだけ・実際には払わない）" if sc["dry"] else "💰 **本番**（実際にお金が出ていく）"
     return (f"お店の PayPay 支払いリンク（…webcashier?code=… の QR）を、iPhone で読む代わりに Mac から払います。\n\n"
-            f"・機能：{on}\n・モード：{dry}\n・1回の天井：**{ppops.SCAN_MAX:,}円**（固定）＋ 送金などと共通の上限\n\n"
+            f"・機能：{on}\n・モード：{dry}\n・上限・天井：**なし**（金額はリンク側に決まっていて、払う前に店名・金額を見て確認します）\n\n"
             "💡 まず「使う（オン）」＋「確認だけ」で、金額と店名が正しく出るか試してください。"
             "大丈夫なら「本番」にすると、実際に払えます。お金が動く操作なので、払うたびに 暗証番号＋iPhone の6桁 と確認が要ります。")
 
@@ -2147,18 +2147,15 @@ class ScanConfirm(discord.ui.View):
         await ia.response.edit_message(content="▶️ 支払っています…", view=None)
         st = ia.client.settings
         yen = int(self.info["amount"])
-        over = ppops.scan_guard(st, yen)   # 確認のあいだに設定・合計が変わっているかもしれないので、もう一度
+        over = ppops.scan_guard(st, yen)   # 確認のあいだに設定（オフ等）が変わっているかもしれないので、もう一度
         if over:
             return await ia.followup.send(f"⛔ {over}", ephemeral=True)
         try:
             r = await ppops.scan_pay(self.info)
-            ppops.record_spend(st, "pay", yen, order_id=r.get("order_id", ""))
             await ia.followup.send(f"✅ **{r['merchant_name'] or self.info.get('store') or 'お店'}** に **{r['amount']:,}円** を支払いました。"
                                    + (f"\n取引番号 `{r['order_id']}`" if r.get("order_id") else ""), ephemeral=True)
             await _pp_tell(ia, f"支払いリンクで支払い {r['amount']:,}円（{r['merchant_name'] or self.info.get('store') or '店'}）")
         except ppops.OpError as exc:
-            if exc.unsure:   # 通っているかもしれない → 今日の合計に数えておく（上限を超えて二重に払わないように）
-                ppops.record_spend(st, "pay", yen)
             await ia.followup.send(f"⚠️ {exc.message}", ephemeral=True)
             await _pp_tell(ia, f"{'結果不明' if exc.unsure else '失敗'}（支払いリンク {yen:,}円）：{exc.message[:120]}")
 

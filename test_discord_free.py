@@ -2317,10 +2317,9 @@ class PayPayOps(unittest.TestCase):
         self.assertIn("いまオフ", O.scan_guard(self.st, 100))               # オフなら払えない
         O.set_scan(self.st, on=True)
         self.assertEqual(O.scan(self.st), {"on": True, "dry": True})
-        self.assertEqual(O.scan_guard(self.st, 3000), "")                   # オン・上限内は通る
-        self.assertIn("1回", O.scan_guard(self.st, O.SCAN_MAX + 1))         # 固定の天井
-        O.record_spend(self.st, "pay", O.LIMIT_DAY)
-        self.assertIn("今日の上限", O.scan_guard(self.st, 100))             # 1日の上限にも数える
+        self.assertEqual(O.scan_guard(self.st, 3000), "")                   # オンなら通る
+        self.assertEqual(O.scan_guard(self.st, 10_000_000), "")             # 上限・天井なし（オーナーの指示）
+        self.assertIn("読み取れ", O.scan_guard(self.st, 0))                 # 金額が読めないときだけ止める
         O.set_scan(self.st, dry=False)
         self.assertEqual(O.scan(self.st), {"on": True, "dry": False})
 
