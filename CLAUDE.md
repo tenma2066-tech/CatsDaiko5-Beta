@@ -16,7 +16,7 @@
 - 読む順：下の「いまの状態」→ `docs/DISCORD_FREE.md`（お店の中身）→ `docs/MAC_HOST.md`（Mac の運用・障害対応）。
   `docs/SETUP.md`・`docs/VPS_DEPLOY.md`・`README.md` は主に Web のお店（VPS）の説明。
 
-## いまの状態（2026-12-01）— まずここを読む
+## いまの状態（2026-12-02）— まずここを読む
 - **お店は Discord に移転済み**。本番は**自宅Mac**で動く Discord ボット（このブランチ `discord-free`。`main` には入れていない）。
   - 中身：`discord_free/`（bot.py・core.py・support.py・records.py・qa.py・terms.py）。お店の本体（app.py）を同じプロセスで動かし、
     `/run` などを中から呼ぶ。詳しくは **`docs/DISCORD_FREE.md`**、経緯は `docs/PAYPAY_RECEIVE_MIGRATION.md` §16。
@@ -27,7 +27,16 @@
     詳細は §16 と、この Mac の Claude の記憶 project-prospi-daiko。
   - お金：無料期間は終了（`free_max=0`・すべて有料）。支払いは **Kyash**（Mac 接続済み）。
     **PayPay（請求リンク方式）も導入済み**：管理パネル「🟥 PayPay」でログイン・受付オン/オフ（接続済み・受付はオーナーの判断）。残高はポイント抜き表示。
-    **💠 支払いリンクで払う**（お店の PayPay 支払いリンクを Discord から払う・管理者専用・上限なし・スイッチは `pp_scan`）も実機で成功済み。`docs/DISCORD_FREE.md`。
+    **💠 支払いリンク・請求リンクで払う**（お店の PayPay 支払いリンク・個人の請求リンク `p2p01_…` を Discord から払う・管理者専用・上限なし・
+    スイッチは `pp_scan`）。お店の支払いリンクは実機で成功済み、請求リンクは未確認。送金リンクの「保留解除」は PayPay の手順が不明で未実装（オーナー：また後で）。
+  - **管理の操作は「操作の台帳」`discord_free/opsreg.py` に集めた**（2026-12-02・約70）。Discord の管理パネルも VPS の管理画面も `opsreg.call()` を通す。
+    お金（money）・遠隔操作（console）は台帳が二段構え（暗証番号＋iPhone の6桁）を確かめる。新しい管理の操作はここに登録する。
+  - 管理パネル（`/admin-setup`・`/setup`）：🧾注文・売上／👥お客さん／🛡サーバー／📡状態／💴料金・割引／🟥PayPay／🎌プロスピ／🛟緊急用。
+    注文→お客さん・返金、お客さん→その人の注文・ブロック、チケット→お客さんの情報、とつながっている。パネルの設置は `/setup` 1つでもできる。
+  - **VPS の管理画面**（`main` の `/admin`）は 売上表＋Discord と同じ操作 だけ（2026-12-02 に作り直し、古い管理メニューは全部削除）。
+    Mac とは1分ごとの heartbeat でやり取り（Mac 側 `discord_free/vpslink.py`・VPS 側 `admin_link.py`）。スイッチは設定 `vps_admin`（オン）。
+    計画と経緯は **`docs/PLAN_PANELS_VPS.md`**。
+  - サーバーの締め付け（公開チャンネルの書き込み禁止・未認証の人に隠す）は、管理者と**ボットのロール**を例外にしている（あとから入れたボットも動けるように）。
   - 常駐：**無人起動**（2026-11-30〜。ログインしなくても動く）。LaunchDaemon `com.tnshop.boot.{netguard,tor,shop,claude}`。
     **ボットの再起動は `touch ~/catsdaiko-host/restart.request`**（安全再起動：実行中・入金確認中の注文が終わるのを待ち、ボットが
     `os._exit` で自分を終了→launchd が15秒で起動し直す。2026-12-01 実地確認済み。pkill で自分を殺すと取りこぼすため自己終了方式）。
@@ -42,6 +51,7 @@
 - `main` を変える（＝VPS に反映する）ときは、Mac の作業ツリーを切り替えず、`git worktree` で別の作業場所を作る
   （`../catsdaiko-vps-notice` を使った）。Mac のボットは作業ツリーのコードをそのまま動かしているため。
 - テスト：`tools/run_tests.sh test_discord_free.py`（台帳はテストごとに `G._LEDGER_FILE` を差し替える）。くわしくは下の「開発環境」。
+- **Codex（クラウド）も PR で作業する**：ルールは `AGENTS.md`。Codex の環境のセットアップスクリプトはオーナーが設定済み（依存を入れるだけ・秘密なし）。
 - 招待URL（Discord のドメイン）はコード・ドキュメントに書かない（販売用ソースの検査に引っかかり、ソース購入のダウンロードが壊れる）。
 
 ## これは何か
