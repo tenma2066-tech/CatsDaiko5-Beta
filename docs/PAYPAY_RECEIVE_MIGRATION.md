@@ -289,7 +289,7 @@ python3 mint_paypay_token.py
 ### 2026-12-02（💠 支払いリンク：S9999「ハーフシート」を扱う）
 - 追記3（同日）：getBarcodeInfo の実機の形を確認（`codeType=ORDER_QR`・`dynamicCodeInfo.merchantInfo{name, storeId, stickerId}`・
   `orderDescription`・`redirectUrl`（＝購入後の戻り先）・`expiredAt`・`expirationCountDownInSeconds`（リンクは約5分で切れる））。残高は足りていた。
-  移植元は storeId・stickerId を空で送るが、応答には値がある → **読んだ値をそのまま送る**ようにした（01652076 の原因の仮説。実機で要確認）。
+  移植元は storeId・stickerId を空で送るが、応答には値がある → **読んだ値をそのまま送る**ようにした（01652076 の原因。**同日、実機で支払い成功を確認**）。
   確認画面に期限の残り時間を表示。
 - 追記2（同日）：実機の応答を確認。7,280円の支払いで `error.backendResultCode=01652076`・表示「支払いできませんでした／時間を空けて再度お試しください」・
   ボタンは「閉じる」だけ。**確認ではなく PayPay 側の断り**（原因は未特定：残高不足・リクエストの形の違い・リスク判定のどれか）。
