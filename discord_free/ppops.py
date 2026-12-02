@@ -472,11 +472,13 @@ async def scan_info(code_url: str) -> dict:
     return {"amount": amount, "merchant_id": merchant_id, "merchant_order_id": str(ci.get("merchantOrderId") or ""),
             "code": code_val, "payment_method_id": pmid, "store": store,
             "resolved_url": code, "chain": chain, "via": via, "return_url": return_url, "raw": res,
-            "store_id": str(_pick(mi, "storeId", "storeCode") or ""),
+            "store_id": str(_pick(mi, "storeId", "storeCode") or ""), "sticker_id": str(mi.get("stickerId") or ""),
+            "code_type": str((p.get("codeInfo") or {}).get("codeType") or ""),
             "merchant_name_full": str(_pick(mi, "merchantName", "storeName", "name") or ""),
             "currency": str(_pick(ci, "currency") or "JPY"),
             "note": str(_pick(ci, "orderDescription", "note", "message", "memo") or ""),
-            "expiry": _pick(ci, "expiryDate", "expiresAt", "expireDate", "validUntil"),
+            "expiry": _pick(ci, "expiredAt", "expiryDate", "expiresAt", "expireDate", "validUntil"),
+            "expires_in": ci.get("expirationCountDownInSeconds") if isinstance(ci.get("expirationCountDownInSeconds"), int) else None,
             "pay_method_label": str(_pick(pm, "displayName", "name", "methodName") or "PayPay残高（WALLET）"),
             "extra_keys": sorted(k for k in ci.keys() if k not in known)}
 
@@ -503,7 +505,9 @@ def scan_detail_text(info: dict, *, header: str = "") -> str:
         lines.append(f"👛 いまの残高：**{bal:,}円**" + (f"　⚠️ **{short_by:,}円 足りません**（このままでは払えません）" if short_by > 0 else "（足ります）"))
     if info.get("note"):
         lines.append(f"📝 メモ：{info['note'][:100]}")
-    if info.get("expiry"):
+    if isinstance(info.get("expires_in"), int):
+        lines.append(f"⏰ 期限：あと **{max(0, info['expires_in']) // 60}分{max(0, info['expires_in']) % 60}秒**（切れたら、お店でリンクを作り直してください）")
+    elif info.get("expiry"):
         lines.append(f"⏰ 期限：{info['expiry']}")
     lines.append(f"🆔 加盟店ID：`{info.get('merchant_id') or '—'}`"
                  + (f"　店舗ID：`{info['store_id']}`" if info.get("store_id") else ""))
@@ -561,7 +565,9 @@ def scan_error_detail(res: dict) -> dict:
 async def scan_pay(info: dict, agree: bool = False) -> dict:
     """支払いリンクで実際に払う（お金が出ていく）。info は scan_info の戻り値。
     agree=True のときは『同じような支払い』等の追加確認（ハーフシート）に同意して送る。"""
-    body = {"requestId": str(uuid.uuid4()), "merchantId": info["merchant_id"], "storeId": "", "stickerId": "",
+    body = {"requestId": str(uuid.uuid4()), "merchantId": info["merchant_id"],
+            # storeId・stickerId は getBarcodeInfo の値をそのまま返す（空で送ると 01652076 で断られた。2026-12-02 実機）。
+            "storeId": info.get("store_id", ""), "stickerId": info.get("sticker_id", ""),
             "amount": int(info["amount"]), "currency": "JPY", "paymentMethodId": info["payment_method_id"],
             "paymentMethodType": "WALLET", "agreeSimilarTransactionFlag": bool(agree), "code": info["code"],
             "merchantOrderId": info["merchant_order_id"], "mode": "DYNAMIC_QR"}

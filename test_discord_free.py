@@ -2337,7 +2337,7 @@ class PayPayOps(unittest.TestCase):
         qr = "https://qr.paypay.ne.jp/28180104qjn89iFRTANx7EmC"
         info_res = {"header": {"resultCode": "S0000"}, "payload": {
             "codeInfo": {"dynamicCodeInfo": {"amount": 1200, "merchantOrderId": "MO-1", "code": "CODE-1",
-                                             "merchantInfo": {"merchantId": "M-1", "merchantName": "にゃんこ商店"}}},
+                                             "merchantInfo": {"merchantId": "M-1", "name": "にゃんこ商店", "storeId": "S-1", "stickerId": "T-1"}}},
             "paymentMethodInfo": {"paymentMethodIdString": "PM-1"}}}
 
         async def get_raw(full):
@@ -2364,6 +2364,7 @@ class PayPayOps(unittest.TestCase):
         self.assertEqual(b["paymentMethodType"], "WALLET")
         self.assertEqual((b["merchantId"], b["code"], b["paymentMethodId"], b["amount"]), ("M-1", "CODE-1", "PM-1", 1200))
         self.assertFalse(b["agreeSimilarTransactionFlag"])
+        self.assertEqual((b["storeId"], b["stickerId"]), ("S-1", "T-1"))     # お店・ステッカーの ID は読んだ値を返す
         self.assertNotEqual(b["requestId"], "97e4b15d-2e8a-499d-8d21-78d8953cdced")  # 毎回あたらしい（ライブラリの固定値を使わない）
 
     def test_scan_return_url(self):
