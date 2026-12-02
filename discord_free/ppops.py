@@ -397,6 +397,38 @@ def _pick(d: dict, *keys):
     return None
 
 
+# 「購入後にショップに戻されるURL」＝戻り先。応答やリンクの、redirect/callback/return/complete 系のキーを探す。
+_RETURN_HINT = ("redirect", "callback", "return", "complete", "finish", "success")
+
+
+def _deep_return_url(obj, _budget: int = 300) -> str:
+    """応答（入れ子の辞書・リスト）を浅くたどって、戻り先っぽいキーに入った http(s) URL を返す。無ければ ""。"""
+    stack = [obj]
+    while stack and _budget > 0:
+        _budget -= 1
+        cur = stack.pop()
+        if isinstance(cur, dict):
+            for k, v in cur.items():
+                if (isinstance(v, str) and v.lower().startswith(("http://", "https://"))
+                        and any(h in str(k).lower() for h in _RETURN_HINT)):
+                    return v
+                if isinstance(v, (dict, list)):
+                    stack.append(v)
+        elif isinstance(cur, list):
+            stack.extend(cur)
+    return ""
+
+
+def _return_url_in_text(text: str) -> str:
+    """貼られた元リンクのパラメータに戻り先URLが入っていれば拾う（redirect_uri=… など）。"""
+    t = str(text or "")
+    for m in re.finditer(r"[?&]([A-Za-z_]*(?:redirect|callback|return|complete)[A-Za-z_]*)=([^&\s]+)", t, re.I):
+        v = unquote(m.group(2))
+        if v.lower().startswith(("http://", "https://")):
+            return v
+    return ""
+
+
 async def scan_info(code_url: str) -> dict:
     """お店のQRの中身を読む（お金は動かない）。金額・店・支払いに要る値のほか、分かる限りの情報を返す。"""
     r = await scan_resolve_full(code_url)
@@ -422,11 +454,13 @@ async def scan_info(code_url: str) -> dict:
     if not (pmid and merchant_id and code_val):
         raise OpError("支払いに必要な情報を読み取れませんでした（PayPay の応答の形が変わった可能性）。PayPay アプリで行ってください。")
     store = str(_pick(mi, "merchantName", "storeName", "name", "displayName") or "")[:60]
+    # 購入後にショップへ戻されるURL（戻り先）。応答のどこか、または貼られた元リンクのパラメータから探す。
+    return_url = _deep_return_url(p) or _return_url_in_text(code_url)
     # 分かる範囲の「色々」な情報。キー名は PayPay の応答しだいなので、ありそうな候補から拾う。
     known = {"amount", "merchantInfo", "merchantOrderId", "code"}
     return {"amount": amount, "merchant_id": merchant_id, "merchant_order_id": str(ci.get("merchantOrderId") or ""),
             "code": code_val, "payment_method_id": pmid, "store": store,
-            "resolved_url": code, "chain": chain, "via": via,
+            "resolved_url": code, "chain": chain, "via": via, "return_url": return_url,
             "store_id": str(_pick(mi, "storeId", "storeCode") or ""),
             "merchant_name_full": str(_pick(mi, "merchantName", "storeName", "name") or ""),
             "currency": str(_pick(ci, "currency") or "JPY"),
@@ -446,11 +480,11 @@ def scan_detail_text(info: dict, *, header: str = "") -> str:
         lines.append(header)
     lines.append(f"🏪 お店：**{info.get('store') or '（店名不明）'}**")
     lines.append(f"💴 金額：**{int(info['amount']):,}円**（{info.get('currency', 'JPY')}）")
-    label = "↪️ リダイレクト先" if info.get("via") == "リダイレクト" else "🔗 支払いリンク"
-    lines.append(f"{label}：{short(info.get('resolved_url'))}")
-    chain = info.get("chain") or []
-    if chain:   # どこを経由して辿り着いたか（購入後リンクのとき）
-        lines.append("🧭 たどった道のり：\n" + "\n".join(f"　{i + 1}. {short(h, 80)}" for i, h in enumerate(chain[:6])))
+    # 購入後にショップに戻されるURL（＝あなたの言う「リダイレクト先」）。取れたときだけ出す。
+    if info.get("return_url"):
+        lines.append(f"🔙 購入後の戻り先（ショップに戻るURL）：{short(info['return_url'], 140)}")
+    else:
+        lines.append("🔙 購入後の戻り先：PayPay の応答・リンクに見当たりません（下の『ほかに取れた項目』に名前があれば教えてください）")
     lines.append(f"🧾 支払い方法：{info.get('pay_method_label') or 'PayPay残高'}")
     if info.get("note"):
         lines.append(f"📝 メモ：{info['note'][:100]}")
@@ -460,6 +494,10 @@ def scan_detail_text(info: dict, *, header: str = "") -> str:
                  + (f"　店舗ID：`{info['store_id']}`" if info.get("store_id") else ""))
     lines.append(f"🧩 注文番号：`{info.get('merchant_order_id') or '—'}`")
     lines.append(f"🔑 コード：`{info.get('code') or '—'}`")
+    lines.append(f"🔗 支払いリンク：{short(info.get('resolved_url'))}")   # 払う対象のQRリンク（戻り先ではない）
+    chain = info.get("chain") or []
+    if chain:   # 貼ったリンクが別URLから辿り着いた場合の経路（戻り先ではなく、払う前の解決の道のり）
+        lines.append("🧭 リンクを辿った経路：\n" + "\n".join(f"　{i + 1}. {short(h, 80)}" for i, h in enumerate(chain[:6])))
     if info.get("extra_keys"):   # まだ表に出していない、取れている項目（あれば教えてもらって足せる）
         lines.append("ほかに取れた項目：" + "、".join(info["extra_keys"][:12]))
     return "\n".join(lines)
@@ -480,6 +518,8 @@ async def scan_pay(info: dict) -> dict:
     status_s = str((oi.get("statusInfo") or {}).get("orderStatus") or "")
     if status_s and status_s.upper() in ("FAILED", "CANCELED", "CANCELLED", "ERROR"):
         raise OpError(f"支払いは成立しませんでした（状態：{status_s}）。明細を確かめてください。")
+    # 払った後の応答にも、ショップへの戻り先URLが入っていることがある（無ければ払う前に拾ったものを使う）。
+    return_url = _deep_return_url(p) or info.get("return_url") or ""
     return {"order_id": str(oi.get("orderId") or ""), "status": status_s,
             "amount": amt if isinstance(amt, int) else int(info["amount"]),
-            "merchant_name": str(pd.get("title") or info.get("store") or "")[:60]}
+            "merchant_name": str(pd.get("title") or info.get("store") or "")[:60], "return_url": return_url}

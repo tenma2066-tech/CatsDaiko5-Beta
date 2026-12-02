@@ -286,6 +286,17 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-12-02（💠 支払いリンク：購入後の戻り先URLを拾って表示）
+- オーナーの言う「リダイレクト先」＝**支払い完了後に元のショップへ戻されるURL（戻り先・コールバック）**のことだった
+  （前項で出した「リンクを辿った経路」は払う前の解決の話で、別物。表示の言葉も分けた）。
+- `getBarcodeInfo`／`executePayment` の応答の入れ子を浅くたどり、redirect/callback/return/complete 系のキーに入った
+  http(s) URL を探す（`_deep_return_url`）。貼られた元リンクの `redirect_uri=…` 等のパラメータからも拾う（`_return_url_in_text`）。
+  見つかれば「🔙 購入後の戻り先（ショップに戻るURL）」として確認・本番・支払い後に表示。無ければ「見当たりません」と出し、
+  『ほかに取れた項目』にキー名を並べて、実物で名前が分かれば足せるようにした。
+- 注意：PayPay のモバイル応答にこの URL が必ず入るとは限らない（実物で要確認）。入っていなければ表示されない。
+- 主なファイル：`discord_free/ppops.py`（`_deep_return_url`・`_return_url_in_text`・scan_info/scan_pay/scan_detail_text）・
+  `discord_free/admin.py`（支払い後の表示）・テスト。
+
 ### 2026-12-02（💠 支払いリンク：確認でリダイレクト先と詳しい情報を出す）
 - 依頼「確認ではうまく表示されていた。リダイレクト先もこの時点で分かるなら出して。もっと色々情報を」。
 - `resolve_payment_link` が**辿った道のり（chain）**も返すように。`scan_info` は、支払いに要る値のほかに

@@ -2152,7 +2152,8 @@ class ScanConfirm(discord.ui.View):
         try:
             r = await ppops.scan_pay(self.info)
             await ia.followup.send(f"✅ **{r['merchant_name'] or self.info.get('store') or 'お店'}** に **{r['amount']:,}円** を支払いました。"
-                                   + (f"\n取引番号 `{r['order_id']}`" if r.get("order_id") else ""), ephemeral=True)
+                                   + (f"\n取引番号 `{r['order_id']}`" if r.get("order_id") else "")
+                                   + (f"\n🔙 購入後の戻り先：{r['return_url']}" if r.get("return_url") else ""), ephemeral=True)
             await _pp_tell(ia, f"支払いリンクで支払い {r['amount']:,}円（{r['merchant_name'] or self.info.get('store') or '店'}）")
         except ppops.OpError as exc:
             await ia.followup.send(f"⚠️ {exc.message}", ephemeral=True)

@@ -2366,6 +2366,34 @@ class PayPayOps(unittest.TestCase):
         self.assertFalse(b["agreeSimilarTransactionFlag"])
         self.assertNotEqual(b["requestId"], "97e4b15d-2e8a-499d-8d21-78d8953cdced")  # 毎回あたらしい（ライブラリの固定値を使わない）
 
+    def test_scan_return_url(self):
+        import asyncio
+
+        from discord_free import ppops as O
+        # 元リンクのパラメータに戻り先URLがある場合
+        self.assertEqual(O._return_url_in_text(
+            "https://www.paypay.ne.jp/app/webcashier?code=x&redirect_uri=https%3A%2F%2Fshop.example.com%2Fdone%3Fid%3D9"),
+            "https://shop.example.com/done?id=9")
+        self.assertEqual(O._return_url_in_text("https://a/b?x=1"), "")
+        # 応答の入れ子のどこかに戻り先っぽいキーのURLがある場合
+        self.assertEqual(O._deep_return_url({"payload": {"codeInfo": {"dynamicCodeInfo": {
+            "merchantInfo": {"callbackUrl": "https://shop.example.com/back"}}}}}), "https://shop.example.com/back")
+        self.assertEqual(O._deep_return_url({"a": {"amount": 100}}), "")
+
+        qr = "https://qr.paypay.ne.jp/28180104qjn89iFRTANx7EmC"
+        res = {"header": {"resultCode": "S0000"}, "payload": {
+            "codeInfo": {"dynamicCodeInfo": {"amount": 500, "merchantOrderId": "O", "code": "C",
+                                             "merchantInfo": {"merchantId": "M", "merchantName": "店", "redirectUrl": "https://shop.example.com/thanks"}}},
+            "paymentMethodInfo": {"paymentMethodIdString": "P"}}}
+
+        async def get_raw(full):
+            return 200, res
+        with patch.object(O.G, "mobile_get_raw", side_effect=get_raw):
+            info = asyncio.run(O.scan_info(qr))
+        self.assertEqual(info["return_url"], "https://shop.example.com/thanks")   # 戻り先を拾って持つ
+        self.assertIn("購入後の戻り先", O.scan_detail_text(info))
+        self.assertIn("https://shop.example.com/thanks", O.scan_detail_text(info))
+
     def test_scan_bad_responses(self):
         import asyncio
 
