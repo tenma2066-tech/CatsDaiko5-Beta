@@ -3,6 +3,20 @@
 このリポジトリは、自宅Macで動いている Discord のお店「TN SHOP」のボット（にゃんこ大戦争／ツムツム／ぷにぷに の代行など）です。
 オーナー（依頼主）はスマホから日本語の短い文で頼みます。**返答・コミット・PR・画面の文言は日本語。結論を先に、短く。**
 
+## 作業を始める前に：環境の準備（毎回・最初に）
+Codex の環境設定（セットアップスクリプト）は使っていない。**作業の最初に、自分で次を実行する**：
+```
+bash tools/codex_setup.sh
+```
+- 成功したら、そのまま作業へ（最後に `bash tools/run_tests.sh` を全部通す）。
+- **インターネットが無くて入れられなかったら**（pip が接続エラーになる）：何度もやり直さない。代わりに
+  1. `python3 -m compileall -q discord_free *.py`（構文の確認）
+  2. 入っているものだけで動くテストがあれば回す（`python3 -m pytest -q test_discord_free.py` など。動かなければ無理に回さない）
+  3. PR の説明に「**コンテナでは依存を入れられず、全部のテストは回せなかった。GitHub の CI の結果を見てください**」とはっきり書く
+  - テストを回せなかったのに「通った」と書かない。CI（PR を出すと自動で全部のテストが走る）が最後の確認になる。
+- いまのブランチが `discord-free` でなければ（`git branch --show-current`）、`git checkout discord-free` してから作業ブランチを切る。
+  `discord-free` が無い・取れないときは、作業を止めて「discord-free ブランチを選んで頼み直してください」と返す（`main` で作業しない）。
+
 ## 最初に読むもの
 1. この AGENTS.md（全部）
 2. `CLAUDE.md` の「いまの状態」と「いちばん大事な3つ」（※ Mac 専用の話＝`.venv`・sandbox・`touch ~/catsdaiko-host/restart.request`・
@@ -40,9 +54,10 @@
 bash tools/run_tests.sh                       # ruff ＋ smoke ＋ selftest ＋ test_*.py 全部（数分）
 bash tools/run_tests.sh test_discord_free.py  # 1ファイルだけ
 ```
-- ネットは要らない（偽物で書いてある）。ブラウザのテストは Playwright が無いので飛ばされる（それでよい）。
+- テスト自体はネットが要らない（偽物で書いてある）。ただし依存を入れる `tools/codex_setup.sh` にはネットが要る。
+  入れられなかったときの進め方は「作業を始める前に」のとおり。ブラウザのテストは Playwright が無いので飛ばされる（それでよい）。
 - 新しい処理には、テストを足す（`test_discord_free.py` に、近いテストの書き方をまねて）。
-- 全部通ってから PR。通らないものを「たぶん大丈夫」で出さない。
+- 全部通ってから PR。通らないものを「たぶん大丈夫」で出さない。回せなかったときは、回せなかったと書く。
 
 ## 記録（毎回）
 - 変更を入れたら、`docs/PAYPAY_RECEIVE_MIGRATION.md` の **§16 変更履歴のいちばん上に1件**足す（依頼主の指示）。
