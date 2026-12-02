@@ -54,7 +54,10 @@
    sig＝HMAC-SHA256(MAC_LINK_TOKEN, id\nop\nargs（sort_keys の JSON）\nts\npin\ncode)。10分より古い・同じ ID の2回目は捨てる。
    VPS は ack が来るまで操作を送り直し、Mac は results_ok が来るまで結果を送り直す。操作のあと5分は heartbeat を10秒ごとに。
 3. VPS 側（`main`。作業は `../catsdaiko-vps-notice` の worktree）：新しい `/admin`＝ログイン（今のパスコード＋2段階認証を引き継ぐ）・売上表（CSV も）・操作と結果。
-4. オンにして1回試す（ブラウザで操作 → Discord に反映）。
+   ✅ 2026-12-02 デプロイ済み（main `7bc9daa`）：まず `/admin2` に置いた（古い /admin は残したまま）。`admin_link.py`・`admin_v2.py`・
+   `templates/admin2.html`。worktree のブランチは `vps-admin-v2`（main に fast-forward で push）。worktree の `.venv` は discord-free の .venv へのリンク、
+   テストは `tools/run_tests.sh`（main にも入れた）。
+4. オンにして1回試す（ブラウザで操作 → Discord に反映）。← 🔶 オーナーの確認待ち（2026-12-02）
 5. 古い管理画面を削除（`templates/admin.html`・`static/admin.js`・約60の操作と、それだけが使っていた VPS での PayPay・Kyash 接続など）。
    **残す**：Mac の見張り（`mac_watch.py`）・バックアップの受け取り口・緊急用ボット・移転のお知らせ・ヘルスチェック。
 
