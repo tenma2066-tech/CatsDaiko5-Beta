@@ -92,22 +92,6 @@ class MinOrder(unittest.TestCase):
             r = self.run_({"items": ["XP"]})
         self.assertNotEqual(r.get_json().get("code"), "order_min")   # 支払い済みで実行できなかった注文の入れ直しは止めない
 
-    def test_admin_save_and_form(self):
-        with patch.object(A, "ADMIN_PASSWORD", "pass-1234"), patch.object(A, "_rate_ok", return_value=True):
-            c = A.app.test_client()
-
-            def post(action, **data):
-                c.get("/admin")
-                with c.session_transaction() as s:
-                    token = s["admin_csrf"]
-                return c.post("/admin", data=dict(data, csrf=token, action=action), follow_redirects=True)
-            post("unlock", passcode="pass-1234")
-            self.assertIn("最低購入額", c.get("/admin").get_data(as_text=True))
-            r = post("min_order_save", min_nyanko="300", min_tsum="", min_puni="0")
-            self.assertIn("にゃんこ 300円", r.get_data(as_text=True))
-            r = post("min_order_save", min_nyanko="abc")
-            self.assertIn("数字で入れてください", r.get_data(as_text=True))
-        self.assertEqual((admin_ops.min_order("nyanko"), admin_ops.min_order("tsum")), (300, 0))
 
     def test_banner_and_admin_form(self):
         admin_ops.set_min_order({"puni": "500"})

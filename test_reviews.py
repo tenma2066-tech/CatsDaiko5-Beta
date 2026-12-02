@@ -149,15 +149,6 @@ class CleanWords(Base):
         self.assertFalse(A._orders[oid].get("reviewed"))              # 書き直せば送れる
         self.assertTrue(self.post({"stars": 2, "text": self.FINE[4], "order": oid}).get_json()["saved"])
 
-    def test_admin_can_add_words(self):
-        oid = self.done_order()
-        with patch.object(A, "_REVIEW_WORDS_FILE", str(Path(self.tmp.name) / "words.json")), \
-             patch.dict(A._review_words_cache, {"mtime": None, "words": []}):
-            self.assertEqual(A._save_review_words("ライバル店\n\n  ライ バル店 \nあ\nＮＧワード"), 2)   # 重複・1文字は捨てる
-            self.assertEqual(A.review_extra_words(), ["ライバル店", "ngワード"])
-            r = self.post({"stars": 5, "text": "ラ イ バ ル 店のほうが安いと聞きましたが、こちらも良かったです。", "order": oid})
-            self.assertEqual(r.get_json()["code"], "bad_words")
-            self.assertTrue(self.post({"stars": 5, "text": GOOD, "order": oid}).get_json()["saved"])
 
     def test_admin_free_orders_are_not_reviewed(self):
         oid = self.done_order(admin_free=True)
@@ -245,32 +236,6 @@ class PublicPage(Base):
             self.assertNotIn("/reviews", self.c.get("/sitemap.xml").get_data(as_text=True))
             self.assertIn("const REVIEWS_ON=false;", self.c.get("/nyanko").get_data(as_text=True))
         self.assertIn("/reviews", self.c.get("/sitemap.xml").get_data(as_text=True))
-
-
-class Moderation(Base):
-    def test_admin_can_hide_and_show(self):
-        G.review_add("O1", "nyanko", 5, GOOD)
-        G.review_add("O2", "tsum", 1, "これは表示したくない内容の感想です。テスト用の文章。")
-        bad = next(r for r in G.review_list() if r["stars"] == 1)["id"]
-        with patch.object(A, "ADMIN_PASSWORD", "pw"), patch.object(G, "status", return_value={"connected": False, "ready": False, "expires_at": 0}), \
-             patch.object(G, "history_list", return_value=[]):
-            self.c.get("/admin")
-            with self.c.session_transaction() as s:
-                s["admin"], s["admin_at"], csrf = True, time.time(), s["admin_csrf"]
-            self.assertIn("表示したくない", self.c.get("/admin").get_data(as_text=True))
-            self.c.post("/admin", data={"csrf": csrf, "action": "review_hide", "id": str(bad)})
-            self.assertNotIn("表示したくない", self.c.get("/reviews").get_data(as_text=True))
-            self.assertEqual(G.review_stats()["count"], 1)              # 平均・件数からも外れる
-            self.assertIn("表示したくない", self.c.get("/admin").get_data(as_text=True))   # 管理画面には残る
-            self.c.post("/admin", data={"csrf": csrf, "action": "review_show", "id": str(bad)})
-            self.assertEqual(G.review_stats()["count"], 2)
-        # ログインしていない人は変えられない
-        anon = A.app.test_client()
-        anon.get("/admin")
-        with anon.session_transaction() as s:
-            token = s["admin_csrf"]
-        self.assertEqual(anon.post("/admin", data={"csrf": token, "action": "review_hide", "id": str(bad)}).status_code, 403)
-        self.assertEqual(G.review_stats()["count"], 2)
 
 
 if __name__ == "__main__":

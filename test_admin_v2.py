@@ -106,20 +106,20 @@ class Link(Base):
 class Page(Base):
     def _login(self):
         c = A.app.test_client()
-        c.get("/admin2")
+        c.get("/admin")
         with c.session_transaction() as s:
             csrf = s["admin_csrf"]
-        c.post("/admin2", data={"csrf": csrf, "action": "unlock", "passcode": "pass-1234"})
+        c.post("/admin", data={"csrf": csrf, "action": "unlock", "passcode": "pass-1234"})
         with c.session_transaction() as s:   # ログインすると合言葉（CSRF）は作り直される
             self.assertNotEqual(s["admin_csrf"], csrf)
             return c, s["admin_csrf"]
 
     def test_login_required_and_csrf(self):
         c = A.app.test_client()
-        r = c.get("/admin2")
+        r = c.get("/admin")
         self.assertIn("管理者パスコード", r.get_data(as_text=True))
-        self.assertEqual(c.get("/admin2/sales.csv").status_code, 403)
-        self.assertEqual(c.post("/admin2", data={"action": "op", "op": "sales"}).status_code, 403)   # 合言葉（CSRF）が無い
+        self.assertEqual(c.get("/admin/sales.csv").status_code, 403)
+        self.assertEqual(c.post("/admin", data={"action": "op", "op": "sales"}).status_code, 403)   # 合言葉（CSRF）が無い
         c2, csrf = self._login()
         with c2.session_transaction() as s:
             self.assertTrue(s.get("admin"))
@@ -130,31 +130,36 @@ class Page(Base):
                                "orders": [{"order": "ORD-1", "at": time.time(), "amount": 1200, "shop": "ツム", "summary": "コイン",
                                            "method": "Kyash", "sender": "たなか", "state": "done", "state_ja": "完了"}]})
         c, csrf = self._login()
-        html = c.get("/admin2?tab=sales").get_data(as_text=True)
+        html = c.get("/admin?tab=sales").get_data(as_text=True)
         self.assertIn("ORD-1", html)
         self.assertIn("たなか", html)                                              # 注文番号と送金者
         self.assertIn("つながっています", html)
-        ops = c.get("/admin2?tab=ops").get_data(as_text=True)
+        ops = c.get("/admin?tab=ops").get_data(as_text=True)
         self.assertIn("PayPay ID に送金", ops)
         self.assertIn('name="pin"', ops)                                         # 二段構えの欄
         nonce = re.search(r'<script nonce="([^"]+)"', ops)
         self.assertIsNotNone(nonce)                                              # CSP のため nonce つきのスクリプトだけ
-        r = c.post("/admin2", data={"csrf": csrf, "action": "op", "op": "pause_set", "arg_game": "tsum", "arg_state": "stop"})
+        r = c.post("/admin", data={"csrf": csrf, "action": "op", "op": "pause_set", "arg_game": "tsum", "arg_state": "stop"})
         self.assertIn("tab=log&cmd=", r.headers["Location"])
         cid = r.headers["Location"].split("cmd=")[1]
-        self.assertEqual(c.get(f"/admin2/api/cmd/{cid}").get_json()["status"], "queued")
+        self.assertEqual(c.get(f"/admin/api/cmd/{cid}").get_json()["status"], "queued")
         L.receive({"ack": [cid], "results": [{"id": cid, "ok": True, "title": "受付", "text": "ツムツム：停止中"}]})
-        log = c.get("/admin2?tab=log").get_data(as_text=True)
+        log = c.get("/admin?tab=log").get_data(as_text=True)
         self.assertIn("ツムツム：停止中", log)
-        csv = c.get("/admin2/sales.csv")
+        csv = c.get("/admin/sales.csv")
         self.assertEqual(csv.status_code, 200)
         self.assertIn("ORD-1", csv.get_data(as_text=True))
         self.assertIn("たなか", csv.get_data(as_text=True))
 
+    def test_old_path_redirects(self):
+        r = A.app.test_client().get("/admin2?tab=sales")
+        self.assertEqual(r.status_code, 302)
+        self.assertTrue(r.headers["Location"].endswith("/admin?tab=sales"))   # 1回目のブックマークも使える
+
     def test_mac_off_message(self):
         L.receive({"on": False})
         c, _ = self._login()
-        self.assertIn("オフ", c.get("/admin2").get_data(as_text=True))
+        self.assertIn("オフ", c.get("/admin").get_data(as_text=True))
 
 
 if __name__ == "__main__":

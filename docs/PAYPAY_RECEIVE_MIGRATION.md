@@ -286,6 +286,17 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-12-02（VPS：古い管理画面を全部削除し、新しい管理画面を /admin に）
+- オーナーが /admin2 を試して OK → 2回目。古い管理メニューを全部削除した：`templates/admin.html`・`static/admin.js`・
+  `/admin` の約60の操作（`_admin_post`・`_admin_page`）・`/admin/api/*`（health・log・order・orders・paypay/overview・sales・sales.csv）と、
+  それだけが使っていた関数（PayPay・Kyash の取り込み/ログイン、プロキシ、料金の保存、メンテ表示、初期垢作成の設定、感想の NG 語、バックアップの取り出し など。計29・約1,100行）。
+  **残したもの**：ログインの仕組み（パスコード→2段階認証・失敗の回数制限・監査）・`_admin_change_order`（古い Discord 注文ボット discord_shop が使う）・
+  Mac の見張り/バックアップの受け口・緊急用ボット・移転のお知らせ・お客さん側の処理。
+- 新しい管理画面を `/admin` に（`/admin2` は `/admin` へ転送）。
+- テスト：削除した機能のテストを消し（12ファイル・約45件、`test_paypay_manual.py` は丸ごと）、残る機能に関わる部分は書き直して残した
+  （結果不明のお客さん側・決済方法がお客さんの画面に出る・初期垢の既定の中身・クーポンの取り消し・意見箱が公開されない・2段階認証・ログインが時間で切れない・CSP の nonce）。
+- 戻すときはタグ `vps-old-admin-2026-12-02`。
+
 ### 2026-12-02（VPS：新しい管理画面 /admin2〔売上表・Discord と同じ操作〕／Mac とのやり取り）
 - 依頼「VPS で売上表と、Discord でもできる操作をできるように。今までの管理メニューは全部削除」。計画は discord-free の `docs/PLAN_PANELS_VPS.md`。
   これは1回目（足すだけ）。古い /admin はまだ残す。オーナーが /admin2 を試して良ければ、2回目で古い管理画面を消して /admin をこちらにする。

@@ -360,22 +360,10 @@ class AppFlowTests(unittest.TestCase):
         self.assertIsNone(self.A._orders[oid]["link_code"])
 
     def test_admin_switch_and_kyash_card(self):
-        A = self.A
-        admin = A.app.test_client()
-        with patch.object(A, "ADMIN_PASSWORD", "adm"), patch.object(G, "status", return_value={"connected": True, "ready": True, "expires_at": 0}), \
+        with patch.object(G, "status", return_value={"connected": True, "ready": True, "expires_at": 0}), \
              patch.object(K, "status", return_value={"connected": True, "ready": True, "expires_at": 4102444800, "user_name": "shopid",
                                                       "email": "s@example.com", "verify_waiting": False, "last_error": "", "needs_admin": False}):
-            admin.get("/admin")
-            with admin.session_transaction() as s:
-                csrf = s["admin_csrf"]
-            admin.post("/admin", data={"action": "unlock", "csrf": csrf, "passcode": "adm"})
-            with admin.session_transaction() as s:
-                csrf = s["admin_csrf"]
-            page = admin.get("/admin").get_data(as_text=True)
-            self.assertIn("Kyash 受取アカウント", page)
-            self.assertIn("shopid", page)
-            page = admin.post("/admin", follow_redirects=True, data={"action": "paymethods_save", "csrf": csrf, "kyash": "1"}).get_data(as_text=True)
-            self.assertIn("受け付ける決済方法を保存しました（Kyash）", page)
+            P.set_switches({"paypay": False, "kyash": True})
             self.assertEqual(P.switches(), {"paypay": False, "kyash": True})
             # お客さんの支払い画面には、いま使える方法が渡る
             P.forget()

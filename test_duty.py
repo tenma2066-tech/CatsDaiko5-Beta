@@ -63,23 +63,6 @@ class Duty(unittest.TestCase):
         self.assertEqual(self.c.get("/api/state").get_json()["duty"], "off")      # にゃんこ画面の「営業中」表示も切り替える
         self.assertIn("確認を再開してから順番に実行します", page)
 
-    def test_admin_tab(self):
-        c = A.app.test_client()
-        self.post(c, "unlock", passcode="pass-1234")
-        page = c.get("/admin").get_data(as_text=True)
-        self.assertIn('data-sec="duty"', page)
-        self.assertIn("表示していません", page)
-        page = self.post(c, "duty_set", state="on", message="22時まで", hours="3")
-        self.assertIn("入金確認できる、にしました", page)
-        self.assertIn("🟢 入金確認できる", page)
-        self.assertIn("に自動で「できない」になります", page)
-        page = self.post(c, "duty_set", state="off", message="", hours="3")
-        self.assertIn("🔴 入金確認できない", page)
-        self.assertNotIn("に自動で「できない」になります", page)
-        self.assertIn("表示を消しました", self.post(c, "duty_set", state="hide"))
-        self.assertIsNone(admin_ops.duty())
-        self.assertIn("正しくありません", self.post(c, "duty_set", state="x"))
-
 
 if __name__ == "__main__":
     unittest.main()

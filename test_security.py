@@ -1,8 +1,5 @@
 """セキュリティの守り（2026-11 の精査 P0）のテスト。"""
-import io
 import os
-import sqlite3
-import tarfile
 import tempfile
 import time
 import unittest
@@ -72,14 +69,14 @@ class Security(unittest.TestCase):
             s["admin"] = True
             s["admin_at"] = time.time() - 40 * 86400               # 40日前にログイン
             s["admin_seen"] = time.time() - 10 * 86400             # 10日さわっていない
-        self.assertIn("管理者モードを終了", c.get("/admin").get_data(as_text=True))
+        self.assertIn("ログアウト", c.get("/admin").get_data(as_text=True))
         with c.session_transaction() as s:
             self.assertTrue(s.get("admin"))                        # 切られていない
             self.assertTrue(s.get("_permanent"))                  # Cookie の期限は延ばし直している
         with c.session_transaction() as s:                        # 時刻の記録が無い古いログインも、管理者のまま
             s.clear()
             s["admin"] = True
-        self.assertIn("管理者モードを終了", c.get("/admin").get_data(as_text=True))
+        self.assertIn("ログアウト", c.get("/admin").get_data(as_text=True))
 
     # ---- 基本の守りのヘッダー
     def test_security_headers(self):
@@ -92,29 +89,6 @@ class Security(unittest.TestCase):
         self.assertIn("max-age=", r.headers["Strict-Transport-Security"])
 
     # ---- 管理画面からのバックアップ
-    def test_backup_download(self):
-        db = sqlite3.connect(os.path.join(self.tmp.name, "payments.sqlite3"))
-        db.execute("CREATE TABLE t(x)"); db.execute("INSERT INTO t VALUES(7)"); db.commit()
-        with open(os.path.join(self.tmp.name, "orders.enc"), "w") as f:
-            f.write("enc")
-        c = A.app.test_client()
-        c.get("/admin")
-        with c.session_transaction() as s:
-            csrf = s["admin_csrf"]
-        self.assertEqual(c.post("/admin", data={"csrf": csrf, "action": "backup_download"}).status_code, 403)   # 管理者だけ
-        with c.session_transaction() as s:
-            s["admin"] = True
-            s["admin_at"] = time.time()
-        r = c.post("/admin", data={"csrf": csrf, "action": "backup_download"})
-        self.assertEqual(r.status_code, 200)
-        self.assertIn("attachment", r.headers["Content-Disposition"])
-        tf = tarfile.open(fileobj=io.BytesIO(r.data), mode="r:gz")
-        self.assertEqual(sorted(tf.getnames()), ["orders.enc", "payments.sqlite3"])
-        snap = os.path.join(self.tmp.name, "snap.sqlite3")
-        with open(snap, "wb") as f:
-            f.write(tf.extractfile("payments.sqlite3").read())
-        self.assertEqual(sqlite3.connect(snap).execute("SELECT x FROM t").fetchone()[0], 7)
-        db.close()
 
     # ---- 連打の制限（P2）
     def test_rate_limits_on_heavy_endpoints(self):

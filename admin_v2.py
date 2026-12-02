@@ -4,7 +4,7 @@
 - 売上表：Mac のボットが送ってくる売上のまとめ（admin_link.cache の sales）を表にする。CSV も出せる。
 - 操作：Mac から届いた操作の一覧（catalog）で入力欄を作る。押すと admin_link.enqueue で頼み、Mac が台帳で実行して結果を返す。
   お金・遠隔操作・PayPay のログインは、Discord と同じ遠隔操作の暗証番号＋iPhone の6桁を入れる（確かめるのは Mac 側）。
-- 古い管理画面（/admin）を消すまでは /admin2 で動かす。消したあとは /admin をこちらにする。
+- 2026-12-02 に古い管理画面を消して、/admin をこちらにした（/admin2 は /admin へ転送）。
 """
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ import admin_link
 import site_config
 
 bp = Blueprint("admin_v2", __name__)
-BASE = "/admin2"
+BASE = "/admin"
 JST = datetime.timezone(datetime.timedelta(hours=9))
 TABS = (("sales", "💰 売上"), ("ops", "🛠 操作"), ("log", "📜 結果"), ("settings", "⚙️ 設定"))
 KIND_JA = {"view": "見る", "change": "変える", "money": "お金", "console": "遠隔操作"}
@@ -70,6 +70,12 @@ def page():
     return render_template("admin2.html", login=False, csrf=_csrf(), msg=msg, base=BASE, shop=site_config.SHOP_NAME,
                            tab=tab, tabs=TABS, mac=admin_link.mac_state(), sales=admin_link.sales_view(), groups=groups,
                            cmds=admin_link.recent(30), focus=focus, when=_when, kind_ja=KIND_JA, tfa=tfa)
+
+
+@bp.get("/admin2")
+def old_path():
+    """1回目のデプロイで使っていた場所（ブックマーク用）。"""
+    return redirect(BASE + ("?" + request.query_string.decode() if request.query_string else ""))
 
 
 @bp.post(BASE)

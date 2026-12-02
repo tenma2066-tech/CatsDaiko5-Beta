@@ -198,58 +198,6 @@ class OrderFlow(unittest.TestCase):
         self.assertEqual(s["state"], "paid")
         self.assertTrue(s["retry"])
 
-    def test_admin_can_rescue_dead_order(self):
-        j = self.order()
-        with patch.object(G, "receive_payment", AsyncMock(side_effect=G.PayPayError("accept_uncertain", "不明"))):
-            self.c.post(f"/api/orders/{j['order']}/pay", json={"link": self.LINK})
-        with patch.object(G, "confirm_received", AsyncMock(side_effect=G.PayPayError("hold_failed", "x"))):
-            self.c.post(f"/api/orders/{j['order']}/pay", json={})
-        mine = self.c.get("/api/orders/mine").get_json()["orders"]
-        self.assertEqual(mine[0]["state"], "dead")  # 利用者にも見える（注文番号を伝えられる）
-        admin = A.app.test_client()
-        with patch.object(A, "ADMIN_PASSWORD", "adm"), patch.object(G, "status", return_value={}), \
-             patch.object(G, "link_diag", return_value="review / S0000/CANCELED"), patch.object(G, "mark_paid_by_admin") as mp:
-            admin.get("/admin")
-            with admin.session_transaction() as s:
-                csrf = s["admin_csrf"]
-            self.assertEqual(admin.post("/admin", data={"action": "order_paid", "csrf": csrf, "order": j["order"]}).status_code, 403)
-            admin.post("/admin", data={"action": "unlock", "csrf": csrf, "passcode": "adm"})
-            with admin.session_transaction() as s:
-                csrf = s["admin_csrf"]
-            page = admin.get("/admin").get_data(as_text=True)
-            self.assertIn(j["order"], page)
-            self.assertIn("hold_failed", page)
-            def real_like_start(*a):  # 本物と同じく、開始したジョブを登録してから返す
-                A._jobs["JR"] = {"finished": None, "created": __import__("time").time(), "status": "running", "error": None, "result": None}
-                return A.jsonify(job="JR")
-            with patch.object(A, "_start_job", side_effect=real_like_start) as st:
-                page = admin.post("/admin", follow_redirects=True, data={"action": "order_paid", "csrf": csrf, "order": j["order"]}).get_data(as_text=True)
-            mp.assert_called_once()
-            st.assert_called_once()  # 管理者が支払い済みにした時点で実行が始まる
-            self.assertIn("実行を開始しました", page)
-        self.assertEqual((A._orders[j["order"]]["state"], A._orders[j["order"]]["job_id"]), ("started", "JR"))
-        # 利用者の画面からは、その実行が見える（自動で状況画面に切り替わる）
-        self.jobs["JR"] = {"finished": None, "created": __import__("time").time(), "status": "running", "error": None, "result": None}
-        mine = self.c.get("/api/orders/mine").get_json()["orders"]
-        self.assertEqual([(o["state"], o.get("job")) for o in mine], [("started", "JR")])
-
-    def test_admin_paid_when_busy_leaves_start_button(self):
-        j = self.order()
-        A._orders[j["order"]].update(state="dead", link_code="abcDEF123456")
-        admin = A.app.test_client()
-        with patch.object(A, "ADMIN_PASSWORD", "adm"), patch.object(G, "status", return_value={}), patch.object(G, "mark_paid_by_admin"), \
-             patch.object(G, "link_diag", return_value=""):
-            admin.get("/admin")
-            with admin.session_transaction() as s:
-                csrf = s["admin_csrf"]
-            admin.post("/admin", data={"action": "unlock", "csrf": csrf, "passcode": "adm"})
-            with admin.session_transaction() as s:
-                csrf = s["admin_csrf"]
-            with patch.object(A, "_start_job", side_effect=lambda *a: (A.jsonify(error="busy"), 429)):
-                page = admin.post("/admin", follow_redirects=True, data={"action": "order_paid", "csrf": csrf, "order": j["order"]}).get_data(as_text=True)
-        self.assertIn("待機枠がいっぱい", page)
-        self.assertEqual(A._orders[j["order"]]["state"], "paid")
-        self.assertEqual(self.c.get("/api/orders/mine").get_json()["orders"][0]["state"], "paid")
 
     def test_same_link_in_new_order_takes_over_stuck_order(self):
         old = self.order()
@@ -469,31 +417,6 @@ class OrderFlow(unittest.TestCase):
         self.assertEqual(A._orders[j["order"]]["state"], "dead")   # 受け付け済みのリンクがある → 要確認へ
         self.assertEqual(A._orders[k["order"]]["state"], "unpaid") # 台帳にない（未払い）→ そのまま
 
-    def test_admin_recheck_and_start_buttons(self):
-        j = self.order()
-        A._orders[j["order"]].update(state="dead", link_code="abcDEF123456")
-        admin = A.app.test_client()
-        with patch.object(A, "ADMIN_PASSWORD", "adm"), patch.object(G, "status", return_value={}), patch.object(G, "link_diag", return_value=""):
-            admin.get("/admin")
-            with admin.session_transaction() as s:
-                csrf = s["admin_csrf"]
-            admin.post("/admin", data={"action": "unlock", "csrf": csrf, "passcode": "adm"})
-            with admin.session_transaction() as s:
-                csrf = s["admin_csrf"]
-            self.assertIn("PayPayに再確認する", admin.get("/admin").get_data(as_text=True))
-            with patch.object(G, "confirm_received", AsyncMock(return_value="d")), \
-                 patch.object(A, "_start_job", side_effect=lambda *a: (A.jsonify(error="busy"), 429)):
-                page = admin.post("/admin", follow_redirects=True, data={"action": "order_recheck", "csrf": csrf, "order": j["order"]}).get_data(as_text=True)
-            self.assertIn("入金を確認しました", page)
-            self.assertEqual(A._orders[j["order"]]["state"], "paid")
-            self.assertIn("実行を開始する", page)
-            def start(*a):
-                A._jobs["JS"] = {"finished": None, "created": __import__("time").time(), "status": "running", "error": None, "result": None}
-                return A.jsonify(job="JS")
-            with patch.object(A, "_start_job", side_effect=start):
-                page = admin.post("/admin", follow_redirects=True, data={"action": "order_start", "csrf": csrf, "order": j["order"]}).get_data(as_text=True)
-            self.assertIn("実行を開始しました", page)
-        self.assertEqual(A._orders[j["order"]]["state"], "started")
 
     def _admin(self):
         admin = A.app.test_client()
@@ -504,74 +427,6 @@ class OrderFlow(unittest.TestCase):
         with admin.session_transaction() as s:
             return admin, s["admin_csrf"]
 
-    def test_admin_actions_redirect_so_reload_does_not_resend(self):
-        j = self.order()
-        A._orders[j["order"]].update(state="paid")
-        with patch.object(A, "ADMIN_PASSWORD", "adm"), patch.object(G, "status", return_value={}), patch.object(G, "history_list", return_value=[]):
-            admin, csrf = self._admin()
-            calls = []
-            def start(*a):
-                calls.append(1)
-                A._jobs["JP"] = {"finished": None, "created": __import__("time").time(), "status": "running", "error": None, "result": None}
-                return A.jsonify(job="JP")
-            with patch.object(A, "_start_job", side_effect=start):
-                r = admin.post("/admin", data={"action": "order_start", "csrf": csrf, "order": j["order"]})
-                self.assertEqual(r.status_code, 302)
-                self.assertTrue(r.headers["Location"].endswith("/admin#orders"))
-                page = admin.get("/admin").get_data(as_text=True)   # 結果は次の画面で1回だけ表示
-                self.assertIn("実行を開始しました", page)
-                again = admin.get("/admin").get_data(as_text=True)  # 再読み込み = GET。操作はもう送られない
-                self.assertNotIn("実行を開始しました", again)
-            self.assertEqual(len(calls), 1)
-
-    def test_admin_paypay_refresh_and_recheck_all(self):
-        j = self.order(); k = self.order()
-        A._orders[j["order"]].update(state="hold", link_code="abcDEF123456")
-        A._orders[k["order"]].update(state="dead", link_code="zzzZZZ999999")
-        with patch.object(A, "ADMIN_PASSWORD", "adm"), patch.object(G, "status", return_value={}), patch.object(G, "history_list", return_value=[]):
-            admin, csrf = self._admin()
-            with patch.object(G, "_fresh_account", AsyncMock(return_value={"uuid": "u", "session_cookie": "c", "expires_at": 9})) as fa:
-                page = admin.post("/admin", follow_redirects=True, data={"action": "pp_refresh", "csrf": csrf}).get_data(as_text=True)
-            self.assertIn("接続を更新しました", page)
-            self.assertEqual(fa.await_args.kwargs.get("force"), True)
-            with patch.object(G, "_fresh_account", AsyncMock(side_effect=G.PayPayError("otp_required", "x"))):
-                page = admin.post("/admin", follow_redirects=True, data={"action": "pp_refresh", "csrf": csrf}).get_data(as_text=True)
-            self.assertIn("SMS認証を求めています", page)
-            def start(*a):
-                A._jobs["JA"] = {"finished": None, "created": __import__("time").time(), "status": "running", "error": None, "result": None}
-                return A.jsonify(job="JA")
-            results = {"abcDEF123456": None, "zzzZZZ999999": G.PayPayError("temporary_hold", "x")}
-            async def fake_confirm(code, oid, amount):
-                if results[code]: raise results[code]
-                return "d"
-            with patch.object(G, "confirm_received", side_effect=fake_confirm), patch.object(A, "_start_job", side_effect=start):
-                page = admin.post("/admin", follow_redirects=True, data={"action": "pp_recheck_all", "csrf": csrf}).get_data(as_text=True)
-            self.assertIn("2 件を確認しました", page)
-            self.assertIn("開始 1件", page)
-            self.assertIn("まだ保留 1件", page)
-        self.assertEqual((A._orders[j["order"]]["state"], A._orders[k["order"]]["state"]), ("started", "hold"))
-
-    def test_admin_price_change_applies_to_new_orders_only(self):
-        import tempfile, os
-        old = self.order()
-        self.assertEqual(old["amount"], 25)
-        with tempfile.TemporaryDirectory() as d, patch.object(A, "_PRICES_FILE", os.path.join(d, "p.json")), \
-             patch.dict(A.PRICES, dict(A.PRICES)), patch.object(A, "ADMIN_PASSWORD", "adm"), patch.object(G, "status", return_value={}), \
-             patch.object(G, "history_list", return_value=[]):
-            admin, csrf = self._admin()
-            form = {"action": "price_save", "csrf": csrf, "chara": "60", "crash": "50", "ban_guarantee": "600", "clone": "100", "other": "30"}
-            page = admin.post("/admin", follow_redirects=True, data=form).get_data(as_text=True)
-            self.assertIn("料金を変更しました", page)
-            self.assertEqual(self.c.post("/run", json={"items": ["XP"]}).get_json()["amount"], 30)     # 新しい注文は新料金
-            self.assertEqual(A._orders[old["order"]]["amount"], 25)                                      # 作成済みは変わらない
-            self.assertIn("30円", self.c.get("/nyanko").get_data(as_text=True))                                 # 利用者の画面にも反映
-            bad = admin.post("/admin", follow_redirects=True, data=dict(form, other="0")).get_data(as_text=True)
-            self.assertIn("1〜100,000 円", bad)
-            bad = admin.post("/admin", follow_redirects=True, data=dict(form, other="abc")).get_data(as_text=True)
-            self.assertIn("半角の数字", bad)
-            self.assertEqual(A.PRICES["other"], 30)
-            # 再起動しても残る
-            A.PRICES["other"] = 25; A._load_prices(); self.assertEqual(A.PRICES["other"], 30)
 
     def test_hold_failed_kills_order(self):
         j = self.order()
@@ -610,7 +465,6 @@ class OrderFlow(unittest.TestCase):
         rp.assert_awaited_once()
 
 
-
 class HistoryTests(unittest.TestCase):
     def test_history_rows_with_user_and_sender(self):
         import os, tempfile
@@ -628,30 +482,6 @@ class HistoryTests(unittest.TestCase):
             self.assertEqual((rows[1]["sender_name"], rows[1]["pay_state"]), ("たろう", "paid"))
             self.assertEqual([r["order_id"] for r in G.history_list(user_id="aaaa1111")], ["o1"])
             self.assertEqual([r["order_id"] for r in G.history_list(user_id="pp-sender-1")], ["o1"])
-
-    def test_admin_page_shows_history_and_no_secrets(self):
-        import os, tempfile
-        from pathlib import Path
-        with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, {"RUNTIME_GITHUB_REPO": ""}), \
-             patch.object(G, "_LEDGER_FILE", Path(d) / "l.sqlite3"), patch.object(G, "save_orders"), \
-             patch.object(A, "PAYMENTS_ENABLED", True), patch.dict(A._orders, {}, clear=True), \
-             patch.object(A, "ADMIN_PASSWORD", "adm"), patch.object(G, "status", return_value={}):
-            c = A.app.test_client()
-            j = c.post("/run", json={"items": ["XP"], "transfer": "SECRETcode9", "confirm": "4321"}).get_json()
-            admin = A.app.test_client()
-            admin.get("/admin")
-            with admin.session_transaction() as s:
-                csrf = s["admin_csrf"]
-            admin.post("/admin", data={"action": "unlock", "csrf": csrf, "passcode": "adm"})
-            page = admin.get("/admin").get_data(as_text=True)
-            uid = A._orders[j["order"]]["uid"]
-            self.assertIn("取引履歴", page)
-            self.assertIn(uid, page)
-            self.assertIn("最大: XP", page)
-            self.assertNotIn("SECRETcode9", page)
-            self.assertNotIn("4321", page)
-            self.assertIn(uid, admin.get("/admin?user=" + uid).get_data(as_text=True))
-            self.assertNotIn(j["order"], admin.get("/admin?user=nobody00").get_data(as_text=True).split("id=\"sec-history\"")[1])
 
 
 class OrderPersistence(unittest.TestCase):
@@ -684,57 +514,6 @@ class OrderPersistence(unittest.TestCase):
         self.assertEqual(A._order_from_json(o)["state"], "hold")
         o["link_code"] = None
         self.assertEqual(A._order_from_json(o)["state"], "unpaid")
-
-
-
-class MaintenanceMode(unittest.TestCase):
-    def setUp(self):
-        import tempfile, os
-        self.tmp = tempfile.TemporaryDirectory()
-        self.ps = [patch.object(A, "_MAINT_FILE", os.path.join(self.tmp.name, "m.json")), patch.object(A, "PAYMENTS_ENABLED", True),
-                   patch.dict(A._orders, {}, clear=True), patch.object(G, "history_upsert"), patch.object(G, "save_orders")]
-        for p in self.ps: p.start()
-        A._maint_cache.update(mtime=None)
-        self.c = A.app.test_client()
-
-    def tearDown(self):
-        for p in reversed(self.ps): p.stop()
-        self.tmp.cleanup()
-
-    def test_blocks_new_orders_and_unpaid_payments_but_not_existing_ones(self):
-        o = self.c.post("/run", json={"items": ["XP"]}).get_json()["order"]
-        paid = self.c.post("/run", json={"items": ["NP"]}).get_json()["order"]
-        A._orders[paid]["state"] = "paid"
-        A._set_maint(True, "移行中です", "https://example.com/new")
-        r = self.c.post("/run", json={"items": ["XP"]})
-        self.assertEqual((r.status_code, r.get_json()["code"], r.get_json()["url"]), (503, "maintenance", "https://example.com/new"))
-        r = self.c.post(f"/api/orders/{o}/pay", json={"link": "x"})
-        self.assertEqual((r.status_code, r.get_json()["code"]), (503, "maintenance"))
-        with patch.object(A, "_start_job", side_effect=lambda *a: A.jsonify(job="JM")):
-            self.assertEqual(self.c.post(f"/api/orders/{paid}/pay", json={}).get_json()["job"], "JM")  # 支払い済みは進められる
-        m = self.c.get("/api/orders/mine").get_json()["maint"]
-        self.assertEqual((m["on"], m["url"]), (True, "https://example.com/new"))
-        self.assertIn("メンテナンス中", self.c.get("/nyanko").get_data(as_text=True))
-        A._set_maint(False, "", "")
-        self.assertEqual(self.c.post("/run", json={"items": ["XP"]}).status_code, 200)
-
-    def test_url_must_be_https_and_admin_can_toggle(self):
-        with self.assertRaises(ValueError):
-            A._set_maint(True, "x", "javascript:alert(1)")
-        with self.assertRaises(ValueError):
-            A._set_maint(True, "x", "http://example.com")
-        admin = A.app.test_client()
-        with patch.object(A, "ADMIN_PASSWORD", "adm"), patch.object(G, "status", return_value={}), patch.object(G, "history_list", return_value=[]):
-            admin.get("/admin")
-            with admin.session_transaction() as s: csrf = s["admin_csrf"]
-            admin.post("/admin", data={"action": "unlock", "csrf": csrf, "passcode": "adm"})
-            with admin.session_transaction() as s: csrf = s["admin_csrf"]
-            page = admin.post("/admin", follow_redirects=True, data={"action": "maint_save", "csrf": csrf, "on": "1", "message": "テスト", "url": "https://new.example/"}).get_data(as_text=True)
-            self.assertIn("オンにしました", page)
-            self.assertTrue(A._maint()["on"])
-            bad = admin.post("/admin", follow_redirects=True, data={"action": "maint_save", "csrf": csrf, "on": "1", "message": "", "url": "http://x"}).get_data(as_text=True)
-            self.assertIn("https://", bad)
-
 
 
 class NetworkTimeouts(unittest.TestCase):

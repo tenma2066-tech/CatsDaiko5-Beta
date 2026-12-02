@@ -64,52 +64,17 @@ class NewFeatures(unittest.TestCase):
         r = self.run_({"restart_pack": True})          # 未設定なら公式と同じ中身で選べる
         self.assertEqual((r.status_code, r.get_json()["amount"]), (200, 50))
         self.assertEqual(A.restart_pack()["cats"], A.RESTART_OFFICIAL["cats"])
-        A._save_restart(A._parse_restart_form("XP=1", "", False, ""))   # 管理者が「準備中」にした
-        self.assertEqual(self.run_({"restart_pack": True}).status_code, 400)
 
-    def test_restart_price_and_transfer_must_be_empty(self):
-        A._save_restart(A._parse_restart_form("XP=1000\n", "", True, "テスト"))
-        r = self.run_({"restart_pack": True})
-        self.assertEqual(r.status_code, 200, r.get_json())
-        self.assertEqual(r.get_json()["amount"], 50)
-        self.assertEqual(self.run_({"restart_pack": True, "items": ["NP"]}).get_json()["amount"], 75)
-        self.assertEqual(self.run_({"restart_pack": True, "transfer": "abc", "confirm": "1234"}).status_code, 400)
-
-    def test_restart_form_rejects_unknown_items(self):
-        with self.assertRaises(ValueError):
-            A._parse_restart_form("存在しない項目=5", "", True, "")
 
     def test_restart_items_applied(self):
-        A._save_restart(A._parse_restart_form("XP=1000", "", True, ""))
+        pack = {"enabled": True, "items": {"XP": 1000}, "cats": [], "subs": [], "cat_level": 0, "facility_level": 0, "note": ""}
         save = SimpleNamespace(officer_pass=SimpleNamespace(play_time=0))
-        with patch.object(A, "_log"), patch.object(A.engine, "apply_subs_and_others", return_value=[]), \
+        with patch.object(A, "restart_pack", return_value=pack), patch.object(A, "_log"), \
+             patch.object(A.engine, "apply_subs_and_others", return_value=[]), \
              patch.object(A.engine, "apply_item_amounts", return_value=[]) as ap:
             A._apply_edits({"log": []}, save, [], [], [A.RESTART_KEY], {}, [])
         self.assertEqual(ap.call_args_list[0].kwargs["quantity_map"], {"XP": 1000})
 
-    def test_restart_official_preset_and_levels(self):
-        d = A._parse_restart_form("レアチケ=1\nにゃんチケ=10", "1-9,17,25,26", True, "", ["日本編 第1章クリア", "存在しない"][:1], "20", "20")
-        self.assertEqual((d["cat_level"], d["facility_level"], d["subs"]), (20, 20, ["日本編 第1章クリア"]))
-        with self.assertRaises(ValueError):
-            A._parse_restart_form("", "", True, "", ["存在しない"])
-        with self.assertRaises(ValueError):
-            A._parse_restart_form("", "", True, "", [], "20")           # レベルだけでキャラ番号なし
-        with self.assertRaises(ValueError):
-            A._parse_restart_form("", "1", True, "", [], "", "21")
-        A._save_restart(dict(A.RESTART_OFFICIAL, enabled=True))
-        rp = A.restart_pack()
-        self.assertTrue(rp["enabled"])
-        self.assertEqual(rp["cats"], [1, 2, 3, 4, 5, 6, 7, 8, 9, 17, 25, 26])
-        save = SimpleNamespace(officer_pass=SimpleNamespace(play_time=0))
-        with patch.object(A, "_log"), patch.object(A.engine, "apply_subs_and_others", return_value=[]) as subs, \
-             patch.object(A.engine, "apply_item_amounts", return_value=[]), \
-             patch.object(A.engine, "apply_cat_customizations", return_value={}) as cust, \
-             patch.object(A.engine, "set_facility_levels", return_value=True) as fac:
-            A._apply_edits({"log": [], "warn": []}, save, [], [], [A.RESTART_KEY], {}, [])
-        self.assertEqual(subs.call_args_list[0].args[1], ["日本編 第1章クリア", "日本編 第2章クリア", "日本編 第3章クリア"])
-        self.assertEqual(cust.call_args.args[1][0], {"base_level": 20})
-        self.assertEqual(len(cust.call_args.args[1]), 12)
-        fac.assert_called_once_with(save, 20)
 
     # ---------------- 旧レジェンド・真レジェンドの段階
     def test_legend_tiers_one_per_legend(self):
@@ -175,31 +140,7 @@ class NewFeatures(unittest.TestCase):
         self.assertEqual(G.coupon_list()[0]["state"], "used")
         self.assertIn("すでに使われています", G.coupon_check(code)[1])
 
-    # ---------------- 無料クーポン（管理者が発行・1回きり）
-    def _admin_post(self, data):
-        c = A.app.test_client()
-        with c.session_transaction() as s:
-            s["admin"] = True
-            s["admin_csrf"] = "T"
-        return c, c.post("/admin", data=dict(data, csrf="T"), follow_redirects=True)
-
-    def test_free_coupon_issue_from_admin(self):
-        c, r = self._admin_post({"action": "coupon_free_issue", "days": "7", "note": "お詫び用"})
-        self.assertEqual(r.status_code, 200)
-        row = G.coupon_list()[0]
-        self.assertTrue(row["code"].startswith("FR-"))
-        self.assertEqual((row["kind"], row["note"], row["state"]), ("free", "お詫び用", "active"))
-        self.assertAlmostEqual(row["expires"] - row["created"], 7 * 86400, delta=5)
-        page = r.get_data(as_text=True)
-        self.assertIn(row["code"], page)
-        self.assertIn("無料", page)
-        # 不正な日数は発行しない
-        _, r = self._admin_post({"action": "coupon_free_issue", "days": "0"})
-        self.assertEqual(len(G.coupon_list()), 1)
-        # ログインしていない人は発行できない
-        self.c.post("/admin", data={"action": "coupon_free_issue", "days": "7"})
-        self.assertEqual(len(G.coupon_list()), 1)
-
+    # ---------------- 無料クーポン（1回きり）
     def test_free_coupon_makes_any_order_free_once(self):
         code = G.coupon_issue_free(30, "")
         body = {"chars": "1-5", "items": ["XP"], "subs": ["全キャラレベルMAX"], "coupon": code.lower()}
@@ -244,8 +185,7 @@ class NewFeatures(unittest.TestCase):
 
     def test_free_coupon_revoke_and_old_table(self):
         code = G.coupon_issue_free(30)
-        _, r = self._admin_post({"action": "coupon_revoke", "code": code})
-        self.assertIn("取り消しました", r.get_data(as_text=True))
+        self.assertTrue(G.coupon_revoke(code))
         self.assertFalse(G.coupon_check(code)[0])
         self.assertFalse(G.coupon_revoke(G.coupon_issue("O7", 30)))      # 10%引きのクーポンは取り消し対象外
         # 種類の列が無い古い台帳でも動く（既存の10%クーポンは10%引きのまま）

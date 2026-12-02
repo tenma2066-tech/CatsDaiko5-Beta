@@ -14,7 +14,6 @@ from cryptography.fernet import Fernet
 import admin_ops
 import app as A
 import paypay_gateway as G
-import qa_bot
 import site_config
 
 TSUM = {"mode": "line", "login": "a@example.com", "password": "pw", "menus": ["tsum_coin_max"], "qty": {}}
@@ -108,21 +107,6 @@ class Sales(Base):
         self.assertEqual(admin_ops.shop_from_summary("支援BOX（500円）", labels), "support")
         self.assertEqual(admin_ops.shop_from_summary("最大: XP／新規アカウント", labels), "nyanko")
 
-    def test_api_is_admin_only_and_csv_is_safe(self):
-        for url in ("/admin/api/sales", "/admin/api/sales.csv", "/admin/api/orders", "/admin/api/order/x", "/admin/api/health", "/admin/api/log"):
-            self.assertEqual(self.c.get(url).status_code, 403, url)
-        now = time.time()
-        self.paid("o1", now - 60, 1000, summary="=HYPERLINK(\"x\")")
-        self.login()
-        d = self.c.get("/admin/api/sales?from=all").get_json()
-        self.assertEqual(d["totals"]["gross"], 1000)
-        r = self.c.get("/admin/api/sales.csv")
-        self.assertEqual(r.status_code, 200)
-        text = r.get_data(as_text=True)
-        self.assertTrue(text.startswith("﻿入金日時"))
-        self.assertIn("'=HYPERLINK", text)                                      # 表計算ソフトで式として動かない
-        self.assertEqual(r.headers["Cache-Control"], "no-store")
-
 
 class Orders(Base):
     def test_history_keeps_department_and_timeline(self):
@@ -136,31 +120,6 @@ class Orders(Base):
         G.history_upsert(A._history_rows())
         G.history_upsert(A._history_rows())                                     # 変わっていなければ増やさない
         self.assertEqual([e["state"] for e in admin_ops.order_record(oid)["events"]], ["hold", "paid"])
-
-    def test_search_and_detail(self):
-        oid = self.c.post("/run", json={"tsum": TSUM}).get_json()["order"]
-        A._orders[oid].update(state="done", result={"transfer": "SECRET-CODE", "confirm": "9999"})
-        self.login()
-        found = self.c.get("/admin/api/orders?q=" + oid[:6]).get_json()["orders"]
-        self.assertEqual(found[0]["order"], oid)
-        self.assertEqual(self.c.get("/admin/api/orders?q=" + oid[:6] + "&shop=nyanko").get_json()["orders"], [])
-        d = self.c.get("/admin/api/order/" + oid)
-        self.assertEqual(d.status_code, 200)
-        body = d.get_data(as_text=True)
-        self.assertNotIn("SECRET-CODE", body)                                   # 結果のコード・ログイン情報は出さない
-        self.assertNotIn('"pw"', body)
-        self.assertEqual(d.get_json()["live"]["dept"], "ツムツム")
-        self.assertEqual(self.c.get("/admin/api/order/nope").status_code, 404)
-
-    def test_note_and_refund(self):
-        oid = self.c.post("/run", json={"tsum": TSUM}).get_json()["order"]
-        self.login()
-        r = self.admin("order_note", order=oid, note="お詫び済み", refund="1,000", refund_note="失敗")
-        self.assertIn("#o:" + oid, r.headers["Location"])                       # 詳細を開き直す
-        n = admin_ops.note_of(oid)
-        self.assertEqual((n["note"], n["refund"], n["refund_note"]), ("お詫び済み", 1000, "失敗"))
-        self.admin("order_note", order=oid, note="x", refund="abc")
-        self.assertEqual(admin_ops.note_of(oid)["refund"], 1000)                # 数字でなければ変えない
 
 
 class BillingGuards(Base):
@@ -186,9 +145,8 @@ class BillingGuards(Base):
         oid = self.c.post("/run", json={"tsum": TSUM}).get_json()["order"]
         amount = A._orders[oid]["amount"]
         A._orders[oid].update(state="hold", link_code="bill:PAY-TXN-9")
-        self.login()
-        with patch.object(A, "_start_paid_order", return_value=("ok", 200)):
-            self.admin("order_paid", order=oid)
+        with patch.object(A, "_start_paid_order", return_value=("ok", 200)), A.app.app_context():
+            A._admin_change_order("order_paid", oid)
         with G._ledger() as db:
             row = db.execute("SELECT state, amount FROM links WHERE order_id=?", (oid,)).fetchone()
         self.assertIsNotNone(row)                                         # 台帳に支払い済みが残る
@@ -234,15 +192,6 @@ class Gates(Base):
         with self.assertRaises(ValueError):
             admin_ops.add_block("uid", "ZZZ", "")
 
-    def test_block_from_order(self):
-        oid = self.c.post("/run", json={"items": ["XP"]}).get_json()["order"]
-        self.login(A.app.test_client())
-        admin = A.app.test_client()
-        self.login(admin)
-        self.admin("block_order", admin, order=oid, with_ip="1")
-        kinds = {b["kind"] for b in admin_ops.blocks()}
-        self.assertEqual(kinds, {"uid", "ip"})
-        self.assertEqual(self.c.post("/run", json={"items": ["XP"]}).status_code, 403)
 
     def test_sale_discounts_and_shows(self):
         admin_ops.set_sale("20", "24", ["tsum"], "週末セール")
@@ -274,32 +223,7 @@ class Gates(Base):
 
 
 class Ops(Base):
-    def test_audit_log(self):
-        self.admin("unlock", passcode="wrong-pass")
-        self.login()
-        self.admin("notice_save", text="テスト", hours="")
-        log = admin_ops.action_log()
-        self.assertEqual([x["action"] for x in log][:3], ["notice_save", "login", "login_failed"])
-        self.assertNotIn("wrong-pass", json.dumps(log, ensure_ascii=False))
-        self.assertNotIn("pass-1234", json.dumps(log, ensure_ascii=False))
-        items = self.c.get("/admin/api/log").get_json()["items"]
-        self.assertEqual([i["label"] for i in items][:3], ["お知らせを変更", "ログイン", "ログイン失敗"])
-        self.assertTrue(items[2]["failed"])
 
-    def test_slots_resize(self):
-        self.login()
-        self.admin("slots_save", normal="4", long="2")
-        self.assertEqual((len(A._slots), len(A._long_slots)), (4, 2))
-        A._slots[3] = "busy-job"
-        self.admin("slots_save", normal="1", long="0")
-        self.assertEqual((len(A._slots), len(A._long_slots)), (4, 0))           # 動いている枠は止めない
-        A._slots[3] = None
-        with A._jobs_lock:
-            A._resize_slots_locked()                                            # 空いたら減る
-        self.assertEqual(len(A._slots), 1)
-        self.admin("slots_save", normal="99", long="")
-        self.assertEqual(admin_ops.slots()["normal"], 1)                        # 範囲外は保存しない
-        A._slot_target.update(normal=None, long=None)
 
     def test_job_stats_from_reconcile(self):
         oid = self.c.post("/run", json={"tsum": TSUM}).get_json()["order"]
@@ -320,60 +244,6 @@ class Ops(Base):
         self.assertEqual(list(s), ["コインMAX"])
         self.assertEqual((s["コインMAX"]["week"], s["コインMAX"]["week_rate"]), ([2, 1], 50))
         self.assertEqual(s["コインMAX"]["errors"][0][0], "ログインできませんでした。")
-
-    def test_queue_front_and_cancel(self):
-        ids = []
-        for i in range(2):
-            oid = self.c.post("/run", json={"items": ["XP"]}).get_json()["order"]
-            A._orders[oid].update(state="started", job_id=f"Q{i}")
-            A._jobs[f"Q{i}"] = {"status": "queued", "created": time.time(), "owner": "x", "finished": None, "log": []}
-            A._pending_jobs.append((f"Q{i}", (), None))
-            ids.append(oid)
-        A._slots[:] = ["busy1", "busy2"]
-        self.login()
-        self.admin("job_front", order=ids[1])
-        self.assertEqual([e[0] for e in A._pending_jobs], ["Q1", "Q0"])
-        self.admin("job_cancel", order=ids[0])
-        self.assertEqual([e[0] for e in A._pending_jobs], ["Q1"])
-        self.assertEqual(A._jobs["Q0"]["status"], "error")
-        A._reconcile_orders()
-        self.assertEqual((A._orders[ids[0]]["state"], A._orders[ids[0]]["retry"]), ("paid", True))   # お支払いは残る
-
-    def test_stop_running_puni(self):
-        oid = self.c.post("/run", json={"items": ["XP"]}).get_json()["order"]
-        A._orders[oid].update(state="started", job_id="P1")
-        A._jobs["P1"] = {"status": "running", "mode": "puni", "created": time.time(), "owner": "x", "finished": None, "log": []}
-        sent = []
-        pipe = type("Pipe", (), {"send": lambda self, m: sent.append(m)})()
-        with patch.dict(A._job_pipes, {"P1": pipe}):
-            self.login()
-            self.admin("job_stop", order=oid)
-        self.assertEqual(sent, [{"stop": True}])
-
-    def test_faq_used_by_chat(self):
-        self.login()
-        self.admin("faq_add", shop="tsum", q="夜中でも注文できますか", a="はい、24時間受け付けています。")
-        self.assertEqual(len(admin_ops.faq_list("tsum")), 1)
-        self.assertEqual(admin_ops.faq_list("puni"), [])
-        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": ""}):
-            r = self.c.post("/api/qa", json={"shop": "tsum", "q": "夜中でも注文できる？"}).get_json()
-            self.assertEqual(r["answer"], "はい、24時間受け付けています。")
-            r = self.c.post("/api/qa", json={"shop": "tsum", "q": "支払い方法は？"}).get_json()
-            self.assertNotEqual(r["answer"], "はい、24時間受け付けています。")
-        self.assertIn("夜中でも注文できますか", qa_bot._system_prompt("tsum", [], None, admin_ops.faq_list("tsum")))
-        fid = admin_ops.faq_list()[0]["id"]
-        self.admin("faq_delete", id=str(fid))
-        self.assertEqual(admin_ops.faq_list(), [])
-
-    def test_health_and_pages(self):
-        self.login()
-        h = self.c.get("/admin/api/health").get_json()
-        names = {i["name"] for i in h["items"]}
-        self.assertTrue({"PayPay の接続", "注文の保存", "ディスクの空き"} <= names)
-        page = self.c.get("/admin").get_data(as_text=True)
-        for word in ('data-sec="sales"', 'data-sec="ops"', "受付の一時停止", "メニュー別の成功率", "注文を探す", "/static/admin.js"):
-            self.assertIn(word, page)
-        self.assertEqual(self.c.get("/static/admin.js").status_code, 200)
 
 
 if __name__ == "__main__":

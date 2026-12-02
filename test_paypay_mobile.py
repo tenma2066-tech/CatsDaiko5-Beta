@@ -10,7 +10,6 @@ from unittest.mock import AsyncMock, patch
 from cryptography.fernet import Fernet
 
 import app as A
-import payments as P
 import paypay_gateway as G
 from test_paypay_hold import AMOUNT, OK_REPLY, FakePayPay, link_body
 
@@ -296,76 +295,6 @@ class Receive(Base):
             fake = Spy(gets=[link_body()], posts=[OK_REPLY])
             self.assertTrue(self.run_with(fake, G.receive_payment(CODE, AMOUNT, "order-w")))
             self.assertTrue(any("www.paypay.ne.jp/app/v2/p2p-api/getP2PLinkInfo" in u for u in calls))
-
-
-
-class AdminImport(Base):
-    def setUp(self):
-        super().setUp()
-        self.q = [patch.object(P, "_FILE", os.path.join(self.tmp.name, "pay_methods.json")),
-                  patch.object(A, "ADMIN_PASSWORD", "pass-1234"), patch.object(A, "_rate_ok", return_value=True),
-                  patch.object(A, "PAYMENTS_ENABLED", True)]
-        for x in self.q:
-            x.start()
-        self.c = A.app.test_client()
-        self.post("unlock", passcode="pass-1234")
-
-    def tearDown(self):
-        for x in reversed(self.q):
-            x.stop()
-        super().tearDown()
-
-    def post(self, action, **data):
-        self.c.get("/admin")
-        with self.c.session_transaction() as s:
-            token = s["admin_csrf"]
-        return self.c.post("/admin", data=dict(data, csrf=token, action=action), follow_redirects=True).get_data(as_text=True)
-
-    def test_import_connects_but_does_not_enable_auto(self):
-        P.set_switches({"paypay": True, "kyash": True}, paypay_manual_on=True)
-        self.assertTrue(P.paypay_manual())
-        fake = MFake(gets=[balance_reply(900)], posts=[refresh_reply()])
-        with patch.object(G.aiohttp, "ClientSession", fake):
-            page = self.post("pp_mobile_import", access_token=AT, refresh_token=RT, device_uuid=DU)
-        self.assertIn("接続を確認しました", page)
-        self.assertIn("自動受け取りをオンにする", page)       # 案内するだけ
-        self.assertTrue(P.paypay_manual())                    # 接続しただけでは手動のまま（保留を再処理しない）
-        self.assertIsNotNone(G.mobile_account())
-        self.assertIn("接続済み", self.c.get("/admin").get_data(as_text=True))
-
-    def test_auto_on_is_a_separate_step(self):
-        P.set_switches({"paypay": True, "kyash": True}, paypay_manual_on=True)
-        # まだ取り込んでいなければオンにできない
-        self.assertIn("先にモバイルのトークンを取り込んでください", self.post("pp_mobile_autoon"))
-        self.assertTrue(P.paypay_manual())
-        fake = MFake(gets=[balance_reply()], posts=[refresh_reply()])
-        with patch.object(G.aiohttp, "ClientSession", fake):
-            self.post("pp_mobile_import", access_token=AT, refresh_token=RT, device_uuid=DU)
-        self.assertTrue(P.paypay_manual())
-        ok = MFake(gets=[balance_reply()], posts=[refresh_reply()])
-        with patch.object(G.aiohttp, "ClientSession", ok):
-            page = self.post("pp_mobile_autoon")
-        self.assertIn("自動受け取りをオンにしました", page)
-        self.assertFalse(P.paypay_manual())                   # ここで初めて自動になる
-
-    def test_auto_on_blocked_when_mobile_unreachable(self):
-        P.set_switches({"paypay": True, "kyash": True}, paypay_manual_on=True)
-        G.set_mobile_account(AT, RT, DU)                       # 取り込みはあるが、確認で落ちる
-        bad = MFake(gets=[], posts=[(401, {"header": {"resultCode": "S0001"}})])
-        with patch.object(G.aiohttp, "ClientSession", bad):
-            page = self.post("pp_mobile_autoon")
-        self.assertIn("オンにできません", page)
-        self.assertTrue(P.paypay_manual())                    # 落ちたら手動のまま
-
-    def test_import_rejected_when_verify_fails(self):
-        bad = MFake(gets=[], posts=[(401, {"header": {"resultCode": "S0001"}})])
-        with patch.object(G.aiohttp, "ClientSession", bad):
-            page = self.post("pp_mobile_import", access_token=AT, refresh_token=RT, device_uuid=DU)
-        self.assertIn("取り込みませんでした", page)
-        self.assertIsNone(G.mobile_account())   # 確認に失敗したら保存しない
-
-    def test_missing_fields(self):
-        self.assertIn("3つを入れてください", self.post("pp_mobile_import", access_token=AT))
 
 
 if __name__ == "__main__":

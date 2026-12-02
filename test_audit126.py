@@ -212,10 +212,6 @@ class Results(Base):
         self.assertTrue(A._orders[oid]["diag"].startswith("結果不明"))
         row = self.mine()[0]
         self.assertEqual((row["order"], row["state"], row["unknown"], row["locked"]), (oid, "done", True, False))
-        self.admin("unlock", passcode="pass-1234")
-        page = self.c.get("/admin").get_data(as_text=True)
-        self.assertIn("結果不明", page)
-        self.assertIn(oid[:8], page)
 
     def test_claim_moves_the_job_too(self):
         oid = self.started()

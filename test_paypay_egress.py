@@ -13,7 +13,6 @@ from unittest.mock import AsyncMock, patch
 import aiohttp
 from cryptography.fernet import Fernet
 
-import admin_ops
 import app as A
 import paypay_gateway as G
 import paypay_pool
@@ -186,49 +185,6 @@ class ThroughProxy(Base):
             asyncio.run(get())
 
 
-class Admin(Base):
-    def setUp(self):
-        super().setUp()
-        self.net = LocalNet()
-        self.p2 = patch.object(G, "IP_CHECK_URL", f"http://127.0.0.1:{self.net.ip_port}/")
-        self.p2.start()
-
-    def tearDown(self):
-        self.p2.stop()
-        self.net.stop()
-        super().tearDown()
-
-    def post(self, c, action, **data):
-        c.get("/admin")
-        with c.session_transaction() as s:
-            token = s["admin_csrf"]
-        return c.post("/admin", data=dict(data, csrf=token, action=action), follow_redirects=True).get_data(as_text=True)
-
-    def test_admin_save_check_clear(self):
-        with patch.object(A, "ADMIN_PASSWORD", "pass-1234"), patch.object(A, "_rate_ok", return_value=True), \
-             patch.object(G, "status", return_value={"connected": True, "ready": True, "expires_at": 0}):
-            c = A.app.test_client()
-            self.post(c, "unlock", passcode="pass-1234")
-            self.assertIn("サーバーから直接", c.get("/admin").get_data(as_text=True))
-            page = self.post(c, "pp_egress_save", proxy="ftp://nope:1")
-            self.assertIn("http:// ・ https://", page)
-            self.assertIsNone(G.egress())
-            page = self.post(c, "pp_egress_save", proxy="socks5://127.0.0.1:1")   # つながらないプロキシは保存しない
-            self.assertIn("つながりません", page)
-            self.assertIsNone(G.egress())
-            page = self.post(c, "pp_egress_save", proxy=f"http://alice:topsecret@127.0.0.1:{self.net.px_port}")
-            self.assertIn("203.0.113.7", page)
-            self.assertIn(f"決めたプロキシ：http://***@127.0.0.1:{self.net.px_port}", page)
-            self.assertNotIn("topsecret", page)
-            self.assertIn("203.0.113.7", self.post(c, "pp_egress_check"))
-            page = self.post(c, "pp_egress_clear")
-            self.assertIn("サーバーから直接（サーバーのIP）に戻しました", page)
-            self.assertIsNone(G.egress())
-        log = admin_ops.action_log(50)
-        self.assertTrue(any(r.get("action") == "pp_egress_save" for r in log), log[:3])
-        self.assertNotIn("topsecret", repr(log))                     # 操作の記録にもパスワードを残さない
-
-
 class PoolUnit(unittest.TestCase):
     def test_parse_list(self):
         text = "# free list\n1.2.3.4:1080\n\n1.2.3.4:1080\nsocks5://u:p@5.6.7.8:1081\nnot a proxy\nftp://x:1\n9.9.9.9:99999\n  8.8.8.8:3128  extra\n"
@@ -343,22 +299,6 @@ class PoolLive(Base):
         with self.assertRaises(G.PayPayError):
             G.set_pool("nonsense", fallback=True)
         self.assertNotIn(b"127.0.0.1", G._EGRESS_FILE.read_bytes())   # 一覧も暗号化して保存
-
-    def test_admin_pool_flow(self):
-        with patch.object(A, "ADMIN_PASSWORD", "pass-1234"), patch.object(A, "_rate_ok", return_value=True), \
-             patch.object(G, "status", return_value={"connected": True, "ready": True, "expires_at": 0}), \
-             patch.object(A, "_pool_check_now", lambda: asyncio.run(G.pool_check())):
-            c = A.app.test_client()
-            Admin.post(self, c, "unlock", passcode="pass-1234")
-            self.assertIn("プロキシ一覧を入れてください", Admin.post(self, c, "pp_pool_save", pool=""))
-            page = Admin.post(self, c, "pp_pool_save", pool=f"127.0.0.1:1\n{self.good}\nbad line", fallback="1")
-            self.assertIn("2件 保存しました（読めなかった行 1件）", page)
-            page = c.get("/admin").get_data(as_text=True)
-            self.assertIn("2件中、PayPay までつながったもの 1件", page)
-            self.assertIn(f"一覧のプロキシ：http://{self.good}", page)
-            self.assertIn("一覧をいま確かめ直す", page)
-            self.assertIn("プロキシ一覧を消しました", Admin.post(self, c, "pp_pool_clear"))
-            self.assertIsNone(G.egress())
 
 
 if __name__ == "__main__":

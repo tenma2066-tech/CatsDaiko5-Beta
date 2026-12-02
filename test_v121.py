@@ -73,15 +73,7 @@ class FeedbackBox(Base):
         rows = G.feedback_list()
         self.assertEqual([(r["kind"], r["body"], r["contact"], r["done"]) for r in rows], [("opinion", GOOD, "@someone_x", 0)])
         self.assertNotIn(GOOD, self.c.get("/box").get_data(as_text=True))                       # 公開されない
-        self.assertNotIn(GOOD, self.c.get("/admin").get_data(as_text=True))                     # ログイン前の管理画面にも出ない
-        self.login()
-        page = self.c.get("/admin").get_data(as_text=True)
-        self.assertIn(GOOD, page)
-        self.assertIn("@someone_x", page)
-        self.assertIn('意見箱<span class="badge">1</span>', page)
-        for sec in re.findall(r'data-sec="([a-z]+)"', page):                   # どのタブにも、開く中身がある
-            self.assertIn(f'id="sec-{sec}"', page, sec)
-        self.assertNotRegex(page, r"var secs=\['home'")                         # タブの一覧を手で書かない（足し忘れで開けなくなる）
+        self.assertNotIn(GOOD, self.c.get("/admin").get_data(as_text=True))                     # 管理画面にも出さない
 
     def test_validation(self):
         self.assertEqual(self.send(text="短い").get_json()["code"], "too_short")
@@ -99,25 +91,6 @@ class FeedbackBox(Base):
     def test_rate_limit(self):
         with patch.object(A, "_rate_ok", return_value=False):
             self.assertEqual(self.send().status_code, 429)
-
-    def test_text_is_escaped_in_admin(self):
-        self.send(text="<script>alert(1)</script> が動かないか確認してください。")
-        self.login()
-        page = self.c.get("/admin").get_data(as_text=True)
-        self.assertNotIn("<script>alert(1)</script>", page)
-        self.assertIn("&lt;script&gt;alert(1)", page)
-
-    def test_admin_done_and_delete(self):
-        self.send()
-        fid = G.feedback_list()[0]["id"]
-        self.assertEqual(self.admin("box_done", id=fid).status_code, 403)                      # ログイン前は不可
-        self.login()
-        self.admin("box_done", id=fid)
-        self.assertEqual((G.feedback_list()[0]["done"], G.feedback_open_count()), (1, 0))
-        self.admin("box_undo", id=fid)
-        self.assertEqual(G.feedback_open_count(), 1)
-        self.admin("box_delete", id=fid)
-        self.assertEqual(G.feedback_list(), [])
 
 
 class ServedPages(Base):
@@ -148,7 +121,8 @@ class ServedPages(Base):
         html = r.get_data(as_text=True)
         tags = re.findall(r"<script[^>]*>", html)
         self.assertTrue(tags and all(f'nonce="{nonce}"' in t for t in tags))
-        self.assertIn("data-confirm=", html)
+        self.assertIn("[data-confirm]", html)
+        self.assertNotIn("onclick=", html)
         self.assertNotIn("guard.js", html)                                                      # 管理画面には、のぞき見よけを入れない
 
     def test_no_explanatory_comments_are_served(self):
@@ -236,7 +210,7 @@ class TwoStepLogin(Base):
     def enable(self):
         self.login()
         self.admin("tfa_begin")
-        page = self.c.get("/admin").get_data(as_text=True)
+        page = self.c.get("/admin?tab=settings").get_data(as_text=True)
         self.assertIn("otpauth://totp/", page)
         secret = admin_2fa._pending["secret"]
         self.assertIn(" ".join(secret[i:i + 4] for i in range(0, len(secret), 4)), page)

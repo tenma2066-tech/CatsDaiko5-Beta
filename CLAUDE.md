@@ -9,6 +9,10 @@
   作業するなら `discord-free` の CLAUDE.md と `docs/DISCORD_FREE.md` を読むこと。
 - この `main`（VPS）は**閉店中**（`deploy/vps/docker-compose.yml` の `SHOP_CLOSED: "1"`）。お店のページは移転のお知らせだけで、
   新しい注文・支払いは 410。支払い済み注文の処理・管理画面・ミニゲームは動く。VPS は止めない方針。
+- **管理画面は 2026-12-02 に作り直した**：`/admin` は売上表と、Discord と同じ操作（Mac のボットに heartbeat で頼む）だけ。
+  古い管理メニュー（約60の操作・`templates/admin.html`・`static/admin.js`）は全部削除。戻すときはタグ `vps-old-admin-2026-12-02`。
+  中身は `admin_v2.py`（画面）・`admin_link.py`（Mac とのやり取り）・`templates/admin2.html`。計画は discord-free の `docs/PLAN_PANELS_VPS.md`。
+- テストはこの Mac では `tools/run_tests.sh`（一時フォルダに写して sandbox で回す。pytest を直接回さない）。
 - 移転のお知らせの文言・リンク先は `site_config.MOVED_*`。招待URL（Discord のドメイン）を docs・コードに直接書かない
   （販売用ソースの検査に引っかかり、ソース購入のダウンロードが 503 になる）。
 
@@ -51,7 +55,7 @@ TN SHOP（にゃんこ大戦争／ツムツム／ぷにぷに の代行、チケ
 - **トークン再発行の代行手順**（§16 のセッション記録に詳細）：Macで `tools/mint_paypay_token.py` 相当を
   Google Chrome 経由で実行→SMSリンクと2FAはオーナーに貰う→発行トークンはファイルに書く→管理サイトの
   web API（ログイン→2段階認証6桁→`pp_mobile_import`）で本番に取り込む。トークンは画面・ログに出さない。
-- 残高・取引は**管理画面の決済タブ「PayPay 残高・取引」**で見られる（アプリを開かずに。読み取りのみ）。
+- （上の PayPay の節は、VPS のお店だったころの記録。VPS での PayPay の取り込み・残高の画面は管理画面の作り直しで消した。）
 
 ## 依頼主側の制約（設計で効く）
 - **Mac を直接操作できない**（GUI・ファイルを開く等）。Mac作業は Claude がこのセッション経由で CLI で行う。
@@ -68,7 +72,7 @@ TN SHOP（にゃんこ大戦争／ツムツム／ぷにぷに の代行、チケ
 ## 主なファイル
 - `paypay_gateway.py`：PayPayモバイルAPI一式・請求式（`create_billing_link`/`verify_by_history`/
   `record_billing_paid`）・残高/履歴（`mobile_balance`/`mobile_recent_payments`）・トークン寿命。
-- `app.py`：注文フロー・管理画面・各エンドポイント（`/pay`・`/api/orders/<id>/billing`・`/admin/...`）。
+- `app.py`：注文フロー・各エンドポイント（`/pay`・`/api/orders/<id>/billing`・`/api/mac/*`）。管理画面は `admin_v2.py`。
 - `payments.py`：PayPay/Kyash の振り分け・スイッチ。
-- `static/billing.js`：請求式のお客さん側UI。`templates/admin.html`＋`static/admin.js`：管理画面。
+- `static/billing.js`：請求式のお客さん側UI。`admin_v2.py`＋`templates/admin2.html`＋`admin_link.py`：管理画面。
 - `tools/mint_paypay_token.py`：Mac用トークン発行ツール。
