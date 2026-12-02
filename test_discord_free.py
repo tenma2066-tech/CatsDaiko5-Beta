@@ -2572,6 +2572,126 @@ class OpsRegistry(unittest.TestCase):
             self.assertEqual(state["shops"], [])
         self.assertIn("admin_orders", self.refreshed[0])                   # パネルも作り直す
 
+    def _two_step(self):
+        from discord_free import console as C
+        C.set_pin(self.st, "tn-shop-2026")
+        secret = C.totp_begin(self.st)
+        C.totp_activate(self.st, C.totp_code(secret, int(time.time() // 30)))
+
+    def _pp_bot(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        self.bot.notify, self.bot.dm = AsyncMock(), AsyncMock()
+        self.bot.cfg = SimpleNamespace(owners={OWNER})
+        return self.bot
+
+    def test_ticket_is_single_use_and_bound(self):
+        from discord_free import opsreg as R
+        t = R.grant(7, "pp_send", now=1000)
+        self.assertFalse(R._take(t, 8, "pp_send", now=1001))                 # 別の人は使えない（使った扱いで消える）
+        t = R.grant(7, "pp_send", now=1000)
+        self.assertFalse(R._take(t, 7, "pp_payout", now=1001))               # 別の操作には使えない
+        t = R.grant(7, "pp_send", now=1000)
+        self.assertFalse(R._take(t, 7, "pp_send", now=1000 + R.TICKET_TTL + 1))   # 期限切れ
+        t = R.grant(7, "pp_send", now=1000)
+        self.assertTrue(R._take(t, 7, "pp_send", now=1001))
+        self.assertFalse(R._take(t, 7, "pp_send", now=1002))                # 1回きり
+
+    def test_money_via_ticket_from_discord_only(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+
+        from discord_free import opsreg as R
+        from discord_free import ppops
+        self._two_step()
+        bot = self._pp_bot()
+        t = R.grant(7, "pp_link_create")
+        with patch.object(ppops, "link_create", AsyncMock(return_value={"link": "https://pay.paypay.ne.jp/X", "order_id": "O1"})), \
+                patch("discord_free.console.audit"):
+            r = asyncio.run(R.call(bot, "pp_link_create", {"yen": "300"}, who=7, via="vps", ticket=t))
+            self.assertFalse(r["ok"])                                          # VPS からは通行券では通らない（毎回 暗証番号＋6桁）
+            r = asyncio.run(R.call(bot, "pp_link_create", {"yen": "300"}, who=7, ticket=R.grant(7, "pp_link_create")))
+        self.assertTrue(r["ok"])
+        self.assertIn("https://pay.paypay.ne.jp/X", r["text"])
+        self.assertEqual(ppops.spent_today(self.st), 300)                      # 今日の合計に数える
+        bot.notify.assert_awaited()                                            # 通知も残す
+
+    def test_money_limits_and_unsure(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+
+        from discord_free import opsreg as R
+        from discord_free import ppops
+        self._two_step()
+        bot = self._pp_bot()
+        with patch("discord_free.console.audit"):
+            r = asyncio.run(R.call(bot, "pp_link_create", {"yen": str(ppops.LIMIT_ONCE + 1)}, who=7,
+                                   ticket=R.grant(7, "pp_link_create")))
+            self.assertFalse(r["ok"])
+            self.assertIn("1回の上限", r["text"])
+            with patch.object(ppops, "link_create", AsyncMock(side_effect=ppops.OpError("切れた", unsure=True))):
+                r = asyncio.run(R.call(bot, "pp_link_create", {"yen": "400"}, who=7, ticket=R.grant(7, "pp_link_create")))
+        self.assertFalse(r["ok"])
+        self.assertEqual(ppops.spent_today(self.st), 400)                      # 結果不明は数えておく（二重に出ない）
+
+    def test_scan_pay_rechecks_amount_and_mode(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+
+        from discord_free import opsreg as R
+        from discord_free import ppops
+        self._two_step()
+        bot = self._pp_bot()
+        ppops.set_scan(self.st, on=True, dry=False)
+        info = {"amount": 1200, "merchant_id": "M", "merchant_order_id": "O", "code": "C", "payment_method_id": "P",
+                "store": "店", "store_id": "", "sticker_id": "", "resolved_url": "https://qr.paypay.ne.jp/AAAAAAA"}
+        pay = AsyncMock(return_value={"order_id": "OR", "status": "COMPLETED", "amount": 1200, "merchant_name": "店", "return_url": ""})
+        with patch.object(ppops, "scan_info", AsyncMock(return_value=info)), patch.object(ppops, "scan_pay", pay), \
+                patch("discord_free.console.audit"):
+            r = asyncio.run(R.call(bot, "pp_scan_pay", {"url": info["resolved_url"], "yen": "1000"}, who=7,
+                                   ticket=R.grant(7, "pp_scan_pay")))
+            self.assertFalse(r["ok"])
+            self.assertIn("金額が変わっています", r["text"])                    # 確認した金額と違えば払わない
+            pay.assert_not_awaited()
+            ppops.set_scan(self.st, dry=True)
+            r = asyncio.run(R.call(bot, "pp_scan_pay", {"url": info["resolved_url"], "yen": "1200"}, who=7,
+                                   ticket=R.grant(7, "pp_scan_pay")))
+            self.assertIn("確認だけ", r["text"])                                # 確認だけモードでは払わない
+            pay.assert_not_awaited()
+            ppops.set_scan(self.st, dry=False)
+            r = asyncio.run(R.call(bot, "pp_scan_pay", {"url": info["resolved_url"], "yen": "1200"}, who=7,
+                                   ticket=R.grant(7, "pp_scan_pay")))
+            self.assertTrue(r["ok"])
+            pay.assert_awaited_once()
+            pay.side_effect = ppops.HalfSheetError("確認が要ります", detail="", can_agree=True, raw={"x": 1})
+            r = asyncio.run(R.call(bot, "pp_scan_pay", {"url": info["resolved_url"], "yen": "1200"}, who=7,
+                                   ticket=R.grant(7, "pp_scan_pay")))
+        self.assertFalse(r["ok"])
+        self.assertEqual((r["data"]["half"], r["data"]["can_agree"]), (True, True))   # 画面が「同意して払う」を出せる
+
+    def test_login_needs_two_step_only_from_vps_and_hides_secrets(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+
+        from discord_free import opsreg as R
+        from discord_free import paypay_login
+        self._two_step()
+        bot = self._pp_bot()
+        flow = type("F", (), {"start": lambda self, p, pw: True, "wait": AsyncMock(return_value="sms"), "state": "sms",
+                              "locked_minutes": lambda self: 0})()
+        with patch.object(paypay_login, "FLOW", flow), patch("discord_free.console.audit") as audit:
+            r = asyncio.run(R.call(bot, "pp_login_start", {"phone": "09012345678", "password": "himitsu"}, who=7, via="vps"))
+            self.assertFalse(r["ok"])                                          # VPS からは二段構えが要る
+            r = asyncio.run(R.call(bot, "pp_login_start", {"phone": "09012345678", "password": "himitsu"}, who=7))
+        self.assertTrue(r["ok"])                                               # Discord からは今まで通り
+        self.assertEqual(r["data"]["state"], "sms")
+        logged = audit.call_args[0][1]
+        self.assertNotIn("himitsu", logged)                                    # パスワード・電話番号は監査ログに出さない
+        self.assertNotIn("09012345678", logged)
+        cat = {c["name"]: c for c in R.catalog()}
+        self.assertTrue(cat["pp_login_start"]["auth"])                         # VPS の画面には「二段構えが要る」と伝える
+        self.assertTrue(cat["con_cmd"]["auth"] and cat["pp_send"]["auth"] and not cat["sales"]["auth"])
+
     def test_failure_is_reported_not_raised(self):
         import asyncio
 
@@ -3268,7 +3388,7 @@ class Psp(unittest.TestCase):
             client = SimpleNamespace(cfg=SimpleNamespace(owners={OWNER}), psp_creds=creds,
                                      dm=AsyncMock(return_value=dm_ok))
             return SimpleNamespace(user=SimpleNamespace(id=uid), client=client,
-                                   response=SimpleNamespace(send_message=AsyncMock()))
+                                   response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock(), is_done=lambda: False))
 
         async def run():
             i = ia()

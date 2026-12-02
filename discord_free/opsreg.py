@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 log = logging.getLogger("discord_free.opsreg")
 
 KINDS = ("view", "change", "money", "console")
+SECRET_ARGS = {"password", "trans_cd", "passcode", "phone", "link"}   # 監査ログ・通知に中身を出さない引数
 GROUPS = {"orders": "📋 注文・売上", "users": "👥 お客さん", "status": "📡 状態", "money": "💴 お金の設定",
           "paypay": "🟥 PayPay", "server": "🛡 サーバー", "console": "🖥 遠隔操作"}
 
@@ -42,21 +43,60 @@ class Op:
     run: object                   # async def run(bot, args) -> str
     args: tuple = ()
     refresh: frozenset = field(default_factory=frozenset)   # 実行後に作り直すパネル
+    vps_auth: bool = False        # VPS から呼ぶときだけ二段構えを求める（PayPay のログインなど）
 
     @property
     def needs_auth(self) -> bool:
         return self.kind in ("money", "console")
 
+    def auth_for(self, via: str) -> bool:
+        return self.needs_auth or (self.vps_auth and via == "vps")
+
 
 REG: dict[str, Op] = {}
 
 
-def op(name: str, label: str, group: str, kind: str = "view", args: tuple = (), refresh=()):
+class Fail(Exception):
+    """操作が成り立たなかった（落ちたのではない）。text は画面に出す文、data は画面の続き（再試行のボタンなど）に使う値。"""
+
+    def __init__(self, text: str, data: dict | None = None):
+        super().__init__(text)
+        self.text = text
+        self.data = data or {}
+
+
+# ---- 二段構えの「通行券」：Discord は入力フォームで暗証番号＋6桁を確かめ、その場で1回だけ使える券を出す。
+# 「本当に？」のボタンで、その券を使って実行する（6桁は使い回せないので、ボタンの時点では確かめ直せないため）。
+# 券は その人・その操作だけ・5分・1回きり。VPS は券を使わず、毎回 暗証番号＋6桁 を送ってくる。
+import secrets as _secrets  # noqa: E402
+import time as _time  # noqa: E402
+
+TICKET_TTL = 300
+_TICKETS: dict[str, tuple] = {}
+
+
+def grant(uid: int, name: str, now: float | None = None) -> str:
+    now = _time.time() if now is None else now
+    for t, (_u, _n, exp) in list(_TICKETS.items()):
+        if exp < now:
+            _TICKETS.pop(t, None)
+    t = _secrets.token_urlsafe(16)
+    _TICKETS[t] = (int(uid), name, now + TICKET_TTL)
+    return t
+
+
+def _take(ticket: str, uid, name: str, now: float | None = None) -> bool:
+    now = _time.time() if now is None else now
+    rec = _TICKETS.pop(str(ticket or ""), None)
+    return bool(rec) and rec[0] == int(uid or 0) and rec[1] == name and rec[2] >= now
+
+
+def op(name: str, label: str, group: str, kind: str = "view", args: tuple = (), refresh=(), vps_auth: bool = False):
     """操作を台帳に登録するデコレーター。"""
     assert kind in KINDS and group in GROUPS, (name, kind, group)
 
     def deco(fn):
-        REG[name] = Op(name, label, group, kind, fn, tuple(args), frozenset(refresh))
+        REG[name] = Op(name, label, group, kind, fn, tuple(args), frozenset(refresh), vps_auth)
         return fn
     return deco
 
@@ -79,7 +119,7 @@ def check_args(o: Op, raw: dict | None) -> tuple[dict, str]:
                 return {}, f"「{a.label}」は数字で入れてください。"
             n = int(v2)
             if (a.lo is not None and n < a.lo) or (a.hi is not None and n > a.hi):
-                return {}, f"「{a.label}」は {a.lo}〜{a.hi} で入れてください。"
+                return {}, f"「{a.label}」は {a.lo:,}〜{a.hi:,} で入れてください。"
             out[a.name] = n
         elif a.kind == "choice":
             ok = {str(c[0]) for c in a.choices}
@@ -93,38 +133,57 @@ def check_args(o: Op, raw: dict | None) -> tuple[dict, str]:
     return out, ""
 
 
+def _fail(title: str, text: str) -> dict:
+    return {"ok": False, "title": title, "text": text, "kind": "", "refresh": set(), "data": {}}
+
+
 async def call(bot, name: str, raw_args: dict | None = None, *, who: str | int = "", via: str = "discord",
-               pin: str = "", code: str = "") -> dict:
-    """台帳の操作を実行する。戻り値は {ok, title, text}。お金・遠隔操作は、ここで二段構えを確かめる。"""
+               pin: str = "", code: str = "", ticket: str = "", refresh_later: bool = False) -> dict:
+    """台帳の操作を実行する。戻り値は {ok, title, text, kind, refresh}。お金・遠隔操作は、ここで二段構えを確かめる。
+    refresh_later=True なら、パネルの作り直しはせず refresh に入れて返す（Discord は先に返事をしてから作り直す＝3秒の制限に収める）。"""
     o = REG.get(name)
     if o is None:
-        return {"ok": False, "title": "操作", "text": "その操作はありません。"}
+        return _fail("操作", "その操作はありません。")
     args, err = check_args(o, raw_args)
     if err:
-        return {"ok": False, "title": o.label, "text": err}
+        return _fail(o.label, err)
     from discord_free import console
-    if o.needs_auth:
+    if o.auth_for(via):
         if not console.pin_set(bot.settings) or not console.totp_on(bot.settings):
-            return {"ok": False, "title": o.label, "text": "この操作には二段構え（暗証番号＋iPhone の6桁）の設定が要ります。"}
-        ok, why = console.check_auth(bot.settings, pin, code)
-        if not ok:
-            return {"ok": False, "title": o.label, "text": why}
+            return _fail(o.label, "この操作には二段構え（暗証番号＋iPhone の6桁）の設定が要ります。")
+        if ticket and via == "discord" and _take(ticket, who, name):
+            pass   # 入力フォームで確かめ済み（その人・その操作・5分以内・1回きり）
+        else:
+            ok, why = console.check_auth(bot.settings, pin, code)
+            if not ok:
+                return _fail(o.label, why)
+    who_label = f"<@{who}>" if str(who).isdigit() and int(who) > 0 else (str(who) or "管理者")
+    run_args = {**args, "_who": who_label + ("（VPS から）" if via == "vps" else ""), "_uid": int(who) if str(who).isdigit() else 0}
+    data: dict = {}
     try:
-        text = await o.run(bot, args)
+        text = await o.run(bot, run_args)
+        if isinstance(text, tuple):
+            text, data = text
+    except Fail as exc:
+        text, ok, data = exc.text, False, exc.data
+    except ValueError as exc:   # 入れた値のまちがい（お店の本体の検査を含む）→ その文をそのまま返す
+        text, ok = str(exc)[:300], False
     except Exception as exc:  # noqa: BLE001  画面には理由だけ返す（落とさない）
         log.exception("op %s failed", name)
         text, ok = f"うまくいきませんでした：{str(exc)[:200]}", False
     else:
         ok = True
     if o.kind != "view":
-        shown = {k: v for k, v in args.items() if v is not None}
+        shown = {k: ("＊＊＊" if k in SECRET_ARGS else v) for k, v in args.items() if v is not None and not k.startswith("_")}
         console.audit(who or 0, f"操作[{via}] {o.label} {shown if shown else ''} → {'成功' if ok else '失敗'}"[:300])
-    if ok and o.refresh:
+    refresh = set(o.refresh) if ok else set()
+    if refresh and not refresh_later:
         try:
-            await bot.refresh_panels(set(o.refresh))
+            await bot.refresh_panels(refresh)
         except Exception:  # noqa: BLE001  パネルの作り直しの失敗で、操作の結果まで失敗にしない
             log.exception("refresh after %s", name)
-    return {"ok": ok, "title": o.label, "text": str(text or "")}
+        refresh = set()
+    return {"ok": ok, "title": o.label, "text": str(text or ""), "kind": o.kind, "refresh": refresh, "data": data}
 
 
 def catalog() -> list[dict]:
@@ -132,7 +191,7 @@ def catalog() -> list[dict]:
     out = []
     for o in REG.values():
         out.append({"name": o.name, "label": o.label, "group": o.group, "group_label": GROUPS[o.group], "kind": o.kind,
-                    "auth": o.needs_auth,
+                    "auth": o.auth_for("vps"),
                     "args": [{"name": a.name, "label": a.label, "kind": a.kind, "required": a.required,
                               "choices": [list(c) for c in a.choices], "lo": a.lo, "hi": a.hi} for a in o.args]})
     return out
@@ -214,3 +273,700 @@ async def _coupon_free(bot, a):
     code = await asyncio.to_thread(G.coupon_issue_free, int(a["days"]), str(a.get("note") or ""))
     return (f"🎁 1回無料クーポン：`{code}`（{a['days']}日間・1回だけ・金額に関係なく0円）\n"
             "お客さんに伝えてください。支払い画面の「🎟 クーポンを使う」で使えます。")
+
+
+# ================================================================ 注文
+_ORDER_ACTIONS = (("paid", "✅ 入金済みにして開始"), ("recheck", "🔁 入金を確認し直す"), ("start", "▶️ 実行を開始"),
+                  ("hold", "⏸ 保留に戻す"), ("dead", "🛑 停止（要確認にする）"))
+
+
+@op("order_detail", "🛠 注文の詳細", "orders", args=(Arg("order", "注文番号", max_len=80),))
+async def _order_detail(bot, a):
+    return await asyncio.to_thread(_admin().order_detail, bot, a["order"])
+
+
+@op("order_action", "🛠 注文を操作", "orders", "change",
+    args=(Arg("order", "注文番号", max_len=80), Arg("action", "操作", "choice", choices=_ORDER_ACTIONS)),
+    refresh=("admin_orders",))
+async def _order_action(bot, a):
+    if not bot.free.order(a["order"]):
+        return "その注文番号は見つかりません。"
+    return await asyncio.to_thread(_admin()._do_order, bot, a["action"], a["order"])
+
+
+# ================================================================ お客さん
+def _uid(raw) -> int:
+    t = str(raw or "").strip().strip("<@!>")
+    if not t.isdigit():
+        raise ValueError("数字のユーザーIDを入れてください。")
+    return int(t)
+
+
+@op("today_free", "📊 今日の無料利用", "users")
+async def _today_free(bot, a):
+    from discord_free import core
+    users = bot.free.store.users_today()
+    body = "\n".join(f"・<@{u}>" for u in users[:40]) if users else "まだ誰も使っていません。"
+    return f"今日（{core.today()}）：{len(users)}人\n{body}"
+
+
+@op("lookup", "🔎 お客さんを調べる", "users", args=(Arg("user", "ユーザーID", max_len=25),))
+async def _lookup(bot, a):
+    return await asyncio.to_thread(_admin().lookup_text, bot, _uid(a["user"]))
+
+
+@op("free_reset", "♻️ 無料をリセット", "users", "change", args=(Arg("user", "ユーザーID", max_len=25),), refresh=("admin_users",))
+async def _free_reset(bot, a):
+    uid = _uid(a["user"])
+    bot.free.store.give_back(uid)
+    return f"<@{uid}> の今日の無料をリセットしました。"
+
+
+@op("block_set", "🚫 ブロック・解除", "users", "change",
+    args=(Arg("user", "ユーザーID", max_len=25), Arg("state", "どうする", "choice", choices=(("block", "🚫 ブロック"), ("unblock", "✅ 解除")))),
+    refresh=("admin_users",))
+async def _block_set(bot, a):
+    uid = _uid(a["user"])
+    on = a["state"] == "block"
+    if on and uid in bot.cfg.owners:
+        return "管理者はブロックできません。"
+    _admin().set_blocked(bot, uid, on)
+    return (f"<@{uid}> を🚫 ブロックしました（注文・購入・AI のお問い合わせができなくなります。チケットは使えます）。" if on
+            else f"<@{uid}> を✅ ブロック解除しました。")
+
+
+# ================================================================ サーバー
+async def _guild(bot):
+    gid = int(getattr(bot.cfg, "guild_id", 0) or 0)
+    if not gid:
+        raise ValueError("お店のサーバー（DISCORD_SHOP_GUILD_ID）が設定されていません。")
+    return bot.get_guild(gid) or await bot.fetch_guild(gid)
+
+
+@op("refresh_all", "🔄 全パネルを今すぐ最新に", "server", "change")
+async def _refresh_all(bot, a):
+    n = await bot.refresh_panels()
+    return f"🔄 パネル {n}枚を最新にしました。"
+
+
+@op("safe_restart", "🛟 安全に再起動", "server", "change")
+async def _safe_restart(bot, a):
+    msg = await bot.request_restart(str(a.get("_who") or "管理者"))
+    return "🛟 再起動を予約しました。" + msg + "\n待っているあいだ、新しい実行は始めません（お客さんには「数分で続きます」と出ます）。"
+
+
+@op("cancel_restart", "✖ 再起動の予約をやめる", "server", "change")
+async def _cancel_restart(bot, a):
+    bot.cancel_restart()
+    return "✖ 再起動の予約をやめました。新しい実行の受付も元に戻しました。"
+
+
+@op("force_restart", "⚡ 強制再起動（実行中の注文は中断）", "server", "change")
+async def _force_restart(bot, a):
+    n = len(await asyncio.to_thread(bot.busy_now))
+    # 自分を終わらせるので、結果の文は先に作っておく（この関数のあと、プロセスは15秒ほどで入れ替わる）
+    asyncio.get_running_loop().call_later(1.0, lambda: asyncio.ensure_future(bot.force_restart(str(a.get("_who") or "管理者"), int(a.get("_uid") or 0))))
+    return f"⚡ 再起動します（中断する注文 {n}件）。15秒ほどで戻ります。"
+
+
+@op("lock_public", "🔒 公開チャンネルを書き込み禁止", "server", "change", refresh=("admin_server",))
+async def _lock_public(bot, a):
+    changed, same, failed = await bot.lock_public(await _guild(bot))
+    msg = f"🔒 公開チャンネルを書き込み禁止にしました：{changed}件（もともと禁止 {same}件）"
+    return msg + ("\n⚠️ 変えられなかったチャンネル：" + "、".join(f"#{x}" for x in failed[:20]) if failed else "")
+
+
+@op("gate", "🔐 未認証の人に隠す", "server", "change", refresh=("admin_server",))
+async def _gate(bot, a):
+    return await bot.gate(await _guild(bot))
+
+
+@op("ungate", "🔓 隠すのをやめる", "server", "change", refresh=("admin_server",))
+async def _ungate(bot, a):
+    return await bot.ungate(await _guild(bot))
+
+
+@op("verify_mode", "🔁 認証の方式", "server", "change",
+    args=(Arg("mode", "方式", "choice", choices=(("bot", "このBot（4桁の数字）"), ("bedrock", "ベッドロック"))),),
+    refresh=("verify", "admin_server"))
+async def _verify_mode(bot, a):
+    ext = a["mode"] == "bedrock"
+    bot.settings.set("verify_external", ext)
+    if ext:
+        return ("🔁 認証を ベッドロック にしました。ベッドロックの `/button_boost` で、付けるロールに「認証済み」を選んでください。")
+    return "🔁 認証を このBot（4桁の数字） に戻しました。"
+
+
+# ================================================================ 状態・お知らせ・チケット
+@op("tickets", "🎫 未読のチケット", "status")
+async def _tickets(bot, a):
+    from discord_free import support
+    unread = support.unread_for_staff(bot.settings.get("ticket_unread") or {})
+    open_ids = bot.tickets.ids()
+    rows = [f"📩 <#{cid}>　未読 {n}件" for cid, n in sorted(unread.items(), key=lambda x: -x[1]) if cid in open_ids]
+    return ("\n".join(rows) or "未読のチケットはありません。") + f"\n\n開いているチケット：{len(open_ids)}件（うち既読 {len(open_ids) - len(rows)}件）"
+
+
+@op("news_list", "📢 いまのお知らせ", "status")
+async def _news_list(bot, a):
+    items = list(bot.settings.get("news") or [])
+    if not items:
+        return "いま載せているお知らせはありません。"
+    return "\n".join(f"・{x.get('title') or 'お知らせ'}（ID `{x.get('at')}`）\n　{str(x.get('body') or '')[:80]}" for x in items[:25])
+
+
+@op("news_add", "📢 お知らせを書く（@everyone に通知）", "status", "change",
+    args=(Arg("title", "見出し", max_len=80), Arg("body", "本文", max_len=1000)))
+async def _news_add(bot, a):
+    from discord_free import support
+    bot.settings.set("news", support.news_add(bot.settings.get("news") or [], a["title"], a["body"]))
+    n = await bot.refresh_panels({"news"})
+    if not n:
+        return "📢 お知らせを保存しました。まだお知らせパネルがありません。載せたいチャンネルで `/news-setup` を1回だけ実行してください。"
+    pinged = await bot.news_ping(a["title"])
+    return ("📢 お知らせを載せて、全員に通知しました（@everyone）。" if pinged
+            else "📢 お知らせを載せました（⚠️ 通知は送れませんでした。ボットに「@everyone にメンション」の権限が要ります）。")
+
+
+@op("news_del", "🗑 お知らせを消す", "status", "change", args=(Arg("id", "お知らせの ID（「いまのお知らせ」に出る）", max_len=40),),
+    refresh=("news",))
+async def _news_del(bot, a):
+    cur = list(bot.settings.get("news") or [])
+    for i, x in enumerate(cur):
+        if str(x.get("at")) == a["id"]:
+            gone = cur.pop(i)
+            bot.settings.set("news", cur)
+            return f"🗑 「{gone.get('title')}」を消しました。"
+    return "その ID のお知らせはありません（もう消えているかもしれません）。"
+
+
+@op("aicost", "🤖 AIの原価（7日間）", "orders")
+async def _aicost(bot, a):
+    return bot.ai_store.cost_text(7) + "\n原価は Anthropic の料金表から計算した目安（1ドル＝AI_USD_JPY 円・既定155円）。"
+
+
+@op("kujihist", "🎰 くじの履歴", "orders")
+async def _kujihist(bot, a):
+    from discord_free import ops
+    rows = await asyncio.to_thread(bot.free.recent_orders, None, 500)
+    return ops.kuji_history_text(rows)
+
+
+# ================================================================ お金の設定（料金・セール・最低額・割引・無料のルール）
+@op("price_list", "📋 料金表", "money")
+async def _price_list(bot, a):
+    from pricing import PRICE_LABELS
+    ad = _admin()
+    out = []
+    for g, label in ad.PRICE_GROUPS.items():
+        rows = [f"・{PRICE_LABELS.get(k, k).split('：', 1)[-1]}　{v:,}円（キー `{k}`）"
+                for k, v in bot.free.A.PRICES.items() if ad.price_group(k) == g]
+        out.append(f"{label}\n" + "\n".join(rows))
+    return "\n\n".join(out) + "\n\n" + ad.money_summary()
+
+
+@op("price_set", "✏️ 料金を変える", "money", "change",
+    args=(Arg("key", "メニューのキー（料金表に出る）", max_len=60), Arg("yen", "新しい料金（円）", "int", lo=1, hi=100000)),
+    refresh=("shop", "admin_prices", "qa"))
+async def _price_set(bot, a):
+    from pricing import PRICE_LABELS
+    A = bot.free.A
+    if a["key"] not in A.PRICES:
+        return "そのキーのメニューはありません（料金表のキーを使ってください）。"
+    before = A.PRICES[a["key"]]
+    A._save_prices({a["key"]: str(a["yen"])})   # お店の本体と同じ保存（prices.json）。次の注文から反映
+    return (f"✏️ 「{PRICE_LABELS.get(a['key'], a['key'])}」を {before:,}円 → {A.PRICES[a['key']]:,}円 にしました。"
+            "これからの新しい注文から反映されます（作成済みの注文の金額は変わりません）。")
+
+
+_SHOP_NAMES = {"にゃんこ": "nyanko", "ツムツム": "tsum", "ツム": "tsum", "ぷにぷに": "puni", "ぷに": "puni",
+               "nyanko": "nyanko", "tsum": "tsum", "puni": "puni"}
+
+
+@op("sale_set", "🏷 セール", "money", "change",
+    args=(Arg("pct", "割引（%。0 でセールを終える）", "int", lo=0, hi=50), Arg("hours", "期間（時間）", "int", lo=1, hi=2160),
+          Arg("shops", "対象（にゃんこ・ツムツム・ぷにぷに）", max_len=40), Arg("label", "セールの名前", required=False, max_len=40)),
+    refresh=("admin_prices",))
+async def _sale_set(bot, a):
+    import admin_ops
+    shops = sorted({v for k, v in _SHOP_NAMES.items() if k in a["shops"]})
+    admin_ops.set_sale(str(a["pct"]), str(a["hours"]), shops, str(a.get("label") or ""))
+    s = admin_ops.sale()
+    if not s:
+        return "🏷 セールを終えました。"
+    return f"🏷 セールを始めました：{s['pct']}%引き（{'・'.join(_admin().SHOP_JA[x] for x in s['shops'])}）。Kyash で払う注文の金額から割り引きます。"
+
+
+@op("min_order_set", "🛒 最低購入額", "money", "change",
+    args=(Arg("nyanko", "にゃんこ（円・0 でなし）", "int", lo=0, hi=100000), Arg("tsum", "ツムツム（円）", "int", lo=0, hi=100000),
+          Arg("puni", "ぷにぷに（円）", "int", lo=0, hi=100000)),
+    refresh=("admin_prices",))
+async def _min_order_set(bot, a):
+    import admin_ops
+    from discord_free import core
+    out = admin_ops.set_min_order({g: str(a[g]) for g in core.GAMES})
+    return "🛒 最低購入額：" + ("・".join(f"{_admin().SHOP_JA[g]} {v:,}円〜" for g, v in out.items() if v) or "なし")
+
+
+@op("kyash_off_set", "💳 Kyash払いの割引", "money", "change", args=(Arg("pct", "割引（%。0 でなし）", "int", lo=0, hi=90),),
+    refresh=("admin_prices",))
+async def _kyash_off_set(bot, a):
+    import payments
+    payments.PAYPAY_OFF_PCT = int(a["pct"])
+    bot.settings.set("kyash_off_pct", int(a["pct"]))
+    return f"💳 Kyash 払いの割引を {a['pct']}% にしました。" if a["pct"] else "💳 Kyash 払いの割引をなくしました。"
+
+
+def _panels_after_free():
+    from discord_free import core
+    return set(core.GAMES) | {"admin_prices", "qa"}
+
+
+@op("free_rule_set", "🎁 無料のルール", "money", "change",
+    args=(Arg("yen", "この金額以内の注文を1日1回無料（円。0 でお休み）", "int", lo=0, hi=100000),), refresh=_panels_after_free())
+async def _free_rule_set(bot, a):
+    from discord_free import core
+    core.FREE_MAX = int(a["yen"])
+    bot.settings.set("free_max", int(a["yen"]))
+    return f"🎁 無料のルールを「{core.free_rule()}」にしました。"
+
+
+def _panels_after_ppmin():
+    from discord_free import core
+    return set(core.GAMES) | {"admin_paypay"}
+
+
+@op("paypay_min_set", "🔻 PayPayの最低額", "money", "change",
+    args=(Arg("yen", "この金額以上の注文だけ PayPay で払える（円。0 でなし）", "int", lo=0, hi=1000000),), refresh=_panels_after_ppmin())
+async def _paypay_min_set(bot, a):
+    from discord_free import core
+    n = int(a["yen"])
+    core.PAYPAY_MIN = n
+    bot.settings.set("paypay_min", n)
+    return (f"🔻 PayPay の最低額を {n:,}円 にしました。{n:,}円未満の注文は Kyash だけになります。" if n
+            else "🔻 PayPay の最低額をなくしました（どの金額でも PayPay で払えます）。")
+
+
+# ================================================================ PayPay（見る・受付・送金リンクの取り消しと受け取り・支払いリンクの設定）
+async def _pp_tell(bot, who: str, text: str) -> None:
+    """お金が動いた・動かそうとしたことを、通知チャンネルと管理者の DM に残す（監査ログは call() が残す）。"""
+    try:
+        await bot.notify(f"💸 **PayPay の操作**（{who}）：{text[:300]}")
+        for o in bot.cfg.owners:
+            await bot.dm(int(o), f"💸 **PayPay の操作**：{text[:300]}")
+    except Exception:  # noqa: BLE001  知らせの失敗で操作の結果を変えない
+        log.exception("pp tell")
+
+
+@op("pp_balance", "💴 PayPayの残高", "paypay")
+async def _pp_balance(bot, a):
+    import paypay_gateway
+    r = await paypay_gateway.mobile_balance_detail()
+    if not r.get("ok") or r.get("balance") is None:
+        raise Fail(f"残高を読めませんでした：{r.get('reason') or '項目が見つかりません'}")
+    return _admin().balance_text(r)
+
+
+@op("pp_recent", "📜 PayPay 最近の取引", "paypay")
+async def _pp_recent(bot, a):
+    return await asyncio.to_thread(_admin().paypay_recent_text)
+
+
+@op("pp_check", "🔌 PayPayの接続を確かめる", "paypay")
+async def _pp_check(bot, a):
+    import paypay_gateway
+    r = await paypay_gateway.mobile_verify()
+    if not r.get("ok"):
+        raise Fail(f"接続できません：{r.get('reason')}")
+    bal = f"（残高 {r['balance']:,}円）" if r.get("balance") is not None else ""
+    return f"🔌 接続できています{bal}。"
+
+
+@op("pp_history", "🧾 PayPay の明細", "paypay")
+async def _pp_history(bot, a):
+    from discord_free import ppops
+    try:
+        rows = await ppops.history(3)
+    except ppops.OpError as exc:
+        raise Fail(exc.message) from None
+    return ppops.history_text(rows, 15) + f"\n\n（最近の{len(rows)}件）"
+
+
+@op("pp_find", "🔎 取引番号で照合", "paypay", args=(Arg("txn", "取引番号", max_len=80), Arg("yen", "金額（円）", "int", lo=1, hi=1000000)))
+async def _pp_find(bot, a):
+    import paypay_gateway
+    try:
+        r = await paypay_gateway.verify_by_history(a["txn"], int(a["yen"]))
+    except paypay_gateway.PayPayError as exc:
+        raise Fail(exc.message) from None
+    return "✅ 取引履歴にあります（金額も一致・受け取り済み）。" if r.get("verified") else f"❌ 照合できませんでした：{r.get('reason')}"
+
+
+def _panels_after_pp():
+    from discord_free import core
+    return set(core.GAMES) | {"admin_paypay", "admin_prices", "shop"}
+
+
+@op("pp_receive", "🟥 PayPayの受付（お客さんの支払い）", "paypay", "change",
+    args=(Arg("state", "どうする", "choice", choices=(("on", "✅ オン"), ("off", "⛔ オフ"))),), refresh=_panels_after_pp())
+async def _pp_receive(bot, a):
+    import paypay_gateway
+    ad = _admin()
+    if a["state"] == "on":
+        r = await paypay_gateway.mobile_verify()   # オンにする前に、本当に使えるか確かめる
+        if not r.get("ok"):
+            raise Fail(f"PayPay に接続できないので、オンにしませんでした：{r.get('reason')}")
+        await asyncio.to_thread(ad._set_paypay, True)
+        return "✅ PayPay の受付をオンにしました。支払い画面に「🟥 PayPayで支払う」が出ます。"
+    await asyncio.to_thread(ad._set_paypay, False)
+    return "⛔ PayPay の受付をオフにしました（受け付け済みの注文はそのまま処理します）。"
+
+
+@op("pp_link_cancel", "↩️ 送金リンクを取り消す", "paypay", "change", args=(Arg("url", "送金リンク", max_len=300),))
+async def _pp_link_cancel(bot, a):
+    from discord_free import ppops
+    try:
+        info = await ppops.link_cancel(a["url"])
+    except ppops.OpError as exc:
+        raise Fail(exc.message) from None
+    if isinstance(info["amount"], int):
+        ppops.undo_spend(bot.settings, "link", info["amount"], info.get("order_id", ""))
+    await _pp_tell(bot, a["_who"], f"送金リンクを取り消し {info['amount']}円")
+    return "✅ 送金リンクを取り消しました（お金はお店の残高に戻ります）。"
+
+
+@op("pp_link_accept", "📥 もらった送金リンクを受け取る", "paypay", "change",
+    args=(Arg("url", "送金リンク", max_len=300), Arg("passcode", "パスコード（付いていれば）", required=False, max_len=4)))
+async def _pp_link_accept(bot, a):
+    from discord_free import ppops
+    try:
+        r = await ppops.link_accept(a["url"], a.get("passcode") or "")
+    except ppops.OpError as exc:
+        raise Fail(exc.message) from None
+    await _pp_tell(bot, a["_who"], f"送金リンクを受け取り {r['amount']:,}円（{r['sender']}）")
+    return f"✅ {r['sender'] or '相手'} からの {r['amount']:,}円 を受け取りました。"
+
+
+@op("pp_scan_cfg", "🔀 支払いリンクの設定", "paypay", "change",
+    args=(Arg("on", "機能", "choice", choices=(("on", "✅ 使う"), ("off", "⛔ 使わない")), required=False),
+          Arg("mode", "モード", "choice", choices=(("dry", "🧪 確認だけ"), ("real", "💰 本番")), required=False)),
+    refresh=("admin_paypay",))
+async def _pp_scan_cfg(bot, a):
+    from discord_free import ppops
+    on = None if a.get("on") is None else a["on"] == "on"
+    dry = None if a.get("mode") is None else a["mode"] == "dry"
+    sc = ppops.set_scan(bot.settings, on=on, dry=dry)
+    await _pp_tell(bot, a["_who"], "支払いリンクの設定：" + ("オン" if sc["on"] else "オフ") + "・" + ("確認だけ" if sc["dry"] else "本番"))
+    return "支払いリンク：" + ("✅ オン" if sc["on"] else "⛔ オフ") + "・" + ("🧪 確認だけ" if sc["dry"] else "💰 本番（実際に払う）")
+
+
+@op("pp_scan_preview", "💠 支払いリンクの中身を見る（払わない）", "paypay", args=(Arg("url", "支払いリンク", max_len=600),))
+async def _pp_scan_preview(bot, a):
+    from discord_free import ppops
+    try:
+        info = await ppops.scan_info(a["url"])
+    except ppops.OpError as exc:
+        raise Fail(exc.message) from None
+    return ppops.scan_detail_text(info, header="🧪 中身の確認（まだ払っていません）"), {"info": info}
+
+
+# ================================================================ PayPay（お金が出ていく：二段構え）
+def _spend_check(bot, yen: int) -> None:
+    from discord_free import ppops
+    over = ppops.check_limit(bot.settings, yen)
+    if over:
+        raise Fail(f"⛔ {over}（上限は「⚙️ 上限」で変えられます）")
+
+
+@op("pp_link_create", "💸 送金リンクを作る（返金など）", "paypay", "money",
+    args=(Arg("yen", "金額（円）", "int", lo=1, hi=1000000), Arg("passcode", "パスコード（4桁・なしで空）", required=False, max_len=4)))
+async def _pp_link_create(bot, a):
+    import re
+    from discord_free import ppops
+    pc = a.get("passcode") or ""
+    if pc and not re.fullmatch(r"\d{4}", pc):
+        raise Fail("パスコードは数字4桁にしてください。")
+    yen = int(a["yen"])
+    _spend_check(bot, yen)
+    try:
+        r = await ppops.link_create(yen, pc)
+    except ppops.OpError as exc:
+        if exc.unsure:   # 通っているかもしれない → 今日の合計に数えておく（上限を超えて二重に出ないように）
+            ppops.record_spend(bot.settings, "link", yen)
+        await _pp_tell(bot, a["_who"], f"{'結果不明' if exc.unsure else '失敗'}（送金リンク {yen:,}円）：{exc.message[:120]}")
+        raise Fail(exc.message) from None
+    ppops.record_spend(bot.settings, "link", yen, order_id=r.get("order_id", ""))
+    await _pp_tell(bot, a["_who"], f"送金リンクを作成 {yen:,}円")
+    return (f"✅ {yen:,}円の送金リンクを作りました。相手に送ってください：\n{r['link']}"
+            + ("\n（パスコードは別に伝えてください）" if pc else "") + "\n受け取られなければ「↩️ 送金リンクを取り消す」で戻せます。")
+
+
+@op("pp_send", "👤 PayPay ID に送金", "paypay", "money",
+    args=(Arg("paypay_id", "相手の PayPay ID", max_len=40), Arg("yen", "金額（円）", "int", lo=1, hi=1000000),
+          Arg("name", "相手の表示名（確かめる用・任意）", required=False, max_len=40)))
+async def _pp_send(bot, a):
+    from discord_free import ppops
+    yen = int(a["yen"])
+    _spend_check(bot, yen)
+    try:
+        u = await ppops.search_user(a["paypay_id"])
+        if a.get("name") and a["name"] != u["name"]:   # 確かめた相手と違ったら送らない
+            raise Fail(f"相手の表示名が違います（いま：{u['name'] or '名前なし'}）。送っていません。")
+        await ppops.send_money(u["external_id"], yen)
+    except ppops.OpError as exc:
+        if exc.unsure:
+            ppops.record_spend(bot.settings, "send", yen)
+        await _pp_tell(bot, a["_who"], f"{'結果不明' if exc.unsure else '失敗'}（送金 {yen:,}円）：{exc.message[:120]}")
+        raise Fail(exc.message) from None
+    ppops.record_spend(bot.settings, "send", yen)
+    await _pp_tell(bot, a["_who"], f"{u['name']}（{u['term']}）に送金 {yen:,}円")
+    return f"✅ {u['name'] or u['term']} に {yen:,}円 を送金しました。"
+
+
+@op("pp_payout", "🏦 出金（PayPay銀行）", "paypay", "money", args=(Arg("yen", "金額（円）", "int", lo=1, hi=1000000),))
+async def _pp_payout(bot, a):
+    from discord_free import ppops
+    yen = int(a["yen"])
+    _spend_check(bot, yen)
+    try:
+        banks = [b for b in await ppops.payout_targets() if "PayPay銀行" in b["bank"]]
+        if not banks:
+            raise Fail("出金先に PayPay銀行が登録されていません（ほかの銀行への出金は未対応）。")
+        b = banks[0]
+        await ppops.payout(b["id"], yen)
+    except ppops.OpError as exc:
+        if exc.unsure:
+            ppops.record_spend(bot.settings, "payout", yen)
+        await _pp_tell(bot, a["_who"], f"{'結果不明' if exc.unsure else '失敗'}（出金 {yen:,}円）：{exc.message[:120]}")
+        raise Fail(exc.message) from None
+    ppops.record_spend(bot.settings, "payout", yen)
+    await _pp_tell(bot, a["_who"], f"{b['bank']} に出金 {yen:,}円")
+    return f"✅ {b['bank']} に {yen:,}円 を出金しました（反映まで時間がかかることがあります）。"
+
+
+@op("pp_limits_set", "⚙️ 送金・出金の上限", "paypay", "money",
+    args=(Arg("once", "1回の上限（円）", "int", lo=1, hi=1000000), Arg("day", "1日の上限（円）", "int", lo=1, hi=1000000)))
+async def _pp_limits_set(bot, a):
+    if a["once"] > a["day"]:
+        raise Fail("1回の上限は、1日の上限以下にしてください。")
+    bot.settings.set("pp_limits", {"once": a["once"], "day": a["day"]})
+    await _pp_tell(bot, a["_who"], f"上限を変更（1回 {a['once']:,}円・1日 {a['day']:,}円）")
+    return f"⚙️ 上限を 1回 {a['once']:,}円・1日 {a['day']:,}円 にしました。"
+
+
+@op("pp_scan_pay", "💠 支払いリンクで払う", "paypay", "money",
+    args=(Arg("url", "支払いリンク", max_len=600), Arg("yen", "払う金額（確認した金額。違えば払わない）", "int", lo=1, hi=10000000),
+          Arg("agree", "『同じような支払い』の確認に同意", "choice", choices=(("no", "しない"), ("yes", "同意する")), required=False)))
+async def _pp_scan_pay(bot, a):
+    from discord_free import ppops
+    try:
+        info = await ppops.scan_info(a["url"])   # 払う直前に読み直す（期限切れ・金額の差し替えを止める）
+    except ppops.OpError as exc:
+        raise Fail(exc.message) from None
+    yen = int(info["amount"])
+    if yen != int(a["yen"]):
+        raise Fail(f"金額が変わっています（確認 {int(a['yen']):,}円 → いま {yen:,}円）。払っていません。もう一度中身を確かめてください。")
+    over = ppops.scan_guard(bot.settings, yen)
+    if over:
+        raise Fail(over)
+    if ppops.scan(bot.settings)["dry"]:
+        raise Fail("いまは「🧪 確認だけ」です。払っていません（「🔀 支払いリンクの設定」で本番にできます）。")
+    agree = a.get("agree") == "yes"
+    store = info.get("store") or "お店"
+    try:
+        r = await ppops.scan_pay(info, agree=agree)
+    except ppops.HalfSheetError as hs:
+        await _pp_tell(bot, a["_who"], f"支払いリンク：S9999 で保留 {yen:,}円" + ("（同意後も保留）" if agree else ""))
+        raise Fail(hs.message + hs.detail, {"half": True, "can_agree": bool(hs.can_agree), "raw": hs.raw}) from None
+    except ppops.OpError as exc:
+        await _pp_tell(bot, a["_who"], f"{'結果不明' if exc.unsure else '失敗'}（支払いリンク {yen:,}円）：{exc.message[:120]}")
+        raise Fail(exc.message) from None
+    await _pp_tell(bot, a["_who"], f"支払いリンクで支払い {r['amount']:,}円（{r['merchant_name'] or store}）" + ("／追加確認に同意" if agree else ""))
+    return (f"✅ {r['merchant_name'] or store} に {r['amount']:,}円 を支払いました。" + ("（追加確認に同意）" if agree else "")
+            + (f"\n取引番号 `{r['order_id']}`" if r.get("order_id") else "")
+            + (f"\n🔙 購入後の戻り先：{r['return_url']}" if r.get("return_url") else ""))
+
+
+# ================================================================ 遠隔操作（Mac のコマンド）
+async def _con_notify(bot, who: str, what: str) -> None:
+    try:
+        await bot.notify(f"🖥 **遠隔操作**（{who}）：`{what[:300]}`")
+    except Exception:  # noqa: BLE001
+        log.exception("console notify")
+
+
+async def _con_exec(bot, who: str, label: str, cmd: str) -> str:
+    from discord_free import console
+    await _con_notify(bot, who, label)
+    code, out = await console.run_shell(cmd)
+    head = "✅" if code == 0 else "⚠️" if code is not None else "⏱"
+    return f"{head} {label[:80]}（終了コード {code if code is not None else '打ち切り'}）\n```\n{console.clip(out)}\n```"
+
+
+def _register_fixed():
+    from discord_free import console
+    for key, (label, cmd, guarded) in console.FIXED.items():
+        name = f"con_{key}"
+
+        async def run(bot, a, key=key, label=label, cmd=cmd):
+            if key in console.DETACHED:   # ボット・Mac の再起動：実行中の注文が終わるのを待ってから
+                await _con_notify(bot, a["_who"], label + "（予約）")
+                msg = await bot.request_restart(a["_who"], "mac" if key == "reboot" else "bot")
+                return f"🛟 {label} を予約しました。{msg}\n待っているあいだ、新しい実行は始めません。やめるときは「✖ 再起動の予約をやめる」。"
+            return await _con_exec(bot, a["_who"], label, cmd)
+        op(name, "🖥 " + label, "console", "console" if guarded else "change")(run)
+
+
+_register_fixed()
+
+
+@op("con_cmd", "⌨️ コマンドを実行（Mac）", "console", "console", args=(Arg("cmd", "コマンド（60秒まで）", max_len=1000),))
+async def _con_cmd(bot, a):
+    return await _con_exec(bot, a["_who"], a["cmd"], a["cmd"])
+
+
+# ================================================================ Mac の状態
+@op("mac_health", "🖥 Mac の状態（電源・CPU・ディスク等）", "status")
+async def _mac_health(bot, a):
+    from discord_free import machealth
+    found = await bot.mac_check()                 # 押したときに測り直す
+    return machealth.report(bot.health, found, bool(bot.settings.get("health_paused")))
+
+
+# ================================================================ プロスピ
+# お客さんの引き継ぎ情報を見る操作は、台帳に載せない（Discord の管理者だけ・VPS には出さない）。
+@op("psp_wait", "🎌 プロスピ作業待ち", "orders")
+async def _psp_wait(bot, a):
+    import time as t
+    from discord_free import psp as P
+    rows = await asyncio.to_thread(bot.free.recent_orders, None, 300)
+    out = []
+    for r in rows:
+        res = r.get("result") if isinstance(r.get("result"), dict) else {}
+        if r.get("product") != "psp" or res.get("product") != "psp" or not bot.psp_creds.get(res.get("ref", "")):
+            continue
+        when = t.strftime("%m/%d %H:%M", t.localtime(float(r.get("created") or 0)))
+        out.append(f"・{when} {P.product_label(res.get('product_key', ''), int(res.get('laps') or 0))}"
+                   + ("・エナジー有" if res.get("energy") else "") + f"（受付番号 `{res.get('ref')}`）")
+    return "\n".join(out[:30]) or "作業待ちのプロスピ代行はありません。"
+
+
+async def _psp_cred(bot, ref: str):
+    c = await asyncio.to_thread(bot.psp_creds.get, ref)
+    if not c:
+        raise Fail("この受付番号は見つかりません（完了済みかもしれません）。")
+    return c
+
+
+@op("psp_start", "▶️ プロスピ：開始をお客さんにDM", "orders", "change", args=(Arg("ref", "受付番号", max_len=60),))
+async def _psp_start(bot, a):
+    from discord_free import psp as P
+    c = await _psp_cred(bot, a["ref"])
+    sent = await bot.dm(int(c["uid"]), P.started_text(c.get("product", ""), int(c.get("laps") or 0)))
+    return "▶️ お客さんに開始の連絡を送りました。" if sent else "⚠️ お客さんがDMを閉じているため、連絡を送れませんでした。"
+
+
+@op("psp_done", "✅ プロスピ：完了にする（情報を消す）", "orders", "change", args=(Arg("ref", "受付番号", max_len=60),))
+async def _psp_done(bot, a):
+    from discord_free import psp as P
+    c = await asyncio.to_thread(bot.psp_creds.get, a["ref"])   # 情報を消す前に、お客さんへ完了を知らせる
+    sent = False
+    if c:
+        sent = await bot.dm(int(c["uid"]), P.done_text(c.get("product", ""), int(c.get("laps") or 0)))
+    await asyncio.to_thread(bot.psp_creds.forget, a["ref"])
+    tail = ("お客さんに完了DMを送りました。" if sent else "（お客さんがDMを閉じているため、完了DMは届いていません。）" if c else "")
+    return "✅ 完了にしました。預かっていた引き継ぎ情報を消しました。" + tail
+
+
+@op("psp_stock", "📦 プロスピ在庫", "orders")
+async def _psp_stock(bot, a):
+    from discord_free import psp as P
+    return P.stock_summary(await asyncio.to_thread(bot.psp_stock.items))
+
+
+@op("psp_addstock", "🎁 リセマラ垢を在庫に追加", "orders", "change",
+    args=(Arg("rank", "ランク・内容", max_len=40), Arg("price", "値段（円）", "int", lo=1, hi=1000000),
+          Arg("note", "メモ（お客さんにも見えます）", required=False, max_len=120),
+          Arg("trans_cd", "引き継ぎコード（英数字8文字）", max_len=8), Arg("password", "引き継ぎパスワード", max_len=64)),
+    refresh=("psp",))
+async def _psp_addstock(bot, a):
+    from discord_free import psp as P
+    if a["price"] > P.ACCT_MAX_PRICE:
+        raise Fail(f"値段は 1〜{P.ACCT_MAX_PRICE:,} の数字で入れてください。")
+    if not P.TRANS_CD_RE.match(a["trans_cd"]):
+        raise Fail("引き継ぎコードは英数字8文字です。")
+    await asyncio.to_thread(bot.psp_stock.add, a["rank"], a.get("note") or "", int(a["price"]), a["trans_cd"], a["password"])
+    return f"✅ 在庫に追加しました：{a['rank'] or '垢'}（{int(a['price']):,}円）。パネルの「🎁 初期アカウント」からお客さんが買えます。"
+
+
+# ================================================================ PayPay のログイン（電話番号＋パスワード → SMS のリンク）・請求リンクの試し
+def login_state_text(state: str) -> str:
+    """ログインの流れのいまの段階を、次にすることと一緒に。"""
+    from discord_free import paypay_login
+    import payments
+    flow = paypay_login.FLOW
+    if state == "sms":
+        return ("📩 PayPay から、その電話番号に SMS が届きます。SMS の中のリンクを長押ししてコピーし（開かなくてOK）、"
+                "「SMS のリンクを入れる」から貼ってください（10分以内）。")
+    if state == "done":
+        bal = f"（残高 {flow.balance:,}円）" if isinstance(flow.balance, int) else ""
+        return f"✅ PayPay に接続しました{bal}。" + ("受付はオンのままです。" if payments.paypay_billing()
+                                                   else "お客さんに出すには、PayPay の受付をオンにしてください。")
+    if state == "failed":
+        return f"⚠️ {flow.message}\nもう一度ログインからやり直せます（お金は動きません）。"
+    return "⏳ まだ処理中です。1分ほど待って、もう一度「ログインの状態」を見てください（続きから進めます）。"
+
+
+@op("pp_login_state", "🔑 PayPay ログインの状態", "paypay")
+async def _pp_login_state(bot, a):
+    from discord_free import paypay_login
+    flow = paypay_login.FLOW
+    if flow.state == "starting":
+        return login_state_text(await flow.wait(120)), {"state": flow.state}
+    return (login_state_text(flow.state) if flow.state in ("sms", "done", "failed") else "ログインは始まっていません。"), {"state": flow.state}
+
+
+@op("pp_login_start", "🔑 PayPay に接続（ログイン）", "paypay", "change", vps_auth=True,
+    args=(Arg("phone", "PayPay の電話番号", max_len=13), Arg("password", "PayPay のパスワード（保存しません）", max_len=256)),
+    refresh=_panels_after_pp())
+async def _pp_login_start(bot, a):
+    from discord_free import paypay_login
+    flow = paypay_login.FLOW
+    if not flow.start(paypay_login.clean_phone(a["phone"]), a["password"]):
+        wait = flow.locked_minutes()
+        if wait:
+            raise Fail(f"パスワード違いが続いたので、あと約{wait}分は試せません（PayPay のアカウントがロックされないようにするためです）。")
+        raise Fail("いまログインの途中です。SMS のリンクを入れるか、ログインをやめてからやり直してください。", {"state": flow.state})
+    state = await flow.wait(150)
+    return login_state_text(state), {"state": state}
+
+
+@op("pp_login_sms", "📩 SMS のリンクを入れる", "paypay", "change", vps_auth=True,
+    args=(Arg("link", "SMS に届いたリンク（まるごと）", max_len=600),), refresh=_panels_after_pp())
+async def _pp_login_sms(bot, a):
+    from discord_free import paypay_login
+    if not paypay_login.link_ok(a["link"]):
+        raise Fail("SMS のリンクの形ではないようです。数字のコードではなく、リンクをまるごと貼ってください。", {"state": "sms"})
+    if not paypay_login.FLOW.give(a["link"]):
+        raise Fail("期限が切れました。ログインからやり直してください。")
+    state = await paypay_login.FLOW.wait(120)
+    return login_state_text(state), {"state": state}
+
+
+@op("pp_login_cancel", "✖ PayPay ログインをやめる", "paypay", "change")
+async def _pp_login_cancel(bot, a):
+    from discord_free import paypay_login
+    paypay_login.FLOW.cancel()
+    return "ログインをやめました。やり直すときはログインから。"
+
+
+@op("pp_try_link", "🧪 請求リンクを作ってみる（お金は動かない）", "paypay", "change",
+    args=(Arg("yen", "金額（円）", "int", lo=1, hi=100000),))
+async def _pp_try_link(bot, a):
+    import paypay_gateway
+    try:
+        res = await paypay_gateway.create_billing_link(int(a["yen"]))
+    except paypay_gateway.PayPayError as exc:
+        raise Fail(f"作れませんでした：{exc.message[:500]}") from None
+    return (f"🧪 {int(a['yen']):,}円の請求リンクを作りました（お客さんに出るものと同じ形です）。\n{res['link']}\n"
+            "払うと本当にお店に入金されます。試すだけなら、払わずに閉じてください（お金は動きません）。")

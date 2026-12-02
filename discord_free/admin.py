@@ -260,24 +260,14 @@ class LookupModal(discord.ui.Modal, title="お客さんを調べる"):
     uid = discord.ui.TextInput(label="ユーザーID（右クリック／長押し →「IDをコピー」）", max_length=25)
 
     async def on_submit(self, interaction: discord.Interaction):
-        raw = str(self.uid.value).strip().strip("<@!>")
-        if not raw.isdigit():
-            return await _send(interaction, "数字のユーザーIDを入れてください。")
-        await _thinking(interaction)
-        text = await asyncio.to_thread(lookup_text, interaction.client, int(raw))
-        await _send(interaction, text, title="🔎 お客さんの状況")
+        await _run_op(interaction, "lookup", {"user": str(self.uid.value)}, title="🔎 お客さんの状況")
 
 
 class ResetModal(discord.ui.Modal, title="無料をリセット"):
     uid = discord.ui.TextInput(label="ユーザーID（右クリック／長押し →「IDをコピー」）", max_length=25)
 
     async def on_submit(self, interaction: discord.Interaction):
-        raw = str(self.uid.value).strip().strip("<@!>")
-        if not raw.isdigit():
-            return await _send(interaction, "数字のユーザーIDを入れてください。")
-        interaction.client.free.store.give_back(int(raw))
-        await _send(interaction, f"<@{raw}> の今日の無料をリセットしました。")
-        await interaction.client.refresh_panels({"admin_users"})
+        await _run_op(interaction, "free_reset", {"user": str(self.uid.value)})
 
 
 class BlockModal(discord.ui.Modal, title="ブロック・解除"):
@@ -285,16 +275,10 @@ class BlockModal(discord.ui.Modal, title="ブロック・解除"):
     action = discord.ui.TextInput(label="「ブロック」か「解除」", max_length=4, default="ブロック")
 
     async def on_submit(self, interaction: discord.Interaction):
-        raw = str(self.uid.value).strip().strip("<@!>")
         act = str(self.action.value).strip()
-        if not raw.isdigit() or act not in ("ブロック", "解除"):
+        if act not in ("ブロック", "解除"):
             return await _send(interaction, "ユーザーID（数字）と「ブロック」か「解除」を入れてください。")
-        bot, uid = interaction.client, int(raw)
-        if act == "ブロック" and uid in bot.cfg.owners:
-            return await _send(interaction, "管理者はブロックできません。")
-        set_blocked(bot, uid, act == "ブロック")
-        await _send(interaction, f"<@{uid}> を{'🚫 ブロックしました（注文・購入・AI のお問い合わせができなくなります。チケットは使えます）' if act == 'ブロック' else '✅ ブロック解除しました'}。")
-        await bot.refresh_panels({"admin_users"})
+        await _run_op(interaction, "block_set", {"user": str(self.uid.value), "state": "block" if act == "ブロック" else "unblock"})
 
 
 class CouponModal(discord.ui.Modal, title="無料クーポンを発行"):
@@ -337,15 +321,29 @@ def pause_text() -> str:
 
 
 # ---------------------------------------------------------------- ボタンの動き
-async def _run_op(ia, name: str, args: dict | None = None, *, title: str = "", pin: str = "", code: str = "", followup=False):
-    """操作の台帳（opsreg）を通して実行し、結果を押した人にだけ見せる。VPS の管理画面も同じ台帳を呼ぶ。"""
+async def _run_op(ia, name: str, args: dict | None = None, *, title: str = "", pin: str = "", code: str = "",
+                  defer: bool | None = None):
+    """操作の台帳（opsreg）を通して実行し、結果を押した人にだけ見せる。VPS の管理画面も同じ台帳を呼ぶ。
+    見るだけの操作は見出しつき（埋め込み）、変える操作はふつうの文で返す。返事をしてから、パネルを作り直す。
+    defer：先に「考え中」にするか（既定は見るだけの操作だけ。設定の変更はすぐ終わるので、そのまま返事をする）。"""
     from discord_free import opsreg
-    if not ia.response.is_done():
+    o = opsreg.REG.get(name)
+    if defer is None:
+        defer = o is None or o.kind == "view"
+    if defer and not ia.response.is_done():
         await _thinking(ia)
-    r = await opsreg.call(ia.client, name, args, who=ia.user.id, via="discord", pin=pin, code=code)
-    if r["ok"]:
-        return await _send(ia, r["text"], title=title or r["title"])
-    return await _send(ia, "⚠️ " + r["text"])
+    r = await opsreg.call(ia.client, name, args, who=ia.user.id, via="discord", pin=pin, code=code, refresh_later=True)
+    if not r["ok"]:
+        await _send(ia, "⚠️ " + r["text"])
+        if o is not None and o.needs_auth and console.locked_minutes(ia.client.settings):
+            await ia.client.alert("console_lock", f"🚨 **遠隔操作の暗証番号が続けてまちがえられたので、1時間ロックしました**（<@{ia.user.id}>）。"
+                                                  "心当たりがなければ、Discord のパスワードを変えてください。", every=0)
+    elif r["kind"] == "view" or title:
+        await _send(ia, r["text"], title=title or r["title"])
+    else:
+        await _send(ia, r["text"])
+    if r["refresh"]:
+        await ia.client.refresh_panels(r["refresh"])
 
 
 async def _jobs(ia):
@@ -365,9 +363,7 @@ async def _pause(ia):
 
 
 async def _today(ia):
-    users = ia.client.free.store.users_today()
-    body = "\n".join(f"・<@{u}>" for u in users[:40]) if users else "まだ誰も使っていません。"
-    await _send(ia, body, title=f"📊 今日の無料利用：{len(users)}人（{core.today()}）")
+    await _run_op(ia, "today_free")
 
 
 async def _lookup(ia):
@@ -387,34 +383,19 @@ async def _block(ia):
 
 
 async def _lock(ia):
-    if ia.guild is None:
-        return await _send(ia, "サーバーの中で操作してください。")
-    await _thinking(ia)
-    changed, same, failed = await ia.client.lock_public(ia.guild)
-    msg = (f"🔒 公開チャンネルを書き込み禁止にしました：**{changed}件**（もともと禁止 {same}件）\n"
-           "パネルのボタンはそのまま使えます。これから作る公開チャンネルにも自動で効きます。")
-    if failed:
-        msg += "\n⚠️ 変えられなかったチャンネル：" + "、".join(f"#{n}" for n in failed[:20])
-    await _send(ia, msg)
-    await ia.client.refresh_panels({"admin_server"})
+    await _run_op(ia, "lock_public")
 
 
 async def _gate(ia):
-    await _thinking(ia)
-    await _send(ia, await ia.client.gate(ia.guild))
-    await ia.client.refresh_panels({"admin_server"})
+    await _run_op(ia, "gate")
 
 
 async def _ungate(ia):
-    await _thinking(ia)
-    await _send(ia, await ia.client.ungate(ia.guild))
-    await ia.client.refresh_panels({"admin_server"})
+    await _run_op(ia, "ungate")
 
 
 async def _refresh(ia):
-    await _thinking(ia)
-    n = await ia.client.refresh_panels()
-    await _send(ia, f"🔄 パネル {n}枚を最新にしました。")
+    await _run_op(ia, "refresh_all")
 
 
 def _status(key):
@@ -424,17 +405,8 @@ def _status(key):
 
 
 async def _verify_mode(ia):
-    await _thinking(ia)
-    bot = ia.client
-    ext = not bot.settings.get("verify_external", False)
-    bot.settings.set("verify_external", ext)
-    await bot.refresh_panels({"verify", "admin_server"})
-    if ext:
-        await _send(ia, "🔁 認証を **ベッドロック** にしました。認証チャンネルの、このBotのパネルは案内と利用規約だけになります。\n"
-                        "ベッドロックの `/button_boost` で、付けるロールに **「認証済み」** を選んでください"
-                        "（このロールの人だけにチャンネルを見せる設定と、そのままつながります）。")
-    else:
-        await _send(ia, "🔁 認証を **このBot（4桁の数字）** に戻しました。")
+    ext = not ia.client.settings.get("verify_external", False)
+    await _run_op(ia, "verify_mode", {"mode": "bedrock" if ext else "bot"})
 
 
 async def _state(ia):
@@ -548,16 +520,7 @@ class PriceModal(discord.ui.Modal, title="料金を変える"):
         self.add_item(self.yen)
 
     async def on_submit(self, interaction: discord.Interaction):
-        from pricing import PRICE_LABELS
-        raw = str(self.yen.value).strip().replace(",", "")
-        before = self.A.PRICES[self.key]
-        try:
-            self.A._save_prices({self.key: raw})   # お店の本体と同じ保存（1〜100,000円・prices.json）。次の注文から反映
-        except (ValueError, OSError) as exc:
-            return await _send(interaction, f"⚠️ {exc}")
-        await _send(interaction, f"✏️ 「{PRICE_LABELS.get(self.key, self.key)}」を **{before:,}円 → {self.A.PRICES[self.key]:,}円** にしました。"
-                                 "これからの新しい注文から反映されます（作成済みの注文の金額は変わりません）。")
-        await interaction.client.refresh_panels({"shop", "admin_prices", "qa"})
+        await _run_op(interaction, "price_set", {"key": self.key, "yen": str(self.yen.value)})
 
 
 class SaleModal(discord.ui.Modal, title="セール"):
@@ -567,16 +530,8 @@ class SaleModal(discord.ui.Modal, title="セール"):
     label = discord.ui.TextInput(label="セールの名前（任意）", required=False, max_length=40)
 
     async def on_submit(self, interaction: discord.Interaction):
-        names = {"にゃんこ": "nyanko", "ツムツム": "tsum", "ツム": "tsum", "ぷにぷに": "puni", "ぷに": "puni"}
-        shops = [v for k, v in names.items() if k in str(self.shops.value)]
-        try:
-            admin_ops.set_sale(str(self.pct.value).strip(), str(self.hours.value).strip(), shops, str(self.label.value or ""))
-        except ValueError as exc:
-            return await _send(interaction, f"⚠️ {exc}")
-        s = admin_ops.sale()
-        await _send(interaction, "🏷 セールを終えました。" if not s else
-                    f"🏷 セールを始めました：**{s['pct']}%引き**（{'・'.join(SHOP_JA[x] for x in s['shops'])}）。Kyash で払う注文の金額から割り引きます。")
-        await interaction.client.refresh_panels({"admin_prices"})
+        await _run_op(interaction, "sale_set", {"pct": str(self.pct.value), "hours": str(self.hours.value),
+                                                "shops": str(self.shops.value), "label": str(self.label.value or "")})
 
 
 class MinOrderModal(discord.ui.Modal, title="最低購入額（0 でなし）"):
@@ -589,13 +544,7 @@ class MinOrderModal(discord.ui.Modal, title="最低購入額（0 でなし）"):
             self.boxes[g] = box
 
     async def on_submit(self, interaction: discord.Interaction):
-        try:
-            out = admin_ops.set_min_order({g: str(b.value) for g, b in self.boxes.items()})
-        except ValueError as exc:
-            return await _send(interaction, f"⚠️ {exc}")
-        await _send(interaction, "🛒 最低購入額：" + ("・".join(f"{SHOP_JA[g]} {v:,}円〜" for g, v in out.items() if v) or "なし")
-                    + "\n（クーポンを使う前の金額で比べます。無料クーポン・期間チケットの注文は対象外）")
-        await interaction.client.refresh_panels({"admin_prices"})
+        await _run_op(interaction, "min_order_set", {g: str(b.value) for g, b in self.boxes.items()})
 
 
 class OffModal(discord.ui.Modal, title="Kyash 払いの割引"):
@@ -605,13 +554,7 @@ class OffModal(discord.ui.Modal, title="Kyash 払いの割引"):
         self.add_item(self.pct)
 
     async def on_submit(self, interaction: discord.Interaction):
-        raw = str(self.pct.value).strip()
-        if not raw.isdigit() or not 0 <= int(raw) <= 90:
-            return await _send(interaction, "⚠️ 0〜90 の数字で入れてください。")
-        payments.PAYPAY_OFF_PCT = int(raw)
-        interaction.client.settings.set("kyash_off_pct", int(raw))
-        await _send(interaction, f"💳 Kyash 払いの割引を **{raw}%** にしました。" if int(raw) else "💳 Kyash 払いの割引をなくしました。")
-        await interaction.client.refresh_panels({"admin_prices"})
+        await _run_op(interaction, "kyash_off_set", {"pct": str(self.pct.value)})
 
 
 class FreeRuleModal(discord.ui.Modal, title="無料のルール"):
@@ -621,13 +564,7 @@ class FreeRuleModal(discord.ui.Modal, title="無料のルール"):
         self.add_item(self.yen)
 
     async def on_submit(self, interaction: discord.Interaction):
-        raw = str(self.yen.value).strip().replace(",", "")
-        if not raw.isdigit() or not 0 <= int(raw) <= 100000:
-            return await _send(interaction, "⚠️ 0〜100,000 の数字で入れてください。")
-        core.FREE_MAX = int(raw)
-        interaction.client.settings.set("free_max", int(raw))
-        await _send(interaction, f"🎁 無料のルールを「{core.free_rule()}」にしました。パネル・利用規約・AI の説明も、この内容に変わります。")
-        await interaction.client.refresh_panels(set(core.GAMES) | {"admin_prices", "qa"})
+        await _run_op(interaction, "free_rule_set", {"yen": str(self.yen.value)})
 
 
 async def _price_list(ia):
@@ -764,10 +701,11 @@ class OrderActionsView(discord.ui.View):
         async def cb(ia: discord.Interaction):
             if not _guard(ia):
                 return await ia.response.send_message(DENIED, ephemeral=True)
+            from discord_free import opsreg
             await ia.response.defer(ephemeral=True, thinking=True)
-            msg = await asyncio.to_thread(_do_order, ia.client, action, oid)
-            await ia.followup.send(msg, embed=_order_embed(ia.client, oid), view=OrderActionsView(ia.client, oid), ephemeral=True)
-            await ia.client.refresh_panels({"admin_orders"})
+            r = await opsreg.call(ia.client, "order_action", {"order": oid, "action": action}, who=ia.user.id)
+            await ia.followup.send(r["text"] if r["ok"] else "⚠️ " + r["text"], embed=_order_embed(ia.client, oid),
+                                   view=OrderActionsView(ia.client, oid), ephemeral=True)
         return cb
 
 
@@ -836,11 +774,7 @@ class PayPayView(discord.ui.View):
 
 
 async def _pp_bal(ia):
-    await _thinking(ia)
-    r = await paypay_gateway.mobile_balance_detail()
-    if not r.get("ok") or r.get("balance") is None:
-        return await _send(ia, f"⚠️ 残高を読めませんでした：{r.get('reason') or '項目が見つかりません'}")
-    await _send(ia, balance_text(r), title="💴 PayPay の残高")
+    await _run_op(ia, "pp_balance", title="💴 PayPay の残高")
 
 
 def balance_text(r: dict) -> str:
@@ -857,15 +791,11 @@ def balance_text(r: dict) -> str:
 
 
 async def _pp_hist(ia):
-    await _thinking(ia)
-    await _send(ia, await asyncio.to_thread(paypay_recent_text), title="📜 PayPay 最近の取引（新しい順）")
+    await _run_op(ia, "pp_recent", title="📜 PayPay 最近の取引（新しい順）")
 
 
 async def _pp_check(ia):
-    await _thinking(ia)
-    r = await paypay_gateway.mobile_verify()
-    bal = f"（残高 {r['balance']:,}円）" if r.get("balance") is not None else ""
-    await _send(ia, f"🔌 接続できています{bal}。" if r.get("ok") else f"⚠️ 接続できません：{r.get('reason')}")
+    await _run_op(ia, "pp_check")
     await ia.client.refresh_panels({"admin_paypay"})
 
 
@@ -874,20 +804,11 @@ def _set_paypay(on: bool) -> None:
 
 
 async def _pp_on(ia):
-    await _thinking(ia)
-    r = await paypay_gateway.mobile_verify()   # オンにする前に、本当に使えるか確かめる
-    if not r.get("ok"):
-        return await _send(ia, f"⚠️ PayPay に接続できないので、オンにしませんでした：{r.get('reason')}")
-    await asyncio.to_thread(_set_paypay, True)
-    await _send(ia, "✅ PayPay の受付をオンにしました。支払い画面に「🟥 PayPayで支払う」が出ます。")
-    await ia.client.refresh_panels(set(core.GAMES) | {"admin_paypay", "admin_prices", "shop"})
+    await _run_op(ia, "pp_receive", {"state": "on"}, defer=True)   # 接続の確認に数秒かかる
 
 
 async def _pp_off(ia):
-    await _thinking(ia)
-    await asyncio.to_thread(_set_paypay, False)
-    await _send(ia, "⛔ PayPay の受付をオフにしました（受け付け済みの注文はそのまま処理します）。")
-    await ia.client.refresh_panels(set(core.GAMES) | {"admin_paypay", "admin_prices", "shop"})
+    await _run_op(ia, "pp_receive", {"state": "off"})
 
 
 class FindTxnModal(discord.ui.Modal, title="取引番号で照合"):
@@ -895,16 +816,7 @@ class FindTxnModal(discord.ui.Modal, title="取引番号で照合"):
     yen = discord.ui.TextInput(label="金額（円）", max_length=7)
 
     async def on_submit(self, interaction: discord.Interaction):
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        raw = str(self.yen.value).replace(",", "").strip()
-        if not raw.isdigit():
-            return await _send(interaction, "⚠️ 金額は数字で入れてください。")
-        try:
-            r = await paypay_gateway.verify_by_history(str(self.txn.value), int(raw))
-        except paypay_gateway.PayPayError as exc:   # 通信の失敗・接続切れ
-            return await _send(interaction, f"⚠️ {exc.message}")
-        await _send(interaction, "✅ 取引履歴にあります（金額も一致・受け取り済み）。" if r.get("verified")
-                    else f"❌ 照合できませんでした：{r.get('reason')}")
+        await _run_op(interaction, "pp_find", {"txn": str(self.txn.value), "yen": str(self.yen.value)}, defer=True)
 
 
 async def _pp_find(ia):
@@ -937,30 +849,14 @@ class LoginModal(discord.ui.Modal, title="PayPay に接続（ログイン）"):
     password = discord.ui.TextInput(label="PayPay のパスワード（保存しません）", max_length=256)
 
     async def on_submit(self, interaction: discord.Interaction):
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        flow = paypay_login.FLOW
-        if not flow.start(paypay_login.clean_phone(str(self.phone.value)), str(self.password.value)):
-            wait = flow.locked_minutes()
-            if wait:
-                return await _send(interaction, f"⚠️ パスワード違いが続いたので、あと約{wait}分は試せません"
-                                                "（PayPay のアカウントがロックされないようにするためです）。")
-            return await _send(interaction, "⏳ いまログインの途中です。SMS のリンクを入れるか、「やめる」を押してからやり直してください。",
-                               view=SmsView() if flow.state == "sms" else discord.utils.MISSING)
-        await _login_result(interaction, await paypay_login.FLOW.wait(150))
+        await _login_op(interaction, "pp_login_start", {"phone": str(self.phone.value), "password": str(self.password.value)})
 
 
 class SmsModal(discord.ui.Modal, title="SMS のリンク"):
     link = discord.ui.TextInput(label="SMS に届いたリンク（まるごと貼る）", style=discord.TextStyle.paragraph, max_length=600)
 
     async def on_submit(self, interaction: discord.Interaction):
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        text = str(self.link.value).strip()
-        if not paypay_login.link_ok(text):
-            return await _send(interaction, "⚠️ SMS のリンクの形ではないようです。数字のコードではなく、**リンクをまるごと**貼ってください。",
-                               view=SmsView())
-        if not paypay_login.FLOW.give(text):
-            return await _send(interaction, "⚠️ 期限が切れました。「🔑 PayPayに接続（ログイン）」からやり直してください。")
-        await _login_result(interaction, await paypay_login.FLOW.wait(120))
+        await _login_op(interaction, "pp_login_sms", {"link": str(self.link.value).strip()})
 
 
 class SmsView(discord.ui.View):
@@ -977,8 +873,21 @@ class SmsView(discord.ui.View):
     async def stop(self, interaction: discord.Interaction, _b):
         if not _guard(interaction):
             return await interaction.response.send_message(DENIED, ephemeral=True)
-        paypay_login.FLOW.cancel()
+        from discord_free import opsreg
+        await opsreg.call(interaction.client, "pp_login_cancel", who=interaction.user.id)
         await interaction.response.edit_message(content="ログインをやめました。やり直すときは「🔑 PayPayに接続（ログイン）」から。", view=None)
+
+
+async def _login_op(ia, name: str, args: dict) -> None:
+    """ログインの操作を台帳で実行し、SMS 待ちなら「SMS のリンクを入れる」ボタンを添える。"""
+    from discord_free import opsreg
+    await ia.response.defer(ephemeral=True, thinking=True)
+    r = await opsreg.call(ia.client, name, args, who=ia.user.id, refresh_later=True)
+    state = (r.get("data") or {}).get("state")
+    kw = {"view": SmsView()} if state == "sms" else {}
+    await _send(ia, r["text"] if r["ok"] else "⚠️ " + r["text"], **kw)
+    if r["refresh"] and state == "done":
+        await ia.client.refresh_panels(r["refresh"])
 
 
 async def _pp_login(ia):
@@ -1006,17 +915,7 @@ class TryLinkModal(discord.ui.Modal, title="請求リンクを作ってみる"):
     yen = discord.ui.TextInput(label="金額（円・1〜100,000）", max_length=7, default="1")
 
     async def on_submit(self, interaction: discord.Interaction):
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        n, err = core.parse_value(str(self.yen.value), 1, 100000)
-        if err:
-            return await _send(interaction, f"⚠️ 金額は {err}")
-        try:
-            res = await paypay_gateway.create_billing_link(n)
-        except paypay_gateway.PayPayError as exc:
-            return await _send(interaction, f"⚠️ 作れませんでした：{exc.message[:500]}")
-        await _send(interaction, f"🧪 **{n:,}円**の請求リンクを作りました（お客さんに出るものと同じ形です）。\n{res['link']}\n"
-                                 "開くと PayPay の支払い画面になります。払うと、本当にお店に入金されます（「📜 最近の取引」に出ます）。\n"
-                                 "試すだけなら、払わずに閉じてください（お金は動きません）。")
+        await _run_op(interaction, "pp_try_link", {"yen": str(self.yen.value)}, defer=True)
 
 
 async def _pp_try(ia):
@@ -1037,14 +936,7 @@ class NewsModal(discord.ui.Modal, title="お知らせを書く"):
     text = discord.ui.TextInput(label="本文", style=discord.TextStyle.paragraph, max_length=1000)
 
     async def on_submit(self, interaction: discord.Interaction):
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        bot = interaction.client
-        bot.settings.set("news", support.news_add(bot.settings.get("news") or [], str(self.head.value), str(self.text.value)))
-        n = await bot.refresh_panels({"news"})
-        pinged = await bot.news_ping(str(self.head.value)) if n else 0
-        await _send(interaction, ("📢 お知らせを載せて、全員に通知しました（@everyone）。" if pinged
-                                  else "📢 お知らせを載せました（⚠️ 通知は送れませんでした。ボットに「@everyone にメンション」の権限が要ります）。") if n else
-                    "📢 お知らせを保存しました。まだお知らせパネルがありません。載せたいチャンネルで `/news-setup` を1回だけ実行してください。")
+        await _run_op(interaction, "news_add", {"title": str(self.head.value), "body": str(self.text.value)})
 
 
 class NewsDeleteView(discord.ui.View):
@@ -1055,15 +947,7 @@ class NewsDeleteView(discord.ui.View):
             for i, x in enumerate(items[:25])])
 
         async def cb(ia: discord.Interaction):
-            await ia.response.defer(ephemeral=True, thinking=True)
-            cur = list(ia.client.settings.get("news") or [])
-            idx = int(sel.values[0])
-            if idx < len(cur) and cur[idx].get("at") == items[idx].get("at"):   # 開いた後に並びが変わっていたら消さない
-                gone = cur.pop(idx)
-                ia.client.settings.set("news", cur)
-                await ia.client.refresh_panels({"news"})
-                return await _send(ia, f"🗑 「{gone.get('title')}」を消しました。")
-            await _send(ia, "⚠️ お知らせが変わっていました。もう一度「🗑 お知らせを消す」から選んでください。")
+            await _run_op(ia, "news_del", {"id": str(items[int(sel.values[0])].get("at"))})   # ID（作った時刻）で消す＝並びが変わっても取り違えない
         sel.callback = cb
         self.add_item(sel)
 
@@ -1084,13 +968,7 @@ ACTIONS.update({"pp_try": _pp_try, "tidy": _tidy, "news_add": _news_add, "news_d
 
 # ---- 🎫 未読のチケット（管理者がまだ見ていないメッセージがあるチケット）
 async def _tickets(ia):
-    bot = ia.client
-    unread = support.unread_for_staff(bot.settings.get("ticket_unread") or {})
-    open_ids = bot.tickets.ids()
-    rows = [f"📩 <#{cid}>　未読 **{n}件**" for cid, n in sorted(unread.items(), key=lambda x: -x[1]) if cid in open_ids]
-    rest = len(open_ids) - len(rows)
-    await _send(ia, ("\n".join(rows) or "未読のチケットはありません。") + f"\n\n開いているチケット：{len(open_ids)}件（うち既読 {rest}件）",
-                title="🎫 未読のチケット")
+    await _run_op(ia, "tickets")
 
 
 ACTIONS["tickets"] = _tickets
@@ -1105,14 +983,7 @@ class PayPayMinModal(discord.ui.Modal, title="PayPay の最低額"):
         self.add_item(self.yen)
 
     async def on_submit(self, interaction: discord.Interaction):
-        n, err = core.parse_value(str(self.yen.value), 0, 1000000)
-        if err:
-            return await _send(interaction, f"⚠️ 金額は {err}")
-        core.PAYPAY_MIN = n
-        interaction.client.settings.set("paypay_min", n)
-        await _send(interaction, f"🔻 PayPay の最低額を **{n:,}円** にしました。{n:,}円未満の注文は Kyash だけになります。" if n
-                    else "🔻 PayPay の最低額をなくしました（どの金額でも PayPay で払えます）。")
-        await interaction.client.refresh_panels(set(core.GAMES) | {"admin_paypay"})
+        await _run_op(interaction, "paypay_min_set", {"yen": str(self.yen.value)})
 
 
 async def _pp_min(ia):
@@ -1146,26 +1017,19 @@ async def _report(ia):
 
 
 async def _aicost(ia):
-    await _send(ia, ia.client.ai_store.cost_text(7) + "\n-# 原価は Anthropic の料金表から計算した目安（1ドル＝AI_USD_JPY 円・既定155円）。",
-                title="🤖 AIチャットの原価（7日間）")
+    await _run_op(ia, "aicost")
 
 
 async def _kujihist(ia):
-    await _thinking(ia)
-    from discord_free import ops
-    rows = await asyncio.to_thread(ia.client.free.recent_orders, None, 500)
-    await _send(ia, ops.kuji_history_text(rows), title="🎰 くじの履歴（新しい20件）")
+    await _run_op(ia, "kujihist", title="🎰 くじの履歴（新しい20件）")
 
 
 async def _safe_restart(ia):
-    await _thinking(ia)
-    msg = await ia.client.request_restart(f"<@{ia.user.id}>")
-    await _send(ia, "🛟 再起動を予約しました。" + msg + "\n待っているあいだ、新しい実行は始めません（お客さんには「数分で続きます」と出ます）。")
+    await _run_op(ia, "safe_restart")
 
 
 async def _cancel_restart(ia):
-    ia.client.cancel_restart()
-    await _send(ia, "✖ 再起動の予約をやめました。新しい実行の受付も元に戻しました。")
+    await _run_op(ia, "cancel_restart")
 
 
 class ForceRestartConfirm(discord.ui.View):
@@ -1233,13 +1097,7 @@ def psp_start_button(ref: str) -> discord.ui.Button:
     async def cb(ia):
         if not _guard(ia):
             return await ia.response.send_message(DENIED, ephemeral=True)
-        from discord_free import psp as P
-        c = await asyncio.to_thread(ia.client.psp_creds.get, ref)
-        if not c:
-            return await ia.response.send_message("この注文は見つかりません（完了済みかもしれません）。", ephemeral=True)
-        sent = await ia.client.dm(int(c["uid"]), P.started_text(c.get("product", ""), int(c.get("laps") or 0)))
-        await ia.response.send_message("▶️ お客さんに開始の連絡を送りました。" if sent
-                                       else "⚠️ お客さんがDMを閉じているため、連絡を送れませんでした。", ephemeral=True)
+        await _run_op(ia, "psp_start", {"ref": ref}, defer=True)
     b.callback = cb
     return b
 
@@ -1250,15 +1108,7 @@ def psp_done_button(ref: str) -> discord.ui.Button:
     async def cb(ia):
         if not _guard(ia):
             return await ia.response.send_message(DENIED, ephemeral=True)
-        from discord_free import psp as P
-        c = await asyncio.to_thread(ia.client.psp_creds.get, ref)   # 情報を消す前に、お客さんへ完了を知らせる
-        sent = False
-        if c:
-            sent = await ia.client.dm(int(c["uid"]), P.done_text(c.get("product", ""), int(c.get("laps") or 0)))
-        await asyncio.to_thread(ia.client.psp_creds.forget, ref)
-        tail = ("お客さんに完了DMを送りました。" if sent
-                else "（お客さんがDMを閉じているため、完了DMは届いていません。）" if c else "")
-        await ia.response.send_message("✅ 完了にしました。預かっていた引き継ぎ情報を消しました。" + tail, ephemeral=True)
+        await _run_op(ia, "psp_done", {"ref": ref}, defer=True)
     b.callback = cb
     return b
 
@@ -1268,10 +1118,7 @@ async def _psp_addstock(ia):
 
 
 async def _psp_stock(ia):
-    await _thinking(ia)
-    from discord_free import psp as P
-    items = await asyncio.to_thread(ia.client.psp_stock.items)
-    await _send(ia, P.stock_summary(items), title="📦 プロスピ 初期アカウント在庫")
+    await _run_op(ia, "psp_stock", title="📦 プロスピ 初期アカウント在庫")
 
 
 class PspStockModal(discord.ui.Modal, title="リセマラ垢を在庫に追加"):
@@ -1282,17 +1129,9 @@ class PspStockModal(discord.ui.Modal, title="リセマラ垢を在庫に追加")
     password = discord.ui.TextInput(label="引き継ぎパスワード", max_length=64)
 
     async def on_submit(self, interaction: discord.Interaction):
-        from discord_free import psp as P
-        raw = str(self.price.value).replace(",", "").strip()
-        if not raw.isdigit() or not (1 <= int(raw) <= P.ACCT_MAX_PRICE):
-            return await _send(interaction, f"⚠️ 値段は 1〜{P.ACCT_MAX_PRICE:,} の数字で入れてください。")
-        if not P.TRANS_CD_RE.match(str(self.trans_cd.value).strip()):
-            return await _send(interaction, "⚠️ 引き継ぎコードは英数字8文字です。")
-        await asyncio.to_thread(interaction.client.psp_stock.add, str(self.rank.value).strip(),
-                                str(self.note.value).strip(), int(raw), str(self.trans_cd.value).strip(),
-                                str(self.password.value))
-        await _send(interaction, f"✅ 在庫に追加しました：**{str(self.rank.value).strip() or '垢'}**（{int(raw):,}円）。"
-                                 "パネルの「🎁 初期アカウント」からお客さんが買えます。")
+        await _run_op(interaction, "psp_addstock", {"rank": str(self.rank.value), "price": str(self.price.value),
+                                                    "note": str(self.note.value or ""), "trans_cd": str(self.trans_cd.value),
+                                                    "password": str(self.password.value)})
 
 
 ACTIONS.update({"report": _report, "aicost": _aicost, "kujihist": _kujihist, "safe_restart": _safe_restart,
@@ -1337,11 +1176,7 @@ async def _emg_menu(ia):
 
 
 async def _emg_health(ia):
-    await _thinking(ia)
-    from discord_free import machealth
-    found = await ia.client.mac_check()                 # 押したときに測り直す
-    paused = bool(ia.client.settings.get("health_paused"))
-    await _send(ia, machealth.report(ia.client.health, found, paused), title="🖥 Mac の状態")
+    await _run_op(ia, "mac_health", title="🖥 Mac の状態")
 
 
 TITLES["admin_emergency"] = "🛟 緊急用"
@@ -1435,8 +1270,7 @@ def _fixed(key: str):
     async def run(ia):
         if guarded:
             return await ia.response.send_modal(PinModal(key, ia.client.settings))
-        await _thinking(ia)
-        await _con_run(ia, label, cmd)
+        await _run_op(ia, f"con_{key}", defer=True)
     return run
 
 
@@ -1466,8 +1300,10 @@ class PinModal(AuthModal):
         if not ok:
             await _con_fail(interaction, why)
             return
+        from discord_free import opsreg
         label, cmd, _g = console.FIXED[self.key]
-        await _send(interaction, f"⚠️ **{label}** を実行します。よろしいですか？", view=ConfirmRun(label, cmd, self.key))
+        await _send(interaction, f"⚠️ **{label}** を実行します。よろしいですか？",
+                    view=ConfirmRun(label, cmd, self.key, opsreg.grant(interaction.user.id, f"con_{self.key}")))
 
 
 class CmdModal(discord.ui.Modal, title="コマンドを実行"):
@@ -1481,8 +1317,10 @@ class CmdModal(discord.ui.Modal, title="コマンドを実行"):
         if not ok:
             await _con_fail(interaction, why)
             return
+        from discord_free import opsreg
         c = str(self.cmd.value).strip()
-        await _send(interaction, f"⚠️ 次のコマンドを実行します。よろしいですか？\n```\n{c[:1500]}\n```", view=ConfirmRun(c, c, ""))
+        await _send(interaction, f"⚠️ 次のコマンドを実行します。よろしいですか？\n```\n{c[:1500]}\n```",
+                    view=ConfirmRun(c, c, "", opsreg.grant(interaction.user.id, "con_cmd")))
 
 
 async def _con_fail(ia, why: str) -> None:
@@ -1495,9 +1333,9 @@ async def _con_fail(ia, why: str) -> None:
 class ConfirmRun(discord.ui.View):
     """「本当に実行しますか？」。押せるのは、確認を出した本人だけ（5分で無効）。"""
 
-    def __init__(self, label: str, cmd: str, key: str):
+    def __init__(self, label: str, cmd: str, key: str, ticket: str = ""):
         super().__init__(timeout=300)
-        self.label, self.cmd, self.key = label, cmd, key
+        self.label, self.cmd, self.key, self.ticket = label, cmd, key, ticket
 
     @discord.ui.button(label="実行する", style=discord.ButtonStyle.danger)
     async def go(self, interaction: discord.Interaction, _b):
@@ -1505,14 +1343,10 @@ class ConfirmRun(discord.ui.View):
             return await interaction.response.send_message(DENIED, ephemeral=True)
         self.stop()
         await interaction.response.edit_message(content=f"▶️ 実行します：{self.label[:200]}", view=None)
-        if self.key in console.DETACHED:   # ボット・Mac の再起動：実行中の注文が終わるのを待ってから（すぐには止めない）
-            await _con_record(interaction, self.label + "（予約）")
-            msg = await interaction.client.request_restart(f"<@{interaction.user.id}>", "mac" if self.key == "reboot" else "bot")
-            await interaction.followup.send(f"🛟 **{self.label}** を予約しました。{msg}\n"
-                                            "待っているあいだ、新しい実行は始めません。やめるときは管理パネル「✖ 再起動の予約をやめる」。",
-                                            ephemeral=True)
-            return
-        await _con_run(interaction, self.label, self.cmd)
+        from discord_free import opsreg   # 実行は操作の台帳を通す（入力フォームで出した通行券を使う）
+        name, args = (f"con_{self.key}", {}) if self.key else ("con_cmd", {"cmd": self.cmd})
+        r = await opsreg.call(interaction.client, name, args, who=interaction.user.id, ticket=self.ticket)
+        await interaction.followup.send((r["text"] if r["ok"] else "⚠️ " + r["text"])[:1990], ephemeral=True)
 
     @discord.ui.button(label="やめる", style=discord.ButtonStyle.secondary)
     async def no(self, interaction: discord.Interaction, _b):
@@ -1894,13 +1728,19 @@ class MoneyModal(AuthModal):
                 target = b
         except ppops.OpError as exc:
             return await _send(interaction, f"⚠️ {exc.message}")
-        await _send(interaction, "⚠️ " + text + "\nよろしいですか？", view=MoneyConfirm(self.kind, n, target))
+        from discord_free import opsreg
+        name = MoneyConfirm.OPS[self.kind]
+        await _send(interaction, "⚠️ " + text + "\nよろしいですか？",
+                    view=MoneyConfirm(self.kind, n, target, opsreg.grant(interaction.user.id, name)))
 
 
 class MoneyConfirm(discord.ui.View):
-    def __init__(self, kind: str, yen: int, target: dict):
+    """お金が出ていく操作の「本当に？」。実行は操作の台帳（opsreg）を通す（入力フォームで出した通行券を使う）。"""
+    OPS = {"link": "pp_link_create", "send": "pp_send", "payout": "pp_payout"}
+
+    def __init__(self, kind: str, yen: int, target: dict, ticket: str = ""):
         super().__init__(timeout=180)
-        self.kind, self.yen, self.target = kind, yen, target
+        self.kind, self.yen, self.target, self.ticket = kind, yen, target, ticket
 
     @discord.ui.button(label="実行する", style=discord.ButtonStyle.danger)
     async def go(self, ia: discord.Interaction, _b):
@@ -1908,34 +1748,14 @@ class MoneyConfirm(discord.ui.View):
             return await ia.response.send_message(DENIED, ephemeral=True)
         self.stop()
         await ia.response.edit_message(content="▶️ 実行しています…", view=None)
-        st = ia.client.settings
-        over = ppops.check_limit(st, self.yen)          # 確認のあいだに別の操作があった場合に備えて、もう一度
-        if over:
-            return await ia.followup.send(f"⛔ {over}", ephemeral=True)
-        try:
-            if self.kind == "link":
-                r = await ppops.link_create(self.yen, self.target.get("passcode", ""))
-                ppops.record_spend(st, "link", self.yen, order_id=r.get("order_id", ""))
-                await ia.followup.send(f"✅ **{self.yen:,}円**の送金リンクを作りました。相手に送ってください：\n{r['link']}"
-                                       + ("\n（パスコードは別に伝えてください）" if self.target.get("passcode") else "")
-                                       + "\n受け取られなければ、「↩️ 送金リンクを取り消す」で戻せます。", ephemeral=True)
-                await _pp_tell(ia, f"送金リンクを作成 {self.yen:,}円")
-            elif self.kind == "send":
-                await ppops.send_money(self.target["external_id"], self.yen)
-                ppops.record_spend(st, "send", self.yen)
-                await ia.followup.send(f"✅ {self.target['name']} に **{self.yen:,}円** を送金しました。", ephemeral=True)
-                await _pp_tell(ia, f"{self.target['name']}（{self.target['term']}）に送金 {self.yen:,}円")
-            else:
-                await ppops.payout(self.target["id"], self.yen)
-                ppops.record_spend(st, "payout", self.yen)
-                await ia.followup.send(f"✅ {self.target['bank']} に **{self.yen:,}円** を出金しました（反映まで時間がかかることがあります）。",
-                                       ephemeral=True)
-                await _pp_tell(ia, f"{self.target['bank']} に出金 {self.yen:,}円")
-        except ppops.OpError as exc:
-            if exc.unsure:   # 通っているかもしれない → 今日の合計には数えておく（上限を超えて二重に出ないように）
-                ppops.record_spend(st, self.kind, self.yen)
-            await ia.followup.send(f"⚠️ {exc.message}", ephemeral=True)
-            await _pp_tell(ia, f"{'結果不明' if exc.unsure else '失敗'}（{self.kind} {self.yen:,}円）：{exc.message[:120]}")
+        from discord_free import opsreg
+        args = {"yen": str(self.yen)}
+        if self.kind == "link":
+            args["passcode"] = self.target.get("passcode", "")
+        elif self.kind == "send":
+            args.update(paypay_id=self.target["term"], name=self.target.get("name", ""))
+        r = await opsreg.call(ia.client, self.OPS[self.kind], args, who=ia.user.id, ticket=self.ticket)
+        await ia.followup.send(r["text"] if r["ok"] else "⚠️ " + r["text"], ephemeral=True)
 
     @discord.ui.button(label="やめる", style=discord.ButtonStyle.secondary)
     async def no(self, ia: discord.Interaction, _b):
@@ -1980,19 +1800,12 @@ class LinkConfirm(discord.ui.View):
             return await ia.response.send_message(DENIED, ephemeral=True)
         self.stop()
         await ia.response.edit_message(content="▶️ 実行しています…", view=None)
-        try:
-            if self.kind == "cancel":
-                info = await ppops.link_cancel(self.url)
-                if isinstance(info["amount"], int):
-                    ppops.undo_spend(ia.client.settings, "link", info["amount"], info.get("order_id", ""))
-                await ia.followup.send("✅ 送金リンクを取り消しました（お金はお店の残高に戻ります）。", ephemeral=True)
-                await _pp_tell(ia, f"送金リンクを取り消し {info['amount']}円")
-            else:
-                r = await ppops.link_accept(self.url, self.passcode)
-                await ia.followup.send(f"✅ {r['sender'] or '相手'} からの **{r['amount']:,}円** を受け取りました。", ephemeral=True)
-                await _pp_tell(ia, f"送金リンクを受け取り {r['amount']:,}円（{r['sender']}）")
-        except ppops.OpError as exc:
-            await ia.followup.send(f"⚠️ {exc.message}", ephemeral=True)
+        from discord_free import opsreg
+        if self.kind == "cancel":
+            r = await opsreg.call(ia.client, "pp_link_cancel", {"url": self.url}, who=ia.user.id)
+        else:
+            r = await opsreg.call(ia.client, "pp_link_accept", {"url": self.url, "passcode": self.passcode}, who=ia.user.id)
+        await ia.followup.send(r["text"] if r["ok"] else "⚠️ " + r["text"], ephemeral=True)
 
     @discord.ui.button(label="やめる", style=discord.ButtonStyle.secondary)
     async def no(self, ia: discord.Interaction, _b):
@@ -2021,16 +1834,8 @@ class LimitModal(AuthModal):
         self.add_item(self.day)
 
     async def on_submit(self, ia: discord.Interaction):
-        a, e1 = core.parse_value(str(self.once.value), 1, 1_000_000)
-        b, e2 = core.parse_value(str(self.day.value), 1, 1_000_000)
-        if e1 or e2 or a > b:
-            return await _send(ia, "⚠️ 1〜1,000,000 の数字で、1回の上限は1日の上限以下にしてください。")
-        ok, why = self.auth(ia)
-        if not ok:
-            return await _con_fail(ia, why)
-        ia.client.settings.set("pp_limits", {"once": a, "day": b})
-        await _send(ia, f"⚙️ 上限を 1回 {a:,}円・1日 {b:,}円 にしました。")
-        await _pp_tell(ia, f"上限を変更（1回 {a:,}円・1日 {b:,}円）")
+        await _run_op(ia, "pp_limits_set", {"once": str(self.once.value), "day": str(self.day.value)},
+                      pin=str(self.pin.value), code=str(self.code.value) if self.code else "")
 
 
 async def _pp_ops(ia):
@@ -2078,8 +1883,10 @@ class ScanCfgView(discord.ui.View):
         return cb
 
     async def _apply(self, ia, *, on=None, dry=None, msg: str):
-        ppops.set_scan(ia.client.settings, on=on, dry=dry)
-        await _pp_tell(ia, "支払いリンクの設定：" + msg)
+        from discord_free import opsreg
+        await opsreg.call(ia.client, "pp_scan_cfg", {"on": None if on is None else ("on" if on else "off"),
+                                                     "mode": None if dry is None else ("dry" if dry else "real")},
+                          who=ia.user.id, refresh_later=True)
         await ia.response.edit_message(content=None, embed=discord.Embed(
             title="🔀 支払いリンクの設定", description=scan_cfg_text(ia.client.settings), color=0x5865F2),
             view=ScanCfgView(ia.client.settings))
@@ -2131,14 +1938,16 @@ class ScanModal(AuthModal):
             body = ppops.scan_detail_text(info, header="🧪 **確認だけモードです（まだ払っていません）**")
             return await _send(ia, body + "\n\nこの内容で良ければ「🔀 支払いリンクの設定」で「本番」にして、もう一度どうぞ。",
                                title="🧪 支払いリンクの中身（確認だけ）")
+        from discord_free import opsreg
         body = ppops.scan_detail_text(info, header="⚠️ この内容で支払います。**すぐに支払われ、取り消せません。**")
-        await _send(ia, body + "\n\nよろしいですか？", title="💠 支払いの確認", view=ScanConfirm(info))
+        await _send(ia, body + "\n\nよろしいですか？", title="💠 支払いの確認",
+                    view=ScanConfirm(info, opsreg.grant(ia.user.id, "pp_scan_pay")))
 
 
 class ScanConfirm(discord.ui.View):
-    def __init__(self, info: dict):
+    def __init__(self, info: dict, ticket: str = ""):
         super().__init__(timeout=180)
-        self.info = info
+        self.info, self.ticket = info, ticket
 
     @discord.ui.button(label="支払う", style=discord.ButtonStyle.danger)
     async def go(self, ia: discord.Interaction, _b):
@@ -2146,7 +1955,7 @@ class ScanConfirm(discord.ui.View):
             return await ia.response.send_message(DENIED, ephemeral=True)
         self.stop()
         await ia.response.edit_message(content="▶️ 支払っています…", view=None)
-        await _scan_execute(ia, self.info, agree=False)
+        await _scan_execute(ia, self.info, agree=False, ticket=self.ticket)
 
     @discord.ui.button(label="やめる", style=discord.ButtonStyle.secondary)
     async def no(self, ia: discord.Interaction, _b):
@@ -2157,9 +1966,9 @@ class ScanConfirm(discord.ui.View):
 class ScanAgree(discord.ui.View):
     """S9999（ハーフシート）で『同じような支払い』等の確認が出たとき、同意して払い直す。"""
 
-    def __init__(self, info: dict):
+    def __init__(self, info: dict, ticket: str = ""):
         super().__init__(timeout=180)
-        self.info = info
+        self.info, self.ticket = info, ticket
 
     @discord.ui.button(label="同意して払う", style=discord.ButtonStyle.danger)
     async def go(self, ia: discord.Interaction, _b):
@@ -2167,7 +1976,7 @@ class ScanAgree(discord.ui.View):
             return await ia.response.send_message(DENIED, ephemeral=True)
         self.stop()
         await ia.response.edit_message(content="▶️ 同意して支払っています…", view=None)
-        await _scan_execute(ia, self.info, agree=True)
+        await _scan_execute(ia, self.info, agree=True, ticket=self.ticket)
 
     @discord.ui.button(label="やめる", style=discord.ButtonStyle.secondary)
     async def no(self, ia: discord.Interaction, _b):
@@ -2175,35 +1984,24 @@ class ScanAgree(discord.ui.View):
         await ia.response.edit_message(content="やめました。", view=None)
 
 
-async def _scan_execute(ia, info: dict, agree: bool) -> None:
-    """支払いリンクの支払いを実行して、結果を返す。S9999（ハーフシート）は中身を見せ、同意で再試行できるときはボタンを出す。"""
-    st = ia.client.settings
-    yen = int(info["amount"])
-    over = ppops.scan_guard(st, yen)   # 確認のあいだに設定（オフ等）が変わっているかもしれないので、もう一度
-    if over:
-        return await ia.followup.send(f"⛔ {over}", ephemeral=True)
-    store = info.get("store") or "お店"
-    try:
-        r = await ppops.scan_pay(info, agree=agree)
-        await ia.followup.send(f"✅ **{r['merchant_name'] or store}** に **{r['amount']:,}円** を支払いました。"
-                               + ("（追加確認に同意）" if agree else "")
-                               + (f"\n取引番号 `{r['order_id']}`" if r.get("order_id") else "")
-                               + (f"\n🔙 購入後の戻り先：{r['return_url']}" if r.get("return_url") else ""), ephemeral=True)
-        await _pp_tell(ia, f"支払いリンクで支払い {r['amount']:,}円（{r['merchant_name'] or store}）" + ("／追加確認に同意" if agree else ""))
-    except ppops.HalfSheetError as hs:
-        if hs.can_agree:
-            tail = "\n\n『同じような支払い』等の確認のようです。下の「同意して払う」で、もう一度試せます（まだ支払われていません）。"
-            view = ScanAgree(info)
-        else:
-            tail = "\n\n同意して進める種類の確認ではなく、PayPay 側が断っています。残高・時間をおいての再試行を確かめてください。"
-            view = None
+async def _scan_execute(ia, info: dict, agree: bool, ticket: str = "") -> None:
+    """支払いリンクの支払いを、操作の台帳（pp_scan_pay）で実行して結果を返す。
+    S9999（ハーフシート）で同意すれば通りそうなときは、同じ人にだけ使える新しい通行券で「同意して払う」を出す。"""
+    from discord_free import opsreg
+    r = await opsreg.call(ia.client, "pp_scan_pay", {"url": info.get("resolved_url") or "", "yen": str(int(info["amount"])),
+                                                     "agree": "yes" if agree else "no"}, who=ia.user.id, ticket=ticket)
+    if r["ok"]:
+        return await ia.followup.send(r["text"][:1900], ephemeral=True)
+    d = r.get("data") or {}
+    if d.get("half"):
         try:   # 中身を Mac のログに残す（リポジトリ外。次に同じことが起きたとき、何を求められたかを確かめられる）
-            print("pp scan halfsheet:", json.dumps(hs.raw, ensure_ascii=False)[:3000], flush=True)
+            print("pp scan halfsheet:", json.dumps(d.get("raw"), ensure_ascii=False)[:3000], flush=True)
         except Exception:  # noqa: BLE001
             pass
-        kw = {"view": view} if view is not None else {}   # view=None は discord.py が受け付けない
-        await ia.followup.send(("⚠️ " + hs.message + hs.detail + tail)[:1900], ephemeral=True, **kw)
-        await _pp_tell(ia, f"支払いリンク：S9999ハーフシートで保留 {yen:,}円" + ("（同意後も保留）" if agree else ""))
-    except ppops.OpError as exc:
-        await ia.followup.send(f"⚠️ {exc.message}", ephemeral=True)
-        await _pp_tell(ia, f"{'結果不明' if exc.unsure else '失敗'}（支払いリンク {yen:,}円）：{exc.message[:120]}")
+    if d.get("can_agree") and not agree:
+        tail = "\n\n『同じような支払い』等の確認のようです。下の「同意して払う」で、もう一度試せます（まだ支払われていません）。"
+        return await ia.followup.send(("⚠️ " + r["text"] + tail)[:1900], ephemeral=True,
+                                      view=ScanAgree(info, opsreg.grant(ia.user.id, "pp_scan_pay")))
+    if d.get("half"):
+        r["text"] += "\n\n同意して進める種類の確認ではなく、PayPay 側が断っています。残高・時間をおいての再試行を確かめてください。"
+    await ia.followup.send(("⚠️ " + r["text"])[:1900], ephemeral=True)
