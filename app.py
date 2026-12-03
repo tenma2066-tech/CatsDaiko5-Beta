@@ -2033,6 +2033,17 @@ def mac_heartbeat():
     return jsonify(mac_watch.heartbeat(data if isinstance(data, dict) else {}))
 
 
+@app.post("/api/mac/term")
+def mac_term():
+    """Mac のターミナル（管理画面の 🖥 ターミナル）の中継。term_link.py。"""
+    bad = _mac_auth()
+    if bad:
+        return bad
+    data = request.get_json(silent=True) or {}
+    import term_link
+    return jsonify(term_link.mac_exchange(data if isinstance(data, dict) else {}))
+
+
 @app.post("/api/mac/backup")
 def mac_backup():
     bad = _mac_auth()

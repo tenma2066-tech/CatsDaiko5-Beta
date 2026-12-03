@@ -286,6 +286,15 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-12-03（VPS：管理画面に本物に近いターミナル /admin/term）
+- 依頼「VPS でもっと忠実なコンソールを」（Chrome Remote Desktop は Mac の画面での許可が要るため見送り）。
+- Mac 側（discord-free の `discord_free/webterm.py`）が本物の端末（pty・xterm-256color・画面の大きさ）でログインシェルを動かし、
+  開いているあいだだけ `/api/mac/term` へ短い間隔で出力を送る。VPS（`term_link.py`）はメモリだけで中継し（ディスクに書かない・量に上限）、
+  ブラウザは xterm.js（`static/vendor/xterm/`・npm の integrity を確認して同梱・MIT）で描く。入力が来れば Mac への応答をすぐ返す（long-poll）。
+- 開くのは Mac の台帳の `con_web_open`（遠隔操作と同じ二段構え）。15分さわらなければ Mac が閉じる。閉じるボタンあり。iPhone 用のキー（Esc・Tab・Ctrl・矢印・^C など）。
+- ブラウザの入口は管理者のログイン＋合言葉（X-CSRF ヘッダー）。Mac の入口は MAC_LINK_TOKEN。gunicorn のスレッドを 4→8（待ち合わせのため）。
+- 主なファイル：`term_link.py`・`admin_v2.py`・`app.py`（/api/mac/term）・`templates/admin_term.html`・`static/term.js`・`static/vendor/xterm/`・`Dockerfile`・`test_admin_term.py`。
+
 ### 2026-12-02（VPS：古い管理画面を全部削除し、新しい管理画面を /admin に）
 - オーナーが /admin2 を試して OK → 2回目。古い管理メニューを全部削除した：`templates/admin.html`・`static/admin.js`・
   `/admin` の約60の操作（`_admin_post`・`_admin_page`）・`/admin/api/*`（health・log・order・orders・paypay/overview・sales・sales.csv）と、

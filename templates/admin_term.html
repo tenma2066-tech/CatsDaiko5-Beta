@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>ターミナル｜{{ shop }}</title>
+<link rel="stylesheet" href="/static/vendor/xterm/xterm.css">
+<style>
+:root{--ink:#1f2328;--sub:#59636e;--line:#d1d9e0;--bg:#f6f8fa;--pri:#1f6feb;--ok:#1a7f37;--ng:#cf222e;--warn:#9a6700}
+*{box-sizing:border-box}body{margin:0;font:15px/1.5 -apple-system,BlinkMacSystemFont,"Hiragino Sans",sans-serif;color:var(--ink);background:var(--bg)}
+header{background:#24292f;color:#fff;padding:8px 12px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+header a{color:#fff}.wrap{max-width:1100px;margin:0 auto;padding:8px}
+.card{background:#fff;border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:8px}
+.sub{color:var(--sub);font-size:13px}.ok{color:var(--ok)}.ng{color:var(--ng)}.warn{color:var(--warn)}
+label{display:block;font-size:13px;color:var(--sub);margin-top:6px}
+input{width:100%;font:inherit;padding:8px;border:1px solid var(--line);border-radius:8px}
+.btn{font:inherit;padding:8px 14px;border-radius:8px;border:1px solid var(--line);background:#fff;cursor:pointer}
+.btn.pri{background:var(--pri);color:#fff;border-color:var(--pri)}.btn.ng{background:var(--ng);color:#fff;border-color:var(--ng)}
+#term{height:62vh;min-height:280px;background:#1e1e1e;border-radius:8px;padding:4px;overflow:hidden}
+.keys{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.keys button{font:14px Menlo,monospace;min-width:44px;padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:#fff}
+.keys button.on{background:var(--pri);color:#fff}
+.msg{background:#fff8c5;border:1px solid #d4a72c;border-radius:8px;padding:8px 10px;margin-bottom:8px;white-space:pre-wrap}
+.hide{display:none}
+</style></head><body>
+<header><b>🖥 Mac のターミナル</b><a href="{{ base }}">← 管理画面</a></header>
+<div class="wrap">
+{% if msg %}<div class="msg">{{ msg }}</div>{% endif %}
+<div class="card"><span id="tstatus" class="sub">
+{% if term.alive %}🟢 開いています{% elif mac.alive and mac.on %}⚪ 閉じています（下で開けます）{% elif mac.alive %}🟡 Mac とこの画面のつながりがオフです（Discord の「🛡 サーバー」でオン）{% else %}🔴 Mac から連絡がありません{% endif %}
+</span>{% if cmd and cmd.status != "done" %}<div class="sub warn">⏳ Mac に「開く」を頼みました。届くまで最大1分ほどかかります。</div>
+{% elif cmd and not cmd.ok %}<div class="sub ng">⚠️ {{ cmd.result }}</div>{% endif %}</div>
+
+<form id="openform" method="post" action="{{ base }}" class="card {{ 'hide' if term.alive }}">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="term_open">
+<input type="hidden" name="rows" id="orows" value="30"><input type="hidden" name="cols" id="ocols" value="100">
+<b>ターミナルを開く</b><div class="sub">遠隔操作と同じ二段構えです。15分さわらなければ自動で閉じます。打った文字・画面の中身は保存しません。</div>
+<label>遠隔操作の暗証番号</label><input name="pin" type="password" autocomplete="off" required>
+<label>iPhone の6桁</label><input name="code" inputmode="numeric" maxlength="7" autocomplete="one-time-code" required>
+<button class="btn pri" style="margin-top:8px;width:100%">開く</button></form>
+
+<div id="term"></div>
+<div class="keys" id="keys">
+<button data-k="esc">Esc</button><button data-k="tab">Tab</button><button data-k="ctrl" id="ctrlkey">Ctrl</button>
+<button data-k="up">↑</button><button data-k="down">↓</button><button data-k="left">←</button><button data-k="right">→</button>
+<button data-k="cc">^C</button><button data-k="cd">^D</button><button data-k="cz">^Z</button>
+<button data-t="|">|</button><button data-t="~">~</button><button data-t="/">/</button><button data-t="-">-</button>
+<button data-t="&quot;">"</button><button data-t="'">'</button><button data-t="$">$</button>
+</div>
+<button class="btn ng" id="closebtn" style="width:100%">⏹ ターミナルを閉じる</button>
+<div id="termcfg" data-base="{{ base }}" data-csrf="{{ csrf }}"></div>
+</div>
+<script src="/static/vendor/xterm/xterm.js"></script>
+<script src="/static/vendor/xterm/addon-fit.js"></script>
+<script src="/static/term.js?v=1"></script>
+</body></html>

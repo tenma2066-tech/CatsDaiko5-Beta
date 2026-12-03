@@ -17,6 +17,8 @@ import time
 
 from flask import Blueprint, Response, jsonify, redirect, render_template, request, session
 
+import term_link
+
 import admin_2fa
 import admin_link
 import site_config
@@ -124,6 +126,19 @@ def post():
     if action == "logout":
         A._admin_logout()
         return redirect(BASE)
+    if action == "term_open":   # 🖥 ターミナルを開く（Mac の台帳の con_web_open・二段構え）
+        def num(k, d, lo, hi):
+            try:
+                return str(max(lo, min(int(request.form.get(k) or d), hi)))
+            except ValueError:
+                return str(d)
+        cid, err = admin_link.enqueue("con_web_open", {"rows": num("rows", 30, 5, 200), "cols": num("cols", 100, 20, 400)},
+                                      request.form.get("pin", ""), request.form.get("code", ""))
+        if err:
+            _flash("⚠️ " + err)
+        else:
+            A._audit("admin_op", "con_web_open", "ターミナルを開くよう Mac に頼みました")
+        return redirect(f"{BASE}/term" + (f"?cmd={cid}" if cid else ""))
     if action == "op":
         op = request.form.get("op", "")
         args = {k[4:]: v for k, v in request.form.items() if k.startswith("arg_")}
@@ -187,3 +202,72 @@ def sales_csv():
     name = "uriage_" + datetime.datetime.now(JST).strftime("%Y%m%d") + ".csv"
     return Response("﻿" + buf.getvalue(), mimetype="text/csv",
                     headers={"Content-Disposition": f"attachment; filename={name}", "Cache-Control": "no-store"})
+
+
+# ---------------------------------------------------------------- 🖥 ターミナル（term_link.py・static/term.js）
+def _term_guard():
+    """管理者のログイン＋合言葉（CSRF。ヘッダー X-CSRF）。だめならエラーの応答。"""
+    if not _A()._is_admin():
+        return jsonify(error="管理者モードが必要です。"), 403
+    if request.method == "POST" and not hmac.compare_digest(request.headers.get("X-CSRF", "").encode(), _csrf().encode()):
+        return jsonify(error="不正なリクエストです。"), 403
+    return None
+
+
+@bp.get(BASE + "/term")
+def term_page():
+    if not _A()._is_admin():
+        return redirect(BASE)
+    msg = session.pop("admin2_flash", "")
+    cid = request.args.get("cmd", "")
+    return render_template("admin_term.html", csrf=_csrf(), base=BASE, shop=site_config.SHOP_NAME, msg=msg,
+                           mac=admin_link.mac_state(), term=term_link.status(), cmd=admin_link.command(cid) if cid else None)
+
+
+@bp.get(BASE + "/api/term")
+def term_poll():
+    bad = _term_guard()
+    if bad:
+        return bad
+    try:
+        since = int(request.args.get("since", "0"))
+    except ValueError:
+        since = 0
+    r = term_link.browser_poll(since)
+    resp = jsonify(r)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@bp.post(BASE + "/api/term/in")
+def term_in():
+    bad = _term_guard()
+    if bad:
+        return bad
+    data = (request.get_json(silent=True) or {}).get("data", "")
+    if not isinstance(data, str):
+        return jsonify(ok=False), 400
+    return jsonify(ok=term_link.browser_input(data.encode("utf-8")))
+
+
+@bp.post(BASE + "/api/term/resize")
+def term_resize():
+    bad = _term_guard()
+    if bad:
+        return bad
+    j = request.get_json(silent=True) or {}
+    try:
+        term_link.browser_resize(int(j.get("rows")), int(j.get("cols")))
+    except (TypeError, ValueError):
+        return jsonify(ok=False), 400
+    return jsonify(ok=True)
+
+
+@bp.post(BASE + "/api/term/close")
+def term_close():
+    bad = _term_guard()
+    if bad:
+        return bad
+    term_link.browser_close()
+    _A()._audit("admin_op", "con_web_close", "ターミナルを閉じました")
+    return jsonify(ok=True)
