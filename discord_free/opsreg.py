@@ -804,6 +804,7 @@ async def _pp_limits_set(bot, a):
 
 @op("pp_scan_pay", "💠 支払いリンク・請求リンクで払う", "paypay", "money",
     args=(Arg("url", "支払いリンク", max_len=600), Arg("yen", "払う金額（確認した金額。違えば払わない）", "int", lo=1, hi=10000000),
+          Arg("check", "確認コード（「中身を見る」で出る。支払い先と金額の照合用）", max_len=20),
           Arg("agree", "『同じような支払い』の確認に同意", "choice", choices=(("no", "しない"), ("yes", "同意する")), required=False)))
 async def _pp_scan_pay(bot, a):
     from discord_free import ppops
@@ -814,6 +815,10 @@ async def _pp_scan_pay(bot, a):
     yen = int(info["amount"])
     if yen != int(a["yen"]):
         raise Fail(f"金額が変わっています（確認 {int(a['yen']):,}円 → いま {yen:,}円）。払っていません。もう一度中身を確かめてください。")
+    fp = ppops.scan_fingerprint(info)   # 払う直前に読み直した支払い先・金額が、確認したものと同じか（セキュリティ修正5）
+    if not fp or fp != str(a.get("check") or "").strip():
+        raise Fail("支払い先か金額が、確認したときと違うか、照合できません。払っていません。"
+                   "もう一度「中身を見る」で確かめてから、やり直してください。")
     over = ppops.scan_guard(bot.settings, yen)
     if over:
         raise Fail(over)

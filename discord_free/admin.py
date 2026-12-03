@@ -2114,6 +2114,7 @@ async def _scan_execute(ia, info: dict, agree: bool, ticket: str = "") -> None:
     S9999（ハーフシート）で同意すれば通りそうなときは、同じ人にだけ使える新しい通行券で「同意して払う」を出す。"""
     from discord_free import opsreg
     r = await opsreg.call(ia.client, "pp_scan_pay", {"url": info.get("resolved_url") or "", "yen": str(int(info["amount"])),
+                                                     "check": ppops.scan_fingerprint(info),   # 確認した支払い先・金額にひもづける
                                                      "agree": "yes" if agree else "no"}, who=ia.user.id, ticket=ticket)
     if r["ok"]:
         return await ia.followup.send(r["text"][:1900], ephemeral=True)

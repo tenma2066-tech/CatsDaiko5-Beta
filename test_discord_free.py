@@ -2791,23 +2791,23 @@ class OpsRegistry(unittest.TestCase):
         pay = AsyncMock(return_value={"order_id": "OR", "status": "COMPLETED", "amount": 1200, "merchant_name": "店", "return_url": ""})
         with patch.object(ppops, "scan_info", AsyncMock(return_value=info)), patch.object(ppops, "scan_pay", pay), \
                 patch("discord_free.console.audit"):
-            r = asyncio.run(R.call(bot, "pp_scan_pay", {"url": info["resolved_url"], "yen": "1000"}, who=7,
+            r = asyncio.run(R.call(bot, "pp_scan_pay", {"url": info["resolved_url"], "yen": "1000", "check": ppops.scan_fingerprint(info)}, who=7,
                                    ticket=R.grant(7, "pp_scan_pay")))
             self.assertFalse(r["ok"])
             self.assertIn("金額が変わっています", r["text"])                    # 確認した金額と違えば払わない
             pay.assert_not_awaited()
             ppops.set_scan(self.st, dry=True)
-            r = asyncio.run(R.call(bot, "pp_scan_pay", {"url": info["resolved_url"], "yen": "1200"}, who=7,
+            r = asyncio.run(R.call(bot, "pp_scan_pay", {"url": info["resolved_url"], "yen": "1200", "check": ppops.scan_fingerprint(info)}, who=7,
                                    ticket=R.grant(7, "pp_scan_pay")))
             self.assertIn("確認だけ", r["text"])                                # 確認だけモードでは払わない
             pay.assert_not_awaited()
             ppops.set_scan(self.st, dry=False)
-            r = asyncio.run(R.call(bot, "pp_scan_pay", {"url": info["resolved_url"], "yen": "1200"}, who=7,
+            r = asyncio.run(R.call(bot, "pp_scan_pay", {"url": info["resolved_url"], "yen": "1200", "check": ppops.scan_fingerprint(info)}, who=7,
                                    ticket=R.grant(7, "pp_scan_pay")))
             self.assertTrue(r["ok"])
             pay.assert_awaited_once()
             pay.side_effect = ppops.HalfSheetError("確認が要ります", detail="", can_agree=True, raw={"x": 1})
-            r = asyncio.run(R.call(bot, "pp_scan_pay", {"url": info["resolved_url"], "yen": "1200"}, who=7,
+            r = asyncio.run(R.call(bot, "pp_scan_pay", {"url": info["resolved_url"], "yen": "1200", "check": ppops.scan_fingerprint(info)}, who=7,
                                    ticket=R.grant(7, "pp_scan_pay")))
         self.assertFalse(r["ok"])
         self.assertEqual((r["data"]["half"], r["data"]["can_agree"]), (True, True))   # 画面が「同意して払う」を出せる
@@ -3386,6 +3386,85 @@ class VpsNoDoubleRun(unittest.TestCase):
         rec = V._finish("c3", "done", True, "⌨️", "✅ 結果\n```\npassword=hunter2\n```")
         self.assertNotIn("hunter2", rec["text"])
         self.assertNotIn("hunter2", open(V._journal_path(), encoding="utf-8").read())
+
+
+class ScanPayBinding(unittest.TestCase):
+    """セキュリティ修正5：確認した支払い先・金額（確認コード）と、払う直前に読み直した中身が同じときだけ払う。"""
+
+    def setUp(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from discord_free import console as C
+        from discord_free import ppops
+        from discord_free import support as S
+        self.st = S.Settings(os.path.join(tempfile.mkdtemp(), "s.json"))
+        C.set_pin(self.st, "tn-shop-2026")
+        self.secret = C.totp_begin(self.st)
+        C.totp_activate(self.st, C.totp_code(self.secret, int(time.time() // 30)))
+        ppops.set_scan(self.st, on=True, dry=False)
+        self.bot = SimpleNamespace(settings=self.st, notify=AsyncMock(), dm=AsyncMock(), cfg=SimpleNamespace(owners={OWNER}),
+                                   refresh_panels=AsyncMock())
+        self.store = {"amount": 1200, "merchant_id": "M1", "merchant_order_id": "MO1", "code": "C", "payment_method_id": "P",
+                      "store": "店", "store_id": "", "sticker_id": "", "resolved_url": "https://qr.paypay.ne.jp/AAAAAAA"}
+        self.p2p = {"kind": "p2p", "amount": 800, "receiver_id": "EXT-1", "store": "すずき", "resolved_url": "https://qr.paypay.ne.jp/p2p01_X"}
+
+    def _pay(self, confirmed, now_info, agree="no", via="discord"):
+        import asyncio
+        from unittest.mock import AsyncMock
+
+        from discord_free import console as C
+        from discord_free import opsreg as R
+        from discord_free import ppops as O
+        pay = AsyncMock(return_value={"order_id": "OR", "status": "", "amount": now_info["amount"], "merchant_name": "", "return_url": ""})
+        kw = {"ticket": R.grant(7, "pp_scan_pay")} if via == "discord" else \
+            {"pin": "tn-shop-2026", "code": C.totp_code(self.secret, int(time.time() // 30) + 1)}
+        with patch.object(O, "scan_info", AsyncMock(return_value=dict(now_info))), patch.object(O, "scan_pay", pay), \
+                patch("discord_free.console.audit"):
+            r = asyncio.run(R.call(self.bot, "pp_scan_pay", {"url": confirmed["resolved_url"], "yen": str(confirmed["amount"]),
+                                                             "check": O.scan_fingerprint(confirmed), "agree": agree}, who=7, via=via, **kw))
+        return r, pay
+
+    def test_same_target_pays(self):
+        r, pay = self._pay(self.store, self.store)
+        self.assertTrue(r["ok"])
+        pay.assert_awaited_once()
+        r, pay = self._pay(self.p2p, self.p2p, agree="yes")                       # 追加の同意の経路も同じ照合
+        self.assertTrue(r["ok"])
+
+    def test_changed_target_is_refused(self):
+        other_order = {**self.store, "merchant_order_id": "MO2"}                  # 金額は同じでも、注文が違う
+        other_shop = {**self.store, "merchant_id": "M9"}
+        other_person = {**self.p2p, "receiver_id": "EXT-9"}
+        for confirmed, now in ((self.store, other_order), (self.store, other_shop), (self.p2p, other_person)):
+            r, pay = self._pay(confirmed, now)
+            self.assertFalse(r["ok"])
+            self.assertIn("確認したときと違う", r["text"])
+            pay.assert_not_awaited()
+
+    def test_unidentifiable_or_missing_check_is_refused(self):
+        import asyncio
+
+        from discord_free import opsreg as R
+        from discord_free import ppops as O
+        no_id = {**self.store, "merchant_order_id": ""}
+        self.assertEqual(O.scan_fingerprint(no_id), "")                          # 照合できない
+        r, pay = self._pay(no_id, no_id)
+        self.assertFalse(r["ok"])
+        pay.assert_not_awaited()
+        with patch("discord_free.console.audit"):
+            r = asyncio.run(R.call(self.bot, "pp_scan_pay", {"url": "https://qr.paypay.ne.jp/AAAAAAA", "yen": "1200"},
+                                   who=7, ticket=R.grant(7, "pp_scan_pay")))
+        self.assertFalse(r["ok"])                                                 # 確認コードが無ければ受け付けない
+        self.assertIn("確認コード", r["text"])
+
+    def test_vps_needs_check_too_and_detail_shows_it(self):
+        from discord_free import ppops as O
+        r, pay = self._pay(self.store, self.store, via="vps")
+        self.assertTrue(r["ok"])                                                  # VPS も確認コードつきなら払える
+        r, pay = self._pay(self.store, {**self.store, "merchant_id": "M9"}, via="vps")
+        self.assertFalse(r["ok"])
+        self.assertIn(O.scan_fingerprint(self.store), O.scan_detail_text(self.store))   # 確認の画面に確認コードを出す
 
 
 class NyankoFlow(unittest.TestCase):

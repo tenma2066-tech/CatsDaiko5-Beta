@@ -579,6 +579,24 @@ def _p2p_info(uci: dict, pm: dict, code: str, chain: list, via: str, code_type: 
             "merchant_id": "", "merchant_order_id": "", "code": "", "payment_method_id": "", "store_id": "", "sticker_id": ""}
 
 
+def scan_fingerprint(info: dict) -> str:
+    """確認コード（2026-12-03 セキュリティ修正5）：確認した支払い先と金額を表す、変わらない短い値。
+    お店：加盟店ID＋お店の注文番号＋金額／個人の請求リンク：受取人の ID＋金額。どれかが読めなければ ""（＝照合できない・払わない）。"""
+    import hashlib
+    amount = info.get("amount")
+    if not isinstance(amount, int) or amount <= 0:
+        return ""
+    if info.get("kind") == "p2p":
+        if not info.get("receiver_id"):
+            return ""
+        key = f"v1|p2p|{info['receiver_id']}|{amount}"
+    else:
+        if not (info.get("merchant_id") and info.get("merchant_order_id")):
+            return ""
+        key = f"v1|store|{info['merchant_id']}|{info['merchant_order_id']}|{amount}"
+    return hashlib.sha256(key.encode()).hexdigest()[:10]
+
+
 def scan_detail_text(info: dict, *, header: str = "") -> str:
     """支払いリンクの中身を、分かる限り詳しく1枚に。確認（払う前）と、払ったあとの両方で使う。"""
     def short(u: str, n: int = 90) -> str:
@@ -616,6 +634,9 @@ def scan_detail_text(info: dict, *, header: str = "") -> str:
                      + (f"　店舗ID：`{info['store_id']}`" if info.get("store_id") else ""))
         lines.append(f"🧩 注文番号：`{info.get('merchant_order_id') or '—'}`")
         lines.append(f"🔑 コード：`{info.get('code') or '—'}`")
+    fp = scan_fingerprint(info)
+    lines.append(f"🔒 確認コード：`{fp}`（払うときに、この中身と同じか照合します）" if fp
+                 else "🔒 確認コード：作れません（支払い先を特定できないので、払えません）")
     lines.append(f"🔗 支払いリンク：{short(info.get('resolved_url'))}")   # 払う対象のQRリンク（戻り先ではない）
     chain = info.get("chain") or []
     if chain:   # 貼ったリンクが別URLから辿り着いた場合の経路（戻り先ではなく、払う前の解決の道のり）
