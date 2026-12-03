@@ -154,6 +154,40 @@ async def keep_list(guild, owner_ids) -> list:
     return await owner_members(guild, owner_ids) + bot_roles(guild)
 
 
+async def allow_bots(guild, verified_role=None, skip_ids=()) -> int:
+    """すでに締めてあるチャンネルに、ボットのロールの例外だけを足す。**だれかから隠す・書き込みを止める変更は一切しない**。
+    対象は、こちらが締めたと分かるチャンネルだけ：
+      - 認証で隠した：@everyone が「見えない」かつ「認証済み」ロールが「見える」
+      - 公開チャンネルの書き込み禁止：@everyone が「書けない」かつ だれでも（または認証済みなら）見える
+    管理者だけのチャンネル（認証済みロールにも見せていない）には、ボットを入れない。戻り値は変えたチャンネルの数。
+    （2026-12-03：起動時に gate_all をかけ直したため、認証チャンネルまで隠れた事故の作り直し）"""
+    roles = bot_roles(guild)
+    if not roles:
+        return 0
+    n = 0
+    for ch in guild.channels:
+        if not _gateable(ch) or ch.id in skip_ids:
+            continue
+        ev = ch.overwrites_for(guild.default_role)
+        gated = (verified_role is not None and ev.view_channel is False
+                 and ch.overwrites_for(verified_role).view_channel is True)
+        locked = ev.send_messages is False and (ev.view_channel is not False or gated)
+        if not (gated or locked):
+            continue
+        changed = False
+        for r in roles:
+            cur = ch.overwrites_for(r)
+            if cur.view_channel is not True or cur.send_messages is not True:
+                cur.update(**ALLOW_FIELDS)
+                try:
+                    await ch.set_permissions(r, overwrite=cur, reason="TN SHOP: 締めたチャンネルでもボットは通す")
+                    changed = True
+                except discord.HTTPException:
+                    pass
+        n += int(changed)
+    return n
+
+
 async def lock_all(guild, owner_ids=(), skip_ids=(), verified_role=None, thread_ids=()) -> tuple[int, int, list[str]]:
     """全公開チャンネルを書き込み禁止に。戻り値 (変えた数, もともと禁止の数, 失敗したチャンネル名)。"""
     changed = same = 0

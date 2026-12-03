@@ -2699,15 +2699,12 @@ class FreeBot(discord.Client):
                 await self.open_for_bots(guild, "起動時の確認")
 
     async def open_for_bots(self, guild, why: str = "") -> None:
-        """書き込み禁止・認証の隠しをかけたチャンネルに、ボットのロールの例外を足す（もう足してあれば何もしない）。"""
+        """書き込み禁止・認証の隠しをかけたチャンネルに、ボットのロールの例外だけを足す（もう足してあれば何もしない）。
+        ※ ここでは lock_all・gate_all を呼ばない（だれかから隠す・止める変更は、管理パネルのボタンを押したときだけ）。"""
         try:
-            if self.settings.get("lock_public"):
-                await support.lock_all(guild, self.cfg.owners, self.tickets.ids(), self.verified_role(guild),
-                                       thread_ids={c for c, _m, k in self.panels.all() if k == "ai"})
             role = guild.get_role(int(self.settings.get("verify_role") or 0))
-            if self.settings.get("verify_gate") and role is not None:
-                await support.gate_all(guild, role, self.cfg.owners, self.verify_channels() | self.tickets.ids())
-            log.warning("free: 締めたチャンネルでボットを通すようにしました（%s）", why or "起動時")
+            n = await support.allow_bots(guild, role, self.tickets.ids())
+            log.warning("free: 締めたチャンネルでボットを通す例外を確かめました（%s・%d件を変更）", why or "起動時", n)
         except discord.HTTPException:
             log.exception("free: open for bots failed")
 

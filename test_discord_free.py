@@ -409,6 +409,45 @@ class BotsPassLockedChannels(unittest.TestCase):
             self.assertNotIn(51, ch2.ow)
         asyncio.run(run())
 
+    def test_allow_bots_never_hides_or_locks(self):
+        """起動時・ボットが入ったときの自動の処理は、ボットの例外を足すだけ。だれかから隠す・止める変更はしない（2026-12-03 の事故）。"""
+        import asyncio
+        from types import SimpleNamespace
+
+        import discord
+
+        from discord_free import support
+
+        class Ch:
+            def __init__(self, cid, ow):
+                self.id, self.ow = cid, {k: dict(v) for k, v in ow.items()}
+
+            def overwrites_for(self, t):
+                return discord.PermissionOverwrite(**self.ow.get(t.id, {}))
+
+            async def set_permissions(self, t, overwrite, reason=None):
+                self.ow[t.id] = dict((k, v) for k, v in overwrite if v is not None)
+
+        everyone, verified = SimpleNamespace(id=1), SimpleNamespace(id=9)
+        bot_role = SimpleNamespace(id=50, is_bot_managed=lambda: True)
+        verify_ch = Ch(10, {})                                                   # 認証チャンネル：だれでも見える・書ける
+        gated = Ch(11, {1: {"view_channel": False}, 9: {"view_channel": True}})  # 認証で隠したチャンネル
+        locked = Ch(12, {1: {"send_messages": False}})                          # 公開・書き込み禁止
+        admin_only = Ch(13, {1: {"view_channel": False}})                       # 管理者だけ（認証済みにも見せていない）
+        guild = SimpleNamespace(default_role=everyone, roles=[bot_role], channels=[verify_ch, gated, locked, admin_only])
+        before = {c.id: dict(c.ow.get(1, {})) for c in guild.channels}
+
+        async def run():
+            n = await support.allow_bots(guild, verified, skip_ids=())
+            self.assertEqual(n, 2)
+            self.assertEqual({c.id: dict(c.ow.get(1, {})) for c in guild.channels}, before)   # @everyone は一切変えない
+            self.assertTrue(gated.overwrites_for(bot_role).view_channel)
+            self.assertTrue(locked.overwrites_for(bot_role).send_messages)
+            self.assertNotIn(50, verify_ch.ow)                                   # 締めていないチャンネルは触らない
+            self.assertNotIn(50, admin_only.ow)                                  # 管理者だけのチャンネルにボットを入れない
+            self.assertEqual(await support.allow_bots(guild, verified, skip_ids=()), 0)   # 2回目は何も変えない
+        asyncio.run(run())
+
     def test_new_bot_role_triggers_open(self):
         import asyncio
         from types import SimpleNamespace
