@@ -1468,7 +1468,7 @@ class FreeBot(discord.Client):
         lines = text.split("\n") if text.strip() not in shell.SPECIAL else [text]
         for line in lines:
             self.console.write(shell.to_input(line))
-        admin.console.audit(ia.user.id, "入力：" + (text[:200] or "（Enter）"))
+        admin.console.audit(ia.user.id, f"入力（{len(text)}文字・中身は記録しない）" if text.strip() else "入力（Enter）")
         await ia.response.defer()   # 返事のメッセージは出さない（画面がそのまま動く）
 
     async def console_pump(self) -> None:
@@ -2672,7 +2672,7 @@ class FreeBot(discord.Client):
                 return
             self.console.write(shell.to_input(message.content))   # コンソールのチャンネルに打った文字 → シェルへ
             self.screen.pushed_down = True                          # 画面を一番下に出し直す（打った文字の下に結果が来る）
-            admin.console.audit(message.author.id, "入力：" + message.content[:200])
+            admin.console.audit(message.author.id, f"入力（{len(message.content)}文字・中身は記録しない）")
             try:
                 await message.add_reaction("⌨️")
             except discord.HTTPException:

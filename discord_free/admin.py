@@ -11,13 +11,15 @@
 from __future__ import annotations
 
 import asyncio
-import json
+import logging
 import re
 import io
 import datetime
 import time
 
 import discord
+
+log = logging.getLogger("discord_free.admin")
 
 import admin_ops
 import qa_bot
@@ -1373,13 +1375,14 @@ class OpsMenu(discord.ui.View):
 
 
 async def _con_record(ia, what: str) -> None:
+    """遠隔操作の記録と知らせ。what には決まった操作の名前だけを渡す（コマンドの本文を渡さない）。"""
     console.audit(ia.user.id, what)
     await ia.client.notify(f"🖥 **遠隔操作**（<@{ia.user.id}>）：`{what[:300]}`")
 
 
 async def _con_run(ia, label: str, cmd: str) -> None:
     """実行して結果を見せる（interaction は defer 済みであること）。"""
-    await _con_record(ia, label if label != cmd else cmd)
+    await _con_record(ia, label if label != cmd else f"⌨️ 自由なコマンド（{len(cmd)}文字・本文は記録しない）")
     code, out = await console.run_shell(cmd)
     head = "✅" if code == 0 else "⚠️" if code is not None else "⏱"
     await _send(ia, f"{head} **{label[:80]}**（終了コード {code if code is not None else '打ち切り'}）\n```\n{console.clip(out)}\n```")
@@ -1712,7 +1715,7 @@ from discord_free import ppops  # noqa: E402
 
 async def _pp_tell(ia, text: str) -> None:
     """お金が動いた・動かそうとしたことを、監査ログ・通知チャンネル・管理者の DM に残す。"""
-    console.audit(ia.user.id, "PayPay：" + text[:200])
+    console.audit(ia.user.id, "PayPay：" + text[:200])   # text は操作の種類・金額だけ（相手・URL・PayPay の文は入れない）
     await ia.client.notify(f"💸 **PayPay の操作**（<@{ia.user.id}>）：{text[:300]}")
     for o in ia.client.cfg.owners:
         await ia.client.dm(int(o), f"💸 **PayPay の操作**：{text[:300]}")
@@ -2117,7 +2120,9 @@ async def _scan_execute(ia, info: dict, agree: bool, ticket: str = "") -> None:
     d = r.get("data") or {}
     if d.get("half"):
         try:   # 中身を Mac のログに残す（リポジトリ外。次に同じことが起きたとき、何を求められたかを確かめられる）
-            print("pp scan halfsheet:", json.dumps(d.get("raw"), ensure_ascii=False)[:3000], flush=True)
+            raw = d.get("raw") if isinstance(d.get("raw"), dict) else {}   # 生の応答は残さない。結果のコードだけ（2026-12-03 修正3）
+            err = raw.get("error") if isinstance(raw.get("error"), dict) else {}
+            log.warning("pp scan halfsheet: %s %s", (raw.get("header") or {}).get("resultCode"), err.get("backendResultCode"))
         except Exception:  # noqa: BLE001
             pass
     if d.get("can_agree") and not agree:

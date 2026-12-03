@@ -2841,13 +2841,14 @@ class OpsRegistry(unittest.TestCase):
         from discord_free import opsreg as R
 
         async def boom(bot, a):
-            raise RuntimeError("こわれた")
+            raise RuntimeError("こわれた https://qr.paypay.ne.jp/SECRET")
         R.op("t_boom", "テスト", "orders", "change")(boom)
         try:
             with patch("discord_free.console.audit") as audit:
                 r = asyncio.run(R.call(self.bot, "t_boom"))
             self.assertFalse(r["ok"])
-            self.assertIn("こわれた", r["text"])
+            self.assertIn("RuntimeError", r["text"])                         # 種類だけ返す
+            self.assertNotIn("SECRET", r["text"])                            # 例外の文（URL など）は出さない（2026-12-03 修正3）
             self.assertIn("失敗", audit.call_args[0][1])
             self.assertEqual(self.refreshed, [])
         finally:
@@ -3232,6 +3233,78 @@ class PrivatePanels(unittest.TestCase):
         fake = SimpleNamespace(cfg=SimpleNamespace(owners={OWNER}), settings=SimpleNamespace(get=lambda k: None))
         broken = SimpleNamespace(guild=SimpleNamespace())                                   # guild.me などが読めない
         self.assertIn("確かめられません", B.FreeBot.private_problems(fake, broken)[0])         # 確かめられなければ、置かない側
+
+
+class LogsKeepNoSecrets(unittest.TestCase):
+    """セキュリティ修正3：監査ログ・通知・ログには、許可した項目（操作名・実行者・成否・照合用の番号など）だけ。"""
+
+    def setUp(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from discord_free import console as C
+        from discord_free import support as S
+        self.st = S.Settings(os.path.join(tempfile.mkdtemp(), "s.json"))
+        C.set_pin(self.st, "tn-shop-2026")
+        secret = C.totp_begin(self.st)
+        C.totp_activate(self.st, C.totp_code(secret, int(time.time() // 30)))
+        self.bot = SimpleNamespace(settings=self.st, notify=AsyncMock(), dm=AsyncMock(), cfg=SimpleNamespace(owners={OWNER}),
+                                   refresh_panels=AsyncMock(), request_restart=AsyncMock(return_value=""))
+
+    def _said(self):
+        out = [c.args[0] for c in self.bot.notify.await_args_list] + [c.args[1] for c in self.bot.dm.await_args_list]
+        return "\n".join(out)
+
+    def test_audit_keeps_only_allowed_fields(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+
+        from discord_free import opsreg as R
+        from discord_free import ppops as O
+        with patch.object(O, "search_user", AsyncMock(return_value={"external_id": "EXT-SECRET", "name": "たなか", "term": "tanaka_pp"})), \
+                patch.object(O, "send_money", AsyncMock(return_value={"order_id": "ORD-1"})), patch("discord_free.console.audit") as audit:
+            r = asyncio.run(R.call(self.bot, "pp_send", {"paypay_id": "tanaka_pp", "yen": "300", "name": "たなか"}, who=7,
+                                   ticket=R.grant(7, "pp_send")))
+        self.assertTrue(r["ok"])
+        logged = audit.call_args[0][1]
+        self.assertIn("pp_send", logged)
+        self.assertIn("300", logged)                                          # 金額は残す
+        for secret in ("tanaka_pp", "たなか", "EXT-SECRET"):
+            self.assertNotIn(secret, logged)                                  # 相手の ID・名前は残さない
+            self.assertNotIn(secret, self._said())                            # 通知・DM にも出さない
+
+    def test_free_command_body_is_not_logged_or_notified(self):
+        import asyncio
+
+        from discord_free import console as C
+        from discord_free import opsreg as R
+
+        async def run_shell(cmd):
+            return 0, "ok"
+        with patch.object(C, "run_shell", side_effect=run_shell), patch("discord_free.console.audit") as audit:
+            r = asyncio.run(R.call(self.bot, "con_cmd", {"cmd": "curl -H 'Authorization: Bearer SECRETTOKEN' https://x"}, who=7,
+                                   ticket=R.grant(7, "con_cmd")))
+        self.assertTrue(r["ok"])
+        self.assertIn("ok", r["text"])                                        # 出力は頼んだ人にだけ返す
+        self.assertNotIn("SECRETTOKEN", audit.call_args[0][1])
+        self.assertNotIn("SECRETTOKEN", self._said())
+        self.assertIn("本文は記録しない", self._said())
+
+    def test_scan_halfsheet_logs_only_codes(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from discord_free import admin
+        raw = {"header": {"resultCode": "S9999"}, "error": {"backendResultCode": "01652076", "displayErrorResponse": {"title": "SECRET-TEXT"}},
+               "payload": {"url": "https://qr.paypay.ne.jp/SECRETCODE"}}
+        r = {"ok": False, "text": "断られました", "data": {"half": True, "can_agree": False, "raw": raw}, "kind": "money", "refresh": set()}
+        ia = SimpleNamespace(user=SimpleNamespace(id=OWNER), client=SimpleNamespace(), followup=SimpleNamespace(send=AsyncMock()))
+        with patch("discord_free.opsreg.call", AsyncMock(return_value=r)), self.assertLogs("discord_free.admin", "WARNING") as logs:
+            asyncio.run(admin._scan_execute(ia, {"amount": 100, "resolved_url": "https://qr.paypay.ne.jp/X"}, agree=False))
+        text = "\n".join(logs.output)
+        self.assertIn("01652076", text)                                       # 結果のコードだけ
+        self.assertNotIn("SECRET", text)                                      # 生の応答（文・URL）は残さない
 
 
 class NyankoFlow(unittest.TestCase):

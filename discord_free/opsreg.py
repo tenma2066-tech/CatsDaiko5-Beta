@@ -17,7 +17,11 @@ from dataclasses import dataclass, field
 log = logging.getLogger("discord_free.opsreg")
 
 KINDS = ("view", "change", "money", "console")
-SECRET_ARGS = {"password", "trans_cd", "passcode", "phone", "link"}   # 監査ログ・通知に中身を出さない引数
+SECRET_ARGS = {"password", "trans_cd", "passcode", "phone", "link"}   # 秘密の引数（画面の履歴でも伏せる）
+# 監査ログに中身を残してよい引数（明示的に許可したものだけ。2026-12-03 セキュリティ修正3）。
+# ここに無いもの（決済のURL・PayPay ID・コマンドの本文・メモ・パスワード・引き継ぎ情報など）は、名前も中身も残さない。
+AUDIT_ARGS = frozenset({"game", "state", "key", "mode", "on", "action", "order", "ref", "user", "yen", "days", "pct", "hours",
+                        "once", "day", "nyanko", "tsum", "puni", "agree"})
 GROUPS = {"orders": "📋 注文・売上", "users": "👥 お客さん", "status": "📡 状態", "money": "💴 お金の設定",
           "paypay": "🟥 PayPay", "server": "🛡 サーバー", "console": "🖥 遠隔操作"}
 
@@ -168,14 +172,14 @@ async def call(bot, name: str, raw_args: dict | None = None, *, who: str | int =
         text, ok, data = exc.text, False, exc.data
     except ValueError as exc:   # 入れた値のまちがい（お店の本体の検査を含む）→ その文をそのまま返す
         text, ok = str(exc)[:300], False
-    except Exception as exc:  # noqa: BLE001  画面には理由だけ返す（落とさない）
-        log.exception("op %s failed", name)
-        text, ok = f"うまくいきませんでした：{str(exc)[:200]}", False
+    except Exception as exc:  # noqa: BLE001  画面には種類だけ返す（例外の文に URL・応答が混ざることがあるので、中身は出さない・残さない）
+        log.error("op %s failed (%s)", name, type(exc).__name__)
+        text, ok = f"うまくいきませんでした（{type(exc).__name__}）。少し待ってから、もう一度お試しください。", False
     else:
         ok = True
     if o.kind != "view":
-        shown = {k: ("＊＊＊" if k in SECRET_ARGS else v) for k, v in args.items() if v is not None and not k.startswith("_")}
-        console.audit(who or 0, f"操作[{via}] {o.label} {shown if shown else ''} → {'成功' if ok else '失敗'}"[:300])
+        shown = {k: v for k, v in args.items() if v is not None and k in AUDIT_ARGS}
+        console.audit(who or 0, f"操作[{via}] {o.name} {shown if shown else ''} → {'成功' if ok else '失敗'}"[:300])
     refresh = set(o.refresh) if ok else set()
     if refresh and not refresh_later:
         try:
@@ -671,7 +675,7 @@ async def _pp_link_accept(bot, a):
         r = await ppops.link_accept(a["url"], a.get("passcode") or "")
     except ppops.OpError as exc:
         raise Fail(exc.message) from None
-    await _pp_tell(bot, a["_who"], f"送金リンクを受け取り {r['amount']:,}円（{r['sender']}）")
+    await _pp_tell(bot, a["_who"], f"送金リンクを受け取り {r['amount']:,}円")
     return f"✅ {r['sender'] or '相手'} からの {r['amount']:,}円 を受け取りました。"
 
 
@@ -739,9 +743,9 @@ async def _pp_link_create(bot, a):
     try:
         r = await _spend(bot, "link", yen, run)
     except ppops.OpError as exc:
-        await _pp_tell(bot, a["_who"], f"{'結果不明' if exc.unsure else '失敗'}（送金リンク {yen:,}円）：{exc.message[:120]}")
+        await _pp_tell(bot, a["_who"], f"{'結果不明' if exc.unsure else '失敗'}（送金リンク {yen:,}円）")
         raise Fail(exc.message) from None
-    await _pp_tell(bot, a["_who"], f"送金リンクを作成 {yen:,}円")
+    await _pp_tell(bot, a["_who"], f"送金リンクを作成 {yen:,}円" + (f"（取引 {r.get('order_id')}）" if r.get("order_id") else ""))
     return (f"✅ {yen:,}円の送金リンクを作りました。相手に送ってください：\n{r['link']}"
             + ("\n（パスコードは別に伝えてください）" if pc else "") + "\n受け取られなければ「↩️ 送金リンクを取り消す」で戻せます。")
 
@@ -762,9 +766,9 @@ async def _pp_send(bot, a):
     try:
         u = await _spend(bot, "send", yen, run)
     except ppops.OpError as exc:
-        await _pp_tell(bot, a["_who"], f"{'結果不明' if exc.unsure else '失敗'}（送金 {yen:,}円）：{exc.message[:120]}")
+        await _pp_tell(bot, a["_who"], f"{'結果不明' if exc.unsure else '失敗'}（送金 {yen:,}円）")
         raise Fail(exc.message) from None
-    await _pp_tell(bot, a["_who"], f"{u['name']}（{u['term']}）に送金 {yen:,}円")
+    await _pp_tell(bot, a["_who"], f"PayPay ID 宛てに送金 {yen:,}円")
     return f"✅ {u['name'] or u['term']} に {yen:,}円 を送金しました。"
 
 
@@ -782,9 +786,9 @@ async def _pp_payout(bot, a):
     try:
         b = await _spend(bot, "payout", yen, run)
     except ppops.OpError as exc:
-        await _pp_tell(bot, a["_who"], f"{'結果不明' if exc.unsure else '失敗'}（出金 {yen:,}円）：{exc.message[:120]}")
+        await _pp_tell(bot, a["_who"], f"{'結果不明' if exc.unsure else '失敗'}（出金 {yen:,}円）")
         raise Fail(exc.message) from None
-    await _pp_tell(bot, a["_who"], f"{b['bank']} に出金 {yen:,}円")
+    await _pp_tell(bot, a["_who"], f"PayPay銀行に出金 {yen:,}円")
     return f"✅ {b['bank']} に {yen:,}円 を出金しました（反映まで時間がかかることがあります）。"
 
 
@@ -823,9 +827,10 @@ async def _pp_scan_pay(bot, a):
         await _pp_tell(bot, a["_who"], f"支払いリンク：S9999 で保留 {yen:,}円" + ("（同意後も保留）" if agree else ""))
         raise Fail(hs.message + hs.detail, {"half": True, "can_agree": bool(hs.can_agree), "raw": hs.raw}) from None
     except ppops.OpError as exc:
-        await _pp_tell(bot, a["_who"], f"{'結果不明' if exc.unsure else '失敗'}（支払いリンク {yen:,}円）：{exc.message[:120]}")
+        await _pp_tell(bot, a["_who"], f"{'結果不明' if exc.unsure else '失敗'}（支払いリンク {yen:,}円）")
         raise Fail(exc.message) from None
-    await _pp_tell(bot, a["_who"], f"支払いリンクで支払い {r['amount']:,}円（{r['merchant_name'] or store}）" + ("／追加確認に同意" if agree else ""))
+    await _pp_tell(bot, a["_who"], f"支払いリンクで支払い {r['amount']:,}円" + (f"（取引 {r['order_id']}）" if r.get("order_id") else "")
+                   + ("／追加確認に同意" if agree else ""))
     return (f"✅ {r['merchant_name'] or store} に {r['amount']:,}円 を支払いました。" + ("（追加確認に同意）" if agree else "")
             + (f"\n取引番号 `{r['order_id']}`" if r.get("order_id") else "")
             + (f"\n🔙 購入後の戻り先：{r['return_url']}" if r.get("return_url") else ""))
@@ -839,9 +844,10 @@ async def _con_notify(bot, who: str, what: str) -> None:
         log.exception("console notify")
 
 
-async def _con_exec(bot, who: str, label: str, cmd: str) -> str:
+async def _con_exec(bot, who: str, label: str, cmd: str, shown: str = "") -> str:
+    """コマンドを動かす。知らせには shown（無ければ label）だけを出す。出力は頼んだ人にだけ返す（通知には出さない）。"""
     from discord_free import console
-    await _con_notify(bot, who, label)
+    await _con_notify(bot, who, shown or label)
     code, out = await console.run_shell(cmd)
     head = "✅" if code == 0 else "⚠️" if code is not None else "⏱"
     return f"{head} {label[:80]}（終了コード {code if code is not None else '打ち切り'}）\n```\n{console.clip(out)}\n```"
@@ -866,7 +872,8 @@ _register_fixed()
 
 @op("con_cmd", "⌨️ コマンドを実行（Mac）", "console", "console", args=(Arg("cmd", "コマンド（60秒まで）", max_len=1000),))
 async def _con_cmd(bot, a):
-    return await _con_exec(bot, a["_who"], a["cmd"], a["cmd"])
+    return await _con_exec(bot, a["_who"], "⌨️ 自由なコマンド", a["cmd"],
+                           shown=f"⌨️ 自由なコマンドを実行（{len(a['cmd'])}文字・本文は記録しない）")
 
 
 # ================================================================ Mac の状態
