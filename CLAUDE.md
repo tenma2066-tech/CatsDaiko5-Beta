@@ -36,6 +36,8 @@
   - **VPS の管理画面**（`main` の `/admin`）は 売上表＋Discord と同じ操作 だけ（2026-12-02 に作り直し、古い管理メニューは全部削除）。
     Mac とは1分ごとの heartbeat でやり取り（Mac 側 `discord_free/vpslink.py`・VPS 側 `admin_link.py`）。スイッチは設定 `vps_admin`（オン）。
     計画と経緯は **`docs/PLAN_PANELS_VPS.md`**。
+    **🖥 ターミナル**（`/admin/term`・2026-12-03）：Mac の本物の端末（`discord_free/webterm.py`）を xterm.js で操作。開くのは台帳の `con_web_open`（二段構え）。
+    開いているあいだだけ Mac → VPS `/api/mac/term` を直接やり取り（heartbeat とは別・往復0.1秒ほど）。打った文字・画面は保存しない。
   - サーバーの締め付け（公開チャンネルの書き込み禁止・未認証の人に隠す）は、管理者と**ボットのロール**を例外にしている（あとから入れたボットも動けるように）。
     起動時・ボットが入ったときの自動の処理は例外を足すだけ（`support.allow_bots`。だれかから隠す・止める変更はボタンを押したときだけ）。
   - **セキュリティ修正5件（2026-12-03・Codex の指摘）**：①PayPay の送金・出金・送金リンクは上限を予約してから送る（`ppops.reserve`）
