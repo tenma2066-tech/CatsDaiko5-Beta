@@ -1160,6 +1160,24 @@ SETUP_LABELS = {"admin": "🛠 管理パネル（全部まとめて）", "ticket
                 "recruit": "📣 管理者募集", "console": "🖥 Mac の遠隔操作（管理者だけのチャンネルに）"}
 
 
+class PanelNotPrivate(Exception):
+    """管理パネル・遠隔操作を、非公開でないチャンネルに置こうとした（2026-12-03 セキュリティ修正2）。"""
+
+    def __init__(self, channel_name: str, problems: list[str]):
+        super().__init__(channel_name)
+        self.channel_name = channel_name
+        self.problems = problems
+
+    def text(self) -> str:
+        return (f"⛔ #{self.channel_name} は非公開ではないので、パネルを置きません（更新もしません）。\n"
+                "見られてしまう相手：" + "・".join(self.problems[:12]) + "\n"
+                "直し方：そのロール・メンバー・ボットから、このチャンネルを見る権限（管理者の権限なら、それも）を外すか、"
+                "管理者だけが持つロール・必要なボットなら `/panel-access` で許可してください。")
+
+
+PRIVATE_KINDS = frozenset(core.ADMIN_KINDS) | {"console"}   # 管理者とボットだけが見えるチャンネルにしか置かない
+
+
 class FreeBot(discord.Client):
     def __init__(self, free: core.Free, cfg, panels: core.PanelStore,
                  tickets: support.TicketStore, settings: support.Settings):
@@ -1239,6 +1257,10 @@ class FreeBot(discord.Client):
                 return await interaction.response.send_message("テキストチャンネルで実行してください。", ephemeral=True)
             await interaction.response.defer(ephemeral=True, thinking=True)
             ch = interaction.channel
+            try:
+                self.ensure_private(ch, "admin_orders")   # 1枚でも置く前に確かめる（だめなら何も置かない・消さない）
+            except PanelNotPrivate as exc:
+                return await interaction.followup.send(exc.text(), ephemeral=True)
             await self._drop_old_admin(ch)
             results = [await self._place(ch, kind) for kind in core.ADMIN_KINDS]
             await interaction.followup.send(
@@ -1284,8 +1306,11 @@ class FreeBot(discord.Client):
                                              manage_messages=True, embed_links=True, reason="TN SHOP: 遠隔操作")
                     for m in await support.owner_members(ch.guild, self.cfg.owners):
                         await ch.set_permissions(m, view_channel=True, send_messages=True, read_message_history=True)
-                except discord.HTTPException:
-                    log.exception("free: console channel permissions failed")
+                except discord.HTTPException as exc:
+                    log.warning("free: console channel permissions failed (%s)", type(exc).__name__)
+                    return await interaction.followup.send(   # 権限を変えられなかった → 置かない
+                        "⛔ チャンネルの権限を変えられなかったので、遠隔操作パネルは置きません。"
+                        "ボットに「権限の管理」が要ります。", ephemeral=True)
             self.settings.set("console_channel", interaction.channel_id)
             await self.place_panel(interaction, "console", "遠隔操作パネル",
                                    note="\nこのチャンネルは管理者とボットだけに見えるようにしました。")
@@ -1351,6 +1376,22 @@ class FreeBot(discord.Client):
             await interaction.response.send_message(admin.section_text(kinds[0], self), view=admin.VIEWS[kinds[0]](), ephemeral=True)
             for kind in kinds[1:]:
                 await interaction.followup.send(admin.section_text(kind, self), view=admin.VIEWS[kind](), ephemeral=True)
+
+        @self.tree.command(name="panel-access", description="管理パネル・遠隔操作を見てよいロール・ボット（管理者だけ）")
+        @app_commands.describe(role="許可する（または外す）ロール。管理者だけが持つロールにしてください",
+                               bot="許可する（または外す）ボット", remove="外すとき True")
+        async def panel_access(interaction: discord.Interaction, role: discord.Role | None = None,
+                               bot: discord.User | None = None, remove: bool = False):
+            if interaction.user.id not in self.cfg.owners:
+                return await interaction.response.send_message(DENIED, ephemeral=True)
+            from discord_free import opsreg
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            if role is not None or bot is not None:
+                r = await opsreg.call(self, "private_viewers_set", {"role": str(role.id) if role else "", "bot": str(bot.id) if bot else "",
+                                                                    "state": "remove" if remove else "allow"}, who=interaction.user.id)
+                await interaction.followup.send(r["text"] if r["ok"] else "⚠️ " + r["text"], ephemeral=True)
+            r = await opsreg.call(self, "private_check", {}, who=interaction.user.id)
+            await interaction.followup.send(r["text"][:1900], ephemeral=True)
 
         # ---- /setup：パネルの設置を1つのコマンドにまとめたもの（種類を選ぶ）。中身は上の各コマンドをそのまま呼ぶ。
         # 古い /xxx-setup は、しばらく残す（docs/PLAN_PANELS_VPS.md 計画1-4）。
@@ -1934,8 +1975,46 @@ class FreeBot(discord.Client):
             return recruit.embed(self.settings)
         return None
 
+    def private_problems(self, ch) -> list[str]:
+        """このチャンネルを、許可した相手のほかに見られる人・ロールがいれば、その説明（空なら非公開）。
+        許可：お店の管理者（DISCORD_OWNER_IDS）・サーバーの持ち主・このボット（メンバーとボットのロール）・
+        設定 private_panel_roles のロール・設定 private_panel_bots のボットのロール。確かめられなければ「非公開とは言えない」。"""
+        guild = ch.guild
+        try:
+            me = guild.me
+            members = {int(o) for o in self.cfg.owners} | {int(me.id), int(guild.owner_id or 0)}
+            bots = {int(x) for x in self.settings.get("private_panel_bots") or []}
+            roles = {int(x) for x in self.settings.get("private_panel_roles") or []}
+            for r in guild.roles:
+                tags = getattr(r, "tags", None)
+                bot_id = getattr(tags, "bot_id", None) if tags else None
+                if bot_id and (int(bot_id) == int(me.id) or int(bot_id) in bots):
+                    roles.add(int(r.id))
+            return support.private_problems(ch, guild, members, roles)
+        except Exception as exc:  # noqa: BLE001  確かめられない → 置かない
+            return [f"権限を確かめられませんでした（{type(exc).__name__}）"]
+
+    def ensure_private(self, ch, kind: str) -> None:
+        if kind in PRIVATE_KINDS or kind == "admin":
+            problems = self.private_problems(ch)
+            if problems:
+                raise PanelNotPrivate(getattr(ch, "name", str(getattr(ch, "id", ""))), problems)
+
+    async def private_alert(self, ch, err: "PanelNotPrivate") -> None:
+        """置いてある管理パネル・遠隔操作が非公開でなくなっていた → 管理者にだけ DM（通知チャンネルには出さない）。6時間に1回まで。"""
+        key = f"private:{getattr(ch, 'id', '')}"
+        now = time.time()
+        if now - self._alerted.get(key, 0) < 6 * 3600:
+            return
+        self._alerted[key] = now
+        log.warning("free: 非公開でないチャンネルのパネルは更新しません（#%s）", err.channel_name)
+        for o in self.cfg.owners:
+            await self.dm(int(o), "🔐 **管理用のパネルを更新できません**\n" + err.text())
+
     async def _place(self, ch, kind: str, ready: bool | None = None) -> str:
-        """パネルを1枚置く。すでに置いてあれば、置き直さずにその場で書き換える。戻り値 "updated" / "placed"。"""
+        """パネルを1枚置く。すでに置いてあれば、置き直さずにその場で書き換える。戻り値 "updated" / "placed"。
+        管理パネル・遠隔操作は、非公開を確かめてから（だめなら PanelNotPrivate）。"""
+        self.ensure_private(ch, kind)
         key = self.panels.key_for(ch.id, kind)
         text, view = await self.panel_content(kind, ready)
         embed = await self.panel_embed(kind)
@@ -1952,7 +2031,9 @@ class FreeBot(discord.Client):
         return "placed"
 
     async def tidy_admin(self, ch) -> int:
-        """管理パネルを、決まった順番で並べ直す（古いものを消して、上から順に置き直す）。戻り値は置いた枚数。"""
+        """管理パネルを、決まった順番で並べ直す（古いものを消して、上から順に置き直す）。戻り値は置いた枚数。
+        非公開でなければ、何も消さずに PanelNotPrivate。"""
+        self.ensure_private(ch, "admin_orders")
         await self._drop_old_admin(ch)
         for kind in core.ADMIN_KINDS:
             key = self.panels.key_for(ch.id, kind)
@@ -1985,7 +2066,11 @@ class FreeBot(discord.Client):
             return await interaction.response.send_message("テキストチャンネルで実行してください。", ephemeral=True)
         if not interaction.response.is_done():
             await interaction.response.defer(ephemeral=True, thinking=True)   # 3秒以内に返事（送信を待つと間に合わない）
-        if await self._place(interaction.channel, kind) == "updated":
+        try:
+            placed = await self._place(interaction.channel, kind)
+        except PanelNotPrivate as exc:
+            return await interaction.followup.send(exc.text(), ephemeral=True)
+        if placed == "updated":
             return await interaction.followup.send(f"{label}を最新にしました。{note}", ephemeral=True)
         await interaction.followup.send(
             f"{label}を置きました。これからは再起動のたびに自動で最新になります。{note}\n"
@@ -2010,6 +2095,11 @@ class FreeBot(discord.Client):
                 continue
             try:
                 ch = self.get_channel(cid) or await self.fetch_channel(cid)
+                try:
+                    self.ensure_private(ch, kind)
+                except PanelNotPrivate as exc:
+                    await self.private_alert(ch, exc)
+                    continue
                 if kind == "admin":
                     await self._drop_old_admin(ch)
                     for k in core.ADMIN_KINDS:
@@ -2041,6 +2131,8 @@ class FreeBot(discord.Client):
                         await self._place(ch, k, ready)
                         done += 1
                     log.warning("free: 管理パネルを追加しました（%s）", "・".join(missing))
+                except PanelNotPrivate as exc:
+                    await self.private_alert(ch, exc)
                 except discord.HTTPException:
                     log.exception("free: admin panel add failed (%s)", cid)
         log.warning("free: パネル %d 件を最新にしました", done)

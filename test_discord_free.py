@@ -1769,7 +1769,7 @@ class PayWordingNewsTidy(unittest.TestCase):
         async def place(c, kind, ready=None):
             placed.append(kind)
             panels.put(panels.key_for(c.id, kind), 900 + len(placed), kind)
-        fake = SimpleNamespace(panels=panels, _place=place, _drop_old_admin=AsyncMock())
+        fake = SimpleNamespace(panels=panels, _place=place, _drop_old_admin=AsyncMock(), ensure_private=lambda c, k: None)
         n = asyncio.run(B.FreeBot.tidy_admin(fake, ch))
         self.assertEqual((n, placed), (len(core.ADMIN_KINDS), list(core.ADMIN_KINDS)))
         self.assertEqual(len(deleted), len(core.ADMIN_KINDS))
@@ -3130,6 +3130,108 @@ class SpendReservation(unittest.TestCase):
         self.assertIn("今日の上限", O.reserve(again, "send", 4000, t)[1])
         self.assertTrue(O.release(again, rid))
         self.assertEqual(O.spent_today(again, t), 3000)
+
+
+class PrivatePanels(unittest.TestCase):
+    """セキュリティ修正2：管理パネル・遠隔操作は、許可した相手だけが見えるチャンネルにしか置かない・更新しない。"""
+
+    def _guild(self, *, everyone_view_denied=True, verified_allow=False, admin_role_allowed=True, stranger_member=False):
+        from types import SimpleNamespace
+
+        import discord
+        P = discord.Permissions
+
+        class T:   # 辞書のキーにできる、ロール・メンバーの代わり
+            def __init__(self, **kw):
+                self.__dict__.update(kw)
+        everyone = T(id=1, name="@everyone", permissions=P(view_channel=True, send_messages=True))
+        verified = T(id=9, name="認証済み", permissions=P(view_channel=True))
+        boss = T(id=20, name="俺", permissions=P(administrator=True))
+        owner_m, me, stranger = T(id=OWNER, display_name="owner"), T(id=2, display_name="bot"), T(id=U2, display_name="だれか")
+        ows = {}
+        if everyone_view_denied:
+            ows[everyone] = discord.PermissionOverwrite(view_channel=False)
+        if verified_allow:
+            ows[verified] = discord.PermissionOverwrite(view_channel=True)
+        ows[owner_m] = discord.PermissionOverwrite(view_channel=True)
+        ows[me] = discord.PermissionOverwrite(view_channel=True)
+        if stranger_member:
+            ows[stranger] = discord.PermissionOverwrite(view_channel=True)
+
+        class Ch:
+            name, id = "管理者設定", 100
+            overwrites = ows
+
+            def overwrites_for(self, t):
+                return next((v for k, v in ows.items() if k.id == t.id), discord.PermissionOverwrite())
+        guild = SimpleNamespace(default_role=everyone, roles=[everyone, verified, boss])
+        allowed_roles = {20} if admin_role_allowed else set()
+        return Ch(), guild, {OWNER, 2}, allowed_roles
+
+    def test_effective_permissions(self):
+        from discord_free import support
+        ch, g, members, roles = self._guild()
+        self.assertEqual(support.private_problems(ch, g, members, roles), [])            # 管理者とボットだけ
+        ch, g, members, roles = self._guild(verified_allow=True)
+        self.assertEqual(support.private_problems(ch, g, members, roles), ["ロール「認証済み」"])   # お客さんのロールが見える
+        ch, g, members, roles = self._guild(admin_role_allowed=False)
+        self.assertIn("管理者の権限", support.private_problems(ch, g, members, roles)[0])   # 管理者の権限のロールは、許可しないとだめ
+        ch, g, members, roles = self._guild(everyone_view_denied=False)
+        self.assertIn("全員（@everyone）", support.private_problems(ch, g, members, roles))
+        ch, g, members, roles = self._guild(stranger_member=True)
+        self.assertEqual(support.private_problems(ch, g, members, roles), ["メンバー だれか"])   # 個別に許可された人
+
+    def _bot(self, problems):
+        import types
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from discord_free import bot as B
+        fake = SimpleNamespace(_alerted={}, cfg=SimpleNamespace(owners={OWNER}), dm=AsyncMock(), notify=AsyncMock(),
+                               private_problems=lambda ch: list(problems))
+        for name in ("ensure_private", "private_alert", "_place", "tidy_admin"):
+            setattr(fake, name, types.MethodType(getattr(B.FreeBot, name), fake))
+        return fake
+
+    def test_no_post_no_delete_and_dm_only_admins(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from discord_free import bot as B
+        ch = SimpleNamespace(id=100, name="管理者設定", send=AsyncMock(), get_partial_message=lambda m: SimpleNamespace(delete=AsyncMock()))
+        fake = self._bot(["ロール「認証済み」"])
+        fake._drop_old_admin = AsyncMock()
+
+        async def run():
+            with self.assertRaises(B.PanelNotPrivate) as e:
+                await fake._place(ch, "admin_orders")
+            ch.send.assert_not_awaited()                                                   # 置かない
+            self.assertIn("認証済み", e.exception.text())
+            with self.assertRaises(B.PanelNotPrivate):
+                await fake.tidy_admin(ch)
+            fake._drop_old_admin.assert_not_awaited()                                      # 並べ直しでも、何も消さない
+            await fake.private_alert(ch, e.exception)
+            await fake.private_alert(ch, e.exception)
+            fake.dm.assert_awaited_once()                                                   # 管理者に DM（6時間に1回）
+            fake.notify.assert_not_awaited()                                                # 通知チャンネルには出さない
+            ok = self._bot([])
+            ok.panels = SimpleNamespace(key_for=lambda c, k: f"{c}#{k}", get=lambda k: None, put=lambda *a: None)
+            ok.panel_content, ok.panel_embed = AsyncMock(return_value=("t", None)), AsyncMock(return_value=None)
+            ch.send = AsyncMock(return_value=SimpleNamespace(id=5))
+            self.assertEqual(await ok._place(ch, "admin_orders"), "placed")                # 非公開なら置く
+            pub = self._bot(["全員（@everyone）"])
+            pub.panels, pub.panel_content, pub.panel_embed = ok.panels, ok.panel_content, ok.panel_embed
+            self.assertEqual(await pub._place(ch, "tsum"), "placed")                       # お客さん向けのパネルは関係ない
+        asyncio.run(run())
+
+    def test_unreadable_permissions_block(self):
+        from types import SimpleNamespace
+
+        from discord_free import bot as B
+        fake = SimpleNamespace(cfg=SimpleNamespace(owners={OWNER}), settings=SimpleNamespace(get=lambda k: None))
+        broken = SimpleNamespace(guild=SimpleNamespace())                                   # guild.me などが読めない
+        self.assertIn("確かめられません", B.FreeBot.private_problems(fake, broken)[0])         # 確かめられなければ、置かない側
 
 
 class NyankoFlow(unittest.TestCase):

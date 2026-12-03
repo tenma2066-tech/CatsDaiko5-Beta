@@ -142,6 +142,46 @@ async def owner_members(guild, owner_ids) -> list:
     return out
 
 
+def private_problems(channel, guild, allowed_members=(), allowed_roles=()) -> list[str]:
+    """管理パネル・遠隔操作のチャンネルを、許可した相手のほかに見られる人・ロールがいないか（2026-12-03 セキュリティ修正2）。
+    Discord の実効権限と同じ順で数える：サーバー全体の権限（管理者権限なら何でも見える）→ @everyone の上書き → ロールの上書き → メンバーの上書き。
+    戻り値は、見られてしまう相手の説明（空なら非公開）。メンバーを全員は数えられない（members の intent なし）ので、
+    ロールは「見られるか」で判定し、許可していないロールが見られるなら、その時点で非公開とは言わない（安全側）。"""
+    view = discord.Permissions(view_channel=True).value
+    admin = discord.Permissions(administrator=True).value
+    allowed_members = {int(x) for x in allowed_members}
+    allowed_roles = {int(x) for x in allowed_roles}
+
+    def apply(v: bool, ow) -> bool:
+        a, d = ow.pair()
+        if d.value & view:
+            v = False
+        if a.value & view:
+            v = True
+        return v
+    out: list[str] = []
+    base_all = guild.default_role.permissions.value
+    ev = channel.overwrites_for(guild.default_role)
+    if base_all & admin or apply(bool(base_all & view), ev):
+        out.append("全員（@everyone）")
+    for role in guild.roles:
+        if role.id == guild.default_role.id or role.id in allowed_roles:
+            continue
+        base = base_all | role.permissions.value
+        if base & admin:
+            out.append(f"ロール「{role.name}」（管理者の権限）")
+        elif apply(apply(bool(base & view), ev), channel.overwrites_for(role)):
+            out.append(f"ロール「{role.name}」")
+    role_ids = {int(r.id) for r in guild.roles}
+    for target, ow in channel.overwrites.items():
+        if isinstance(target, discord.Role) or int(target.id) in role_ids:   # ロール（解決できていないものも ID で見分ける）は上で数えた
+            continue
+        a, _d = ow.pair()
+        if a.value & view and int(target.id) not in allowed_members:
+            out.append(f"メンバー {getattr(target, 'display_name', None) or target.id}")
+    return out
+
+
 def bot_roles(guild) -> list:
     """サーバーに入っているボットのロール（ボットを入れると Discord が自動で作る）。
     ボットを入れられるのはサーバーを管理できる人だけなので、締めたチャンネルでもボットは通す

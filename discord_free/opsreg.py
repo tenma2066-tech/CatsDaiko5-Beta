@@ -1015,3 +1015,53 @@ async def _pp_try_link(bot, a):
         raise Fail(f"作れませんでした：{exc.message[:500]}") from None
     return (f"🧪 {int(a['yen']):,}円の請求リンクを作りました（お客さんに出るものと同じ形です）。\n{res['link']}\n"
             "払うと本当にお店に入金されます。試すだけなら、払わずに閉じてください（お金は動きません）。")
+
+
+# ================================================================ 管理パネル・遠隔操作の非公開（2026-12-03 セキュリティ修正2）
+@op("private_check", "🔐 管理パネルの非公開チェック", "server")
+async def _private_check(bot, a):
+    from discord_free import core
+    kinds = set(core.ADMIN_KINDS) | {"console", "admin"}
+    seen, lines = set(), []
+    for _key, cid, _mid, kind in bot.panels.entries():
+        if kind not in kinds or cid in seen:
+            continue
+        seen.add(cid)
+        ch = bot.get_channel(cid)
+        if ch is None:
+            lines.append(f"・チャンネル {cid}：見つかりません")
+            continue
+        problems = bot.private_problems(ch)
+        lines.append(f"・#{ch.name}：" + ("✅ 非公開（管理者とボットだけ）" if not problems else "⛔ " + "・".join(problems[:12])))
+    allowed = (f"\n許可しているロール：{len(bot.settings.get('private_panel_roles') or [])}個　"
+               f"許可しているボット：{len(bot.settings.get('private_panel_bots') or [])}個")
+    return ("\n".join(lines) or "管理パネル・遠隔操作は、まだ置いていません。") + allowed
+
+
+def _private_refresh():
+    from discord_free import core
+    return set(core.ADMIN_KINDS) | {"console"}
+
+
+@op("private_viewers_set", "🔐 管理パネルを見てよいロール・ボット", "server", "change",
+    args=(Arg("role", "ロールの ID（管理者だけが持つもの）", required=False, max_len=25),
+          Arg("bot", "ボットの ID", required=False, max_len=25),
+          Arg("state", "どうする", "choice", choices=(("allow", "✅ 許可する"), ("remove", "⛔ 外す")))),
+    refresh=_private_refresh())
+async def _private_viewers_set(bot, a):
+    out = []
+    for key, val, label in (("private_panel_roles", a.get("role"), "ロール"), ("private_panel_bots", a.get("bot"), "ボット")):
+        if not val:
+            continue
+        if not str(val).isdigit():
+            raise Fail(f"{label}の ID は数字で入れてください。")
+        cur = [int(x) for x in bot.settings.get(key) or []]
+        if a["state"] == "allow" and int(val) not in cur:
+            cur.append(int(val))
+        elif a["state"] == "remove":
+            cur = [x for x in cur if x != int(val)]
+        bot.settings.set(key, cur)
+        out.append(f"{label} {val} を{'許可しました' if a['state'] == 'allow' else '外しました'}")
+    if not out:
+        raise Fail("ロールかボットを選んでください。")
+    return "🔐 " + "・".join(out) + "。管理パネルの更新を、もう一度試します。"

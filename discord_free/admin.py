@@ -1021,8 +1021,12 @@ async def _pp_try(ia):
 
 # ---- 🧹 管理パネルを並べ直す
 async def _tidy(ia):
+    from discord_free.bot import PanelNotPrivate
     await _thinking(ia)
-    n = await ia.client.tidy_admin(ia.channel)
+    try:
+        n = await ia.client.tidy_admin(ia.channel)
+    except PanelNotPrivate as exc:
+        return await _send(ia, exc.text())
     await _send(ia, f"🧹 管理パネル {n}枚を、決まった順番で並べ直しました（"
                     + "／".join(TITLES[k] for k in core.ADMIN_KINDS) + "）。")
 
