@@ -2260,10 +2260,12 @@ class PayPayOps(unittest.TestCase):
         self.assertEqual(O.check_limit(self.st, 3000, t), "")
         self.assertIn("1回の上限", O.check_limit(self.st, O.LIMIT_ONCE + 1, t))
         O.record_spend(self.st, "send", 5000, t)
-        O.record_spend(self.st, "link", 4000, t)
+        O.record_spend(self.st, "link", 4000, t, order_id="L1")
         self.assertIn("今日の上限", O.check_limit(self.st, 2000, t))
         self.assertEqual(O.spent_today(self.st, t), 9000)
-        O.undo_spend(self.st, "link", 4000)                                # 取り消した送金リンクの分は戻す
+        self.assertFalse(O.undo_spend(self.st, "link", 4000, now=t))      # 取引の番号が分からない取消では戻さない（2026-12-03）
+        self.assertFalse(O.undo_spend(self.st, "link", 4000, "L9", now=t))  # 別のリンクの番号でも戻さない
+        self.assertTrue(O.undo_spend(self.st, "link", 4000, "L1", now=t))  # そのリンクと確かめられた記録だけ戻す
         self.assertEqual(O.check_limit(self.st, 2000, t), "")
         self.assertEqual(O.spent_today(self.st, t + 86400), 0)            # 日が変われば0から
         self.assertIn("1円以上", O.check_limit(self.st, 0, t))
@@ -3039,6 +3041,95 @@ class VpsLinkMac(unittest.TestCase):
         a1 = next(o for o in snap["orders"] if o["order"] == "A1")
         self.assertEqual((a1["sender"], a1["method"], a1["amount"]), ("たなか", "Kyash", 1200))   # 注文番号と送金者
         self.assertEqual(len(snap["orders"]), 3)                                       # 一覧には未払いも出す（状態つき）
+
+
+class SpendReservation(unittest.TestCase):
+    """セキュリティ修正1：PayPay の1日の上限を、並んで実行しても守る（予約 → 確定／解放／結果不明）。"""
+
+    def setUp(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from discord_free import console as C
+        from discord_free import support as S
+        self.path = os.path.join(tempfile.mkdtemp(), "s.json")
+        self.st = S.Settings(self.path)
+        self.st.set("pp_limits", {"once": 8000, "day": 10000})
+        C.set_pin(self.st, "tn-shop-2026")
+        self.secret = C.totp_begin(self.st)
+        C.totp_activate(self.st, C.totp_code(self.secret, int(time.time() // 30)))
+        self.bot = SimpleNamespace(settings=self.st, notify=AsyncMock(), dm=AsyncMock(), cfg=SimpleNamespace(owners={OWNER}),
+                                   refresh_panels=AsyncMock())
+
+    def _call(self, name, args):
+        import asyncio
+
+        from discord_free import opsreg as R
+        with patch("discord_free.console.audit"):
+            return asyncio.run(R.call(self.bot, name, args, who=7, ticket=R.grant(7, name)))
+
+    def _rows(self):
+        return list(self.st.get("pp_spent") or [])
+
+    def test_state_transitions(self):
+        from unittest.mock import AsyncMock
+
+        from discord_free import ppops as O
+        with patch.object(O, "link_create", AsyncMock(return_value={"link": "https://pay.paypay.ne.jp/X", "order_id": "OK1"})):
+            self.assertTrue(self._call("pp_link_create", {"yen": "1000"})["ok"])
+        self.assertEqual([(r["status"], r["order"]) for r in self._rows()], [("done", "OK1")])        # 成功 → 確定（番号つき）
+        with patch.object(O, "link_create", AsyncMock(side_effect=O.OpError("断られた"))):
+            self.assertFalse(self._call("pp_link_create", {"yen": "1000"})["ok"])
+        self.assertEqual(len(self._rows()), 1)                                                     # はっきり失敗 → 予約を消す
+        with patch.object(O, "send_money", AsyncMock(side_effect=O.OpError("切れた", unsure=True))), \
+                patch.object(O, "search_user", AsyncMock(return_value={"external_id": "E", "name": "a", "term": "a"})):
+            self.assertFalse(self._call("pp_send", {"paypay_id": "abc", "yen": "2000"})["ok"])
+        self.assertEqual(self._rows()[-1]["status"], "unsure")                                     # 結果不明 → 残す
+        self.assertEqual(O.spent_today(self.st), 3000)
+        with patch.object(O, "search_user", AsyncMock(return_value={"external_id": "E", "name": "べつ", "term": "a"})), \
+                patch.object(O, "send_money", AsyncMock()) as sm:
+            self.assertFalse(self._call("pp_send", {"paypay_id": "abc", "yen": "500", "name": "あいて"})["ok"])
+        sm.assert_not_awaited()
+        self.assertEqual(O.spent_today(self.st), 3000)                                             # 送る前に止めた → 予約を消す
+        with patch.object(O, "payout_targets", AsyncMock(return_value=[{"id": "B", "bank": "PayPay銀行"}])), \
+                patch.object(O, "payout", AsyncMock(side_effect=RuntimeError("想定外"))):
+            self.assertFalse(self._call("pp_payout", {"yen": "1000"})["ok"])
+        self.assertEqual(self._rows()[-1]["status"], "unsure")                                     # 想定外 → 数えたまま
+        self.assertEqual(O.spent_today(self.st), 4000)
+
+    def test_parallel_requests_cannot_exceed_the_day(self):
+        import asyncio
+
+        from discord_free import opsreg as R
+        from discord_free import ppops as O
+        calls = []
+
+        async def slow(yen, pc=""):
+            calls.append(yen)
+            await asyncio.sleep(0.05)                                                             # PayPay の返事待ちのあいだに次が来る
+            return {"link": "https://pay.paypay.ne.jp/X", "order_id": f"O{len(calls)}"}
+
+        async def run():
+            with patch.object(O, "link_create", side_effect=slow), patch("discord_free.console.audit"):
+                return await asyncio.gather(*[R.call(self.bot, "pp_link_create", {"yen": "6000"}, who=7, ticket=R.grant(7, "pp_link_create"))
+                                              for _ in range(2)])
+        res = asyncio.run(run())
+        self.assertEqual(sorted(r["ok"] for r in res), [False, True])                              # 2つ目は上限で断る
+        self.assertEqual(len(calls), 1)                                                            # PayPay には1回しか送っていない
+        self.assertEqual(O.spent_today(self.st), 6000)
+
+    def test_reservations_survive_restart_and_old_records_count(self):
+        from discord_free import ppops as O
+        from discord_free import support as S
+        t = time.time()
+        self.st.set("pp_spent", [{"day": O._day(t), "kind": "send", "yen": 3000, "at": t, "order": ""}])   # 状態の無い古い記録
+        rid, err = O.reserve(self.st, "payout", 4000, t)
+        self.assertEqual(err, "")
+        again = S.Settings(self.path)                                                              # 再起動したつもりで読み直す
+        self.assertEqual(O.spent_today(again, t), 7000)                                            # 古い記録も、終わらなかった予約も数える
+        self.assertIn("今日の上限", O.reserve(again, "send", 4000, t)[1])
+        self.assertTrue(O.release(again, rid))
+        self.assertEqual(O.spent_today(again, t), 3000)
 
 
 class NyankoFlow(unittest.TestCase):

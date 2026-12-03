@@ -20,6 +20,7 @@ import csv
 import io
 import json
 import re
+import threading
 import time
 import uuid
 from urllib.parse import unquote
@@ -105,14 +106,20 @@ def limits(settings) -> dict:
     return {"once": int(d.get("once", LIMIT_ONCE)), "day": int(d.get("day", LIMIT_DAY))}
 
 
+def _day(now: float) -> str:
+    return time.strftime("%Y-%m-%d", time.localtime(now))
+
+
 def spent_today(settings, now: float | None = None) -> int:
+    """今日の合計。確定（done）だけでなく、予約中（reserved）・結果不明（unsure）も数える（上限を超えて二重に出ないように）。
+    状態の無い古い記録は確定として数える。"""
     now = time.time() if now is None else now
-    day = time.strftime("%Y-%m-%d", time.localtime(now))
+    day = _day(now)
     return sum(int(x.get("yen", 0)) for x in settings.get("pp_spent") or [] if x.get("day") == day)
 
 
 def check_limit(settings, yen: int, now: float | None = None) -> str:
-    """上限を超えるなら、その理由の文。超えなければ空。"""
+    """上限を超えるなら、その理由の文。超えなければ空。（画面の早めの案内用。実行の前は reserve() で確かめ直す）"""
     lim = limits(settings)
     if yen <= 0:
         return "金額は1円以上にしてください。"
@@ -124,31 +131,91 @@ def check_limit(settings, yen: int, now: float | None = None) -> str:
     return ""
 
 
-def record_spend(settings, kind: str, yen: int, now: float | None = None, order_id: str = "") -> None:
+# ---- 支出の予約（2026-12-03 セキュリティ修正1）
+# PayPay に送る前に「上限の確認」と「金額の予約」をロックの中で一度に行う（並んで実行しても上限を超えない）。
+#   成功 → commit（確定）／ はっきり失敗 → release（予約を消す）／ 結果不明 → unsure（照合できるまで今日の合計に残す）
+# 記録は設定 pp_spent（ファイル。再起動しても残る）。再起動の前に終わらなかった予約（reserved のまま）は、結果不明と同じに数える。
+_spend_lock = threading.Lock()
+SPEND_STATES = ("reserved", "done", "unsure")
+
+
+def _rows(settings, now: float) -> list:
+    keep_from = _day(now - 7 * 86400)
+    return [dict(x) for x in settings.get("pp_spent") or [] if x.get("day", "") >= keep_from]
+
+
+def reserve(settings, kind: str, yen: int, now: float | None = None) -> tuple[str, str]:
+    """上限を確かめて、その金額を予約する。戻り値は (予約ID, 断る理由)。断ったら予約IDは空。"""
     now = time.time() if now is None else now
-    day = time.strftime("%Y-%m-%d", time.localtime(now))
-    rows = [x for x in settings.get("pp_spent") or [] if x.get("day", "") >= time.strftime("%Y-%m-%d", time.localtime(now - 7 * 86400))]
-    settings.set("pp_spent", rows + [{"day": day, "kind": kind, "yen": int(yen), "at": now, "order": str(order_id or "")}])
+    with _spend_lock:
+        over = check_limit(settings, int(yen), now)
+        if over:
+            return "", over
+        rid = uuid.uuid4().hex
+        rows = _rows(settings, now)
+        rows.append({"id": rid, "day": _day(now), "kind": kind, "yen": int(yen), "at": now, "order": "", "status": "reserved"})
+        settings.set("pp_spent", rows)
+        return rid, ""
+
+
+def _set_state(settings, rid: str, status: str | None, order_id: str = "") -> bool:
+    """予約の状態を変える（status=None は消す）。見つかったら True。"""
+    with _spend_lock:
+        rows = list(settings.get("pp_spent") or [])
+        for i, r in enumerate(rows):
+            if r.get("id") == rid:
+                if status is None:
+                    rows.pop(i)
+                else:
+                    rows[i] = {**r, "status": status, **({"order": str(order_id)} if order_id else {})}
+                settings.set("pp_spent", rows)
+                return True
+        return False
+
+
+def commit(settings, rid: str, order_id: str = "") -> bool:
+    """成功：予約を確定にする（取引の番号があれば、取消のときの照合用に残す）。"""
+    return _set_state(settings, rid, "done", order_id)
+
+
+def release(settings, rid: str) -> bool:
+    """はっきり失敗した（お金は動いていない）：予約を消す。"""
+    return _set_state(settings, rid, None)
+
+
+def mark_unsure(settings, rid: str) -> bool:
+    """結果が分からない（通っているかもしれない）：明細で照合できるまで、今日の合計に残す。"""
+    return _set_state(settings, rid, "unsure")
+
+
+def record_spend(settings, kind: str, yen: int, now: float | None = None, order_id: str = "") -> None:
+    """確定の記録を1件足す（予約を通さない古い形。テストと、すでに確定した分を残すとき用）。"""
+    now = time.time() if now is None else now
+    with _spend_lock:
+        rows = _rows(settings, now)
+        rows.append({"id": uuid.uuid4().hex, "day": _day(now), "kind": kind, "yen": int(yen), "at": now,
+                     "order": str(order_id or ""), "status": "done"})
+        settings.set("pp_spent", rows)
 
 
 def undo_spend(settings, kind: str, yen: int, order_id: str = "", now: float | None = None) -> bool:
-    """取り消した送金リンクの分を、今日の合計から戻す。戻すのは「今日ここで作った、そのリンク」だけ
-    （きのうのリンク・iPhone で作ったリンクを取り消しても、今日の上限は増やさない）。戻したら True。"""
+    """取り消した送金リンクの分を、今日の合計から戻す。戻すのは「今日ここで作った、そのリンク」と確かめられた記録だけ：
+    取引の番号（order_id）が分かり、記録の番号と一致し、種類・金額も一致し、確定（done）のもの。
+    番号が分からない・記録に番号が無い・結果不明の記録は戻さない（安全側）。戻したら True。"""
+    if not order_id:
+        return False
     now = time.time() if now is None else now
-    day = time.strftime("%Y-%m-%d", time.localtime(now))
-    rows = list(settings.get("pp_spent") or [])
-    for i in range(len(rows) - 1, -1, -1):
-        r = rows[i]
-        if r.get("kind") != kind or r.get("day") != day or int(r.get("yen", 0)) != int(yen):
-            continue
-        if order_id and r.get("order") and r["order"] != order_id:
-            continue
-        if order_id and not r.get("order"):   # どのリンクの記録か分からない → 戻さない（安全側）
-            continue
-        rows.pop(i)
-        settings.set("pp_spent", rows)
-        return True
-    return False
+    day = _day(now)
+    with _spend_lock:
+        rows = list(settings.get("pp_spent") or [])
+        for i in range(len(rows) - 1, -1, -1):
+            r = rows[i]
+            if (r.get("kind") == kind and r.get("day") == day and int(r.get("yen", 0)) == int(yen)
+                    and r.get("order") and r["order"] == str(order_id) and r.get("status", "done") == "done"):
+                rows.pop(i)
+                settings.set("pp_spent", rows)
+                return True
+        return False
 
 
 # ---------------------------------------------------------------- 送金リンク

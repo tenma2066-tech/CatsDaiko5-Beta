@@ -657,8 +657,8 @@ async def _pp_link_cancel(bot, a):
         info = await ppops.link_cancel(a["url"])
     except ppops.OpError as exc:
         raise Fail(exc.message) from None
-    if isinstance(info["amount"], int):
-        ppops.undo_spend(bot.settings, "link", info["amount"], info.get("order_id", ""))
+    if isinstance(info["amount"], int) and info.get("order_id"):   # そのリンクの取引の番号と一致した記録だけ戻す
+        ppops.undo_spend(bot.settings, "link", info["amount"], info["order_id"])
     await _pp_tell(bot, a["_who"], f"送金リンクを取り消し {info['amount']}円")
     return "✅ 送金リンクを取り消しました（お金はお店の残高に戻ります）。"
 
@@ -699,11 +699,28 @@ async def _pp_scan_preview(bot, a):
 
 
 # ================================================================ PayPay（お金が出ていく：二段構え）
-def _spend_check(bot, yen: int) -> None:
+async def _spend(bot, kind: str, yen: int, run):
+    """お金が出ていく操作の共通の流れ（2026-12-03 セキュリティ修正1）：
+    PayPay に送る前に上限の確認と金額の予約を一度に行い（ppops.reserve）、
+    成功 → 確定（取引の番号つき）／ はっきり失敗・こちらの確認で止めた → 予約を消す／ 結果不明・途中で落ちた → 予約を残す（照合まで数える）。
+    run() は (結果, 取引の番号) を返す。"""
     from discord_free import ppops
-    over = ppops.check_limit(bot.settings, yen)
+    rid, over = ppops.reserve(bot.settings, kind, yen)
     if over:
         raise Fail(f"⛔ {over}（上限は「⚙️ 上限」で変えられます）")
+    try:
+        result, order_id = await run()
+    except ppops.OpError as exc:
+        (ppops.mark_unsure if exc.unsure else ppops.release)(bot.settings, rid)
+        raise
+    except Fail:
+        ppops.release(bot.settings, rid)   # 送る前のこちらの確認で止めた（お金は動いていない）
+        raise
+    except BaseException:
+        ppops.mark_unsure(bot.settings, rid)   # 想定外・取り消し：通ったか分からないので、数えたままにする
+        raise
+    ppops.commit(bot.settings, rid, order_id)
+    return result
 
 
 @op("pp_link_create", "💸 送金リンクを作る（返金など）", "paypay", "money",
@@ -715,15 +732,15 @@ async def _pp_link_create(bot, a):
     if pc and not re.fullmatch(r"\d{4}", pc):
         raise Fail("パスコードは数字4桁にしてください。")
     yen = int(a["yen"])
-    _spend_check(bot, yen)
-    try:
+
+    async def run():
         r = await ppops.link_create(yen, pc)
+        return r, r.get("order_id", "")
+    try:
+        r = await _spend(bot, "link", yen, run)
     except ppops.OpError as exc:
-        if exc.unsure:   # 通っているかもしれない → 今日の合計に数えておく（上限を超えて二重に出ないように）
-            ppops.record_spend(bot.settings, "link", yen)
         await _pp_tell(bot, a["_who"], f"{'結果不明' if exc.unsure else '失敗'}（送金リンク {yen:,}円）：{exc.message[:120]}")
         raise Fail(exc.message) from None
-    ppops.record_spend(bot.settings, "link", yen, order_id=r.get("order_id", ""))
     await _pp_tell(bot, a["_who"], f"送金リンクを作成 {yen:,}円")
     return (f"✅ {yen:,}円の送金リンクを作りました。相手に送ってください：\n{r['link']}"
             + ("\n（パスコードは別に伝えてください）" if pc else "") + "\n受け取られなければ「↩️ 送金リンクを取り消す」で戻せます。")
@@ -735,18 +752,18 @@ async def _pp_link_create(bot, a):
 async def _pp_send(bot, a):
     from discord_free import ppops
     yen = int(a["yen"])
-    _spend_check(bot, yen)
-    try:
+
+    async def run():
         u = await ppops.search_user(a["paypay_id"])
         if a.get("name") and a["name"] != u["name"]:   # 確かめた相手と違ったら送らない
             raise Fail(f"相手の表示名が違います（いま：{u['name'] or '名前なし'}）。送っていません。")
-        await ppops.send_money(u["external_id"], yen)
+        r = await ppops.send_money(u["external_id"], yen)
+        return u, (r or {}).get("order_id", "")
+    try:
+        u = await _spend(bot, "send", yen, run)
     except ppops.OpError as exc:
-        if exc.unsure:
-            ppops.record_spend(bot.settings, "send", yen)
         await _pp_tell(bot, a["_who"], f"{'結果不明' if exc.unsure else '失敗'}（送金 {yen:,}円）：{exc.message[:120]}")
         raise Fail(exc.message) from None
-    ppops.record_spend(bot.settings, "send", yen)
     await _pp_tell(bot, a["_who"], f"{u['name']}（{u['term']}）に送金 {yen:,}円")
     return f"✅ {u['name'] or u['term']} に {yen:,}円 を送金しました。"
 
@@ -755,19 +772,18 @@ async def _pp_send(bot, a):
 async def _pp_payout(bot, a):
     from discord_free import ppops
     yen = int(a["yen"])
-    _spend_check(bot, yen)
-    try:
+
+    async def run():
         banks = [b for b in await ppops.payout_targets() if "PayPay銀行" in b["bank"]]
         if not banks:
             raise Fail("出金先に PayPay銀行が登録されていません（ほかの銀行への出金は未対応）。")
-        b = banks[0]
-        await ppops.payout(b["id"], yen)
+        await ppops.payout(banks[0]["id"], yen)
+        return banks[0], ""
+    try:
+        b = await _spend(bot, "payout", yen, run)
     except ppops.OpError as exc:
-        if exc.unsure:
-            ppops.record_spend(bot.settings, "payout", yen)
         await _pp_tell(bot, a["_who"], f"{'結果不明' if exc.unsure else '失敗'}（出金 {yen:,}円）：{exc.message[:120]}")
         raise Fail(exc.message) from None
-    ppops.record_spend(bot.settings, "payout", yen)
     await _pp_tell(bot, a["_who"], f"{b['bank']} に出金 {yen:,}円")
     return f"✅ {b['bank']} に {yen:,}円 を出金しました（反映まで時間がかかることがあります）。"
 
