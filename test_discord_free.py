@@ -3227,6 +3227,22 @@ class PrivatePanels(unittest.TestCase):
             self.assertEqual(await pub._place(ch, "tsum"), "placed")                       # お客さん向けのパネルは関係ない
         asyncio.run(run())
 
+    def test_seed_import_once(self):
+        import json as J
+        from types import SimpleNamespace
+
+        from discord_free import bot as B
+        from discord_free import support as S
+        tmp = tempfile.mkdtemp()
+        with open(os.path.join(tmp, "private_panel_seed.json"), "w") as f:
+            J.dump({"roles": [20], "bots": [30, "x", 31]}, f)
+        fake = SimpleNamespace(settings=S.Settings(os.path.join(tmp, "s.json")))
+        with patch.dict(os.environ, {"PAYPAY_DATA_DIR": tmp}):
+            self.assertEqual(B.FreeBot.import_private_seed(fake), 3)
+            self.assertFalse(os.path.exists(os.path.join(tmp, "private_panel_seed.json")))   # 1回で消す
+            self.assertEqual(B.FreeBot.import_private_seed(fake), 0)
+        self.assertEqual((fake.settings.get("private_panel_roles"), fake.settings.get("private_panel_bots")), ([20], [30, 31]))
+
     def test_unreadable_permissions_block(self):
         from types import SimpleNamespace
 

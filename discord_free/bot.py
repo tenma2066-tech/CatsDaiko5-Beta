@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+import json
 import logging
 import os
 import secrets
@@ -1213,7 +1214,33 @@ class FreeBot(discord.Client):
         self.psp_stock = psp_mod.StockStore(os.path.join(base, "discord_free_psp_stock.json") if base else None)   # リセマラ垢の在庫（暗号化）
         self._ai_busy: set[int] = set()               # 返事を作っているスレッド
 
+    def import_private_seed(self) -> int:
+        """起動時に1回：データ用フォルダの private_panel_seed.json（{"roles": [...], "bots": [...]}）があれば、
+        管理パネルを見てよいロール・ボットとして設定に足して、ファイルを消す（動いている間は設定ファイルを外から書き換えられないため）。
+        戻り値は足した数。"""
+        path = os.path.join(os.environ.get("PAYPAY_DATA_DIR", "instance/paypay"), "private_panel_seed.json")
+        try:
+            with open(path, encoding="utf-8") as f:
+                seed = json.load(f)
+        except (OSError, ValueError):
+            return 0
+        n = 0
+        for key, src in (("private_panel_roles", "roles"), ("private_panel_bots", "bots")):
+            cur = [int(x) for x in self.settings.get(key) or []]
+            for x in seed.get(src) or []:
+                if str(x).isdigit() and int(x) not in cur:
+                    cur.append(int(x))
+                    n += 1
+            self.settings.set(key, cur)
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        log.warning("free: 管理パネルを見てよいロール・ボットを取り込みました（%d件）", n)
+        return n
+
     async def setup_hook(self):
+        self.import_private_seed()   # パネルを更新する前に（非公開の判定で使う）
         self.add_view(PersistentPanel())
         self.add_view(support.TicketPanel())
         self.add_view(support.TicketControls())
