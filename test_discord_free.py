@@ -3483,6 +3483,77 @@ class ScanPayBinding(unittest.TestCase):
         self.assertIn(O.scan_fingerprint(self.store), O.scan_detail_text(self.store))   # 確認の画面に確認コードを出す
 
 
+class WebTerminal(unittest.TestCase):
+    """VPS の管理画面のターミナル（Mac 側・webterm.py）：本物の端末で動き、Ctrl+C・画面の大きさが効く。秘密は渡さない。"""
+
+    def _until(self, term, needle, secs=8.0):
+        got = b""
+        end = time.time() + secs
+        while time.time() < end and needle not in got:
+            got += term.take(wait=0.2)
+        return got
+
+    def test_real_terminal_size_and_ctrl_c(self):
+        from discord_free import webterm as W
+        t = W.WebTerm(24, 80, argv=["/bin/sh"], env={"PATH": "/usr/bin:/bin", "TERM": "xterm-256color", "PS1": "$ "})
+        try:
+            t.write(b"echo hi-$((1+1))\n")
+            self.assertIn(b"hi-2", self._until(t, b"hi-2"))
+            t.set_size(33, 101)
+            t.write(b"stty size\n")
+            self.assertIn(b"33 101", self._until(t, b"33 101"))                   # 画面の大きさが届く
+            t.write(b"sleep 30\n")
+            time.sleep(0.5)
+            t.write(b"\x03")                                                       # Ctrl+C で止まる（端末の持ち主になっている）
+            t.write(b"echo after-$((3+4))\n")
+            self.assertIn(b"after-7", self._until(t, b"after-7", 6.0))
+        finally:
+            t.close()
+        self.assertFalse(t.alive())
+
+    def test_link_loop_delivers_input_and_closes(self):
+        import base64
+
+        from discord_free import webterm as W
+        t = W.WebTerm(24, 80, argv=["/bin/sh"], env={"PATH": "/usr/bin:/bin", "PS1": "$ "})
+        sent = []
+
+        class FakeLink:
+            def __init__(self):
+                self.n = 0
+
+            def post(self, body):
+                sent.append(body)
+                self.n += 1
+                seen = b"".join(base64.b64decode(x["out"]) for x in sent)
+                if self.n == 1:
+                    return {"in": base64.b64encode(b"echo zz-$((2+3))\n").decode(), "resize": [40, 120]}
+                if b"zz-5" in seen or self.n > 80:
+                    return {"close": True}
+                return {}
+        stop = __import__("threading").Event()
+        W._loop(t, "sid1", stop, link_factory=FakeLink)
+        out = b"".join(base64.b64decode(x["out"]) for x in sent)
+        self.assertIn(b"zz-5", out)                                                 # 入力が届いて、出力が返る
+        self.assertFalse(sent[-1]["alive"])                                         # 閉じたことを知らせる
+        self.assertTrue(all(x["sid"] == "sid1" for x in sent))
+        self.assertFalse(t.alive())
+
+    def test_env_has_no_secrets(self):
+        from discord_free import webterm as W
+        with patch.dict(os.environ, {"DISCORD_SHOP_TOKEN": "x", "PAYPAY_ENCRYPTION_KEY": "y", "KYASH_PASSWORD": "z", "HOME_OK": "1"}):
+            env = W.term_env()
+        self.assertNotIn("DISCORD_SHOP_TOKEN", env)
+        self.assertNotIn("PAYPAY_ENCRYPTION_KEY", env)
+        self.assertNotIn("KYASH_PASSWORD", env)
+        self.assertEqual((env["HOME_OK"], env["TERM"]), ("1", "xterm-256color"))
+
+    def test_open_needs_two_step(self):
+        from discord_free import opsreg as R
+        self.assertEqual(R.REG["con_web_open"].kind, "console")                    # 開くのは二段構え
+        self.assertTrue(R.REG["con_web_open"].auth_for("vps"))
+
+
 class NyankoFlow(unittest.TestCase):
     def test_summary_and_buttons(self):
         import asyncio

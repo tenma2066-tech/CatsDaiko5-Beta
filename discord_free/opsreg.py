@@ -1077,3 +1077,24 @@ async def _private_viewers_set(bot, a):
     if not out:
         raise Fail("ロールかボットを選んでください。")
     return "🔐 " + "・".join(out) + "。管理パネルの更新を、もう一度試します。"
+
+
+# ================================================================ VPS の管理画面のターミナル（webterm.py）
+@op("con_web_open", "🖥 ターミナルを開く（VPS の画面）", "console", "console",
+    args=(Arg("rows", "行の数", "int", lo=5, hi=200, required=False), Arg("cols", "1行の文字数", "int", lo=20, hi=400, required=False)))
+async def _con_web_open(bot, a):
+    from discord_free import maclink, webterm
+    if not maclink.ready():
+        raise Fail("VPS とつなぐ設定（MAC_WATCH_URL・MAC_LINK_TOKEN）がありません。")
+    sid = await asyncio.to_thread(webterm.open_session, int(a.get("rows") or 30), int(a.get("cols") or 100))
+    await _con_notify(bot, a["_who"], "🖥 ターミナルを開いた（VPS の画面）")
+    return f"🖥 ターミナルを開きました（ID {sid[:6]}）。VPS の管理画面の「🖥 ターミナル」に出ます。15分さわらなければ閉じます。"
+
+
+@op("con_web_close", "⏹ ターミナルを閉じる（VPS の画面）", "console", "change")
+async def _con_web_close(bot, a):
+    from discord_free import webterm
+    closed = await asyncio.to_thread(webterm.close_session)
+    if closed:
+        await _con_notify(bot, a["_who"], "⏹ ターミナルを閉じた（VPS の画面）")
+    return "⏹ ターミナルを閉じました。" if closed else "開いているターミナルはありません。"
