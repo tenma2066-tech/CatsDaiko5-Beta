@@ -37,6 +37,11 @@
     Mac とは1分ごとの heartbeat でやり取り（Mac 側 `discord_free/vpslink.py`・VPS 側 `admin_link.py`）。スイッチは設定 `vps_admin`（オン）。
     計画と経緯は **`docs/PLAN_PANELS_VPS.md`**。
   - サーバーの締め付け（公開チャンネルの書き込み禁止・未認証の人に隠す）は、管理者と**ボットのロール**を例外にしている（あとから入れたボットも動けるように）。
+    起動時・ボットが入ったときの自動の処理は例外を足すだけ（`support.allow_bots`。だれかから隠す・止める変更はボタンを押したときだけ）。
+  - **セキュリティ修正5件（2026-12-03・Codex の指摘）**：①PayPay の送金・出金・送金リンクは上限を予約してから送る（`ppops.reserve`）
+    ②管理パネル・遠隔操作は非公開のチャンネルにしか置かない・更新しない（許可はお店の管理者・サーバーの持ち主・このボット・
+    設定 `private_panel_roles`/`private_panel_bots`。いまは「俺」ロールと3つのボットを許可。足す・外すは `/panel-access`）
+    ③監査ログ・通知は許可した項目だけ ④VPS の操作は `vpslink_ops.json` で2回実行しない ⑤支払いリンクは確認コードで支払い先を照合。経緯は §16。
   - 常駐：**無人起動**（2026-11-30〜。ログインしなくても動く）。LaunchDaemon `com.tnshop.boot.{netguard,tor,shop,claude}`。
     **ボットの再起動は `touch ~/catsdaiko-host/restart.request`**（安全再起動：実行中・入金確認中の注文が終わるのを待ち、ボットが
     `os._exit` で自分を終了→launchd が15秒で起動し直す。2026-12-01 実地確認済み。pkill で自分を殺すと取りこぼすため自己終了方式）。
