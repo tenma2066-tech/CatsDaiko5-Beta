@@ -2173,8 +2173,10 @@ def coupon_issue_free(days: int = 30, note: str = "") -> str:
 
 
 COUPON_PREFIX = {"free": "FR", "period": "PS", "pct30": "SP",   # FR＝1回無料／PS＝期間無料（パス）／SP＝支援30%引き
-                 "kuji10": "KT", "kuji5": "KF"}                  # KT・KF＝TNくじの10%・5%引き
-KUJI_PCT = {"kuji10": 10, "kuji5": 5}
+                 "kuji10": "KT", "kuji5": "KF",                  # KT・KF＝TNくじの10%・5%引き
+                 "inv10": "IV"}                                  # IV＝招待キャンペーンの10%引き（discord_free/invite.py）
+KUJI_PCT = {"kuji10": 10, "kuji5": 5, "inv10": 10}             # 最低金額なしの割引クーポン（種類 → %）
+PCT_LABEL = {"kuji10": "くじのクーポン", "kuji5": "くじのクーポン", "inv10": "招待クーポン"}
 UNLIMITED_DAYS = 36500                                          # 「無制限」の期間チケット（100年）
 
 

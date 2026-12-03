@@ -3140,9 +3140,9 @@ def _admin_page(msg):
                 c["when"] = time.strftime("%m/%d %H:%M", time.localtime(c["created"]))
                 c["until"] = time.strftime("%m/%d", time.localtime(c["expires"]))
                 c["state_ja"] = {"active": "未使用", "reserved": "使用中（支払い待ち）", "used": "使用済み"}.get(c["state"], c["state"])
-                c["free"] = c.get("kind") in ("free", "period", "pct30", "kuji10", "kuji5")   # 取り消せる種類
+                c["free"] = c.get("kind") in ("free", "period", "pct30", "kuji10", "kuji5", "inv10")   # 取り消せる種類
                 c["kind_ja"] = {"free": "1回無料", "period": "期間無料", "pct30": "支援30%引き",
-                                "kuji10": "くじ10%引き", "kuji5": "くじ5%引き"}.get(c.get("kind"), "")
+                                "kuji10": "くじ10%引き", "kuji5": "くじ5%引き", "inv10": "招待10%引き"}.get(c.get("kind"), "")
                 if c.get("kind") == "period" and c["expires"] - c["created"] > 3650 * 86400:
                     c["until"] = "無制限"
                 if c["state"] == "used" and c.get("used_order") == "revoked":
@@ -3979,7 +3979,7 @@ def _place_order(job: dict, arguments: tuple, transfer_key, amount: int, breakdo
         elif coupon_kind in paypay_gateway.KUJI_PCT:   # TNくじの割引クーポン（最低金額なし）
             pct = paypay_gateway.KUJI_PCT[coupon_kind]
             amount = base_amount * (100 - pct) // 100
-            breakdown.append({"label": f"くじのクーポン（{pct}%引き）{coupon}", "count": 1, "unit": amount - base_amount, "coupon": True})
+            breakdown.append({"label": f"{paypay_gateway.PCT_LABEL.get(coupon_kind, '割引クーポン')}（{pct}%引き）{coupon}", "count": 1, "unit": amount - base_amount, "coupon": True})
         elif coupon_kind == "pct30":
             amount = base_amount * (100 - SUPPORT_COUPON_PCT) // 100   # 支援BOXのお礼：30%引き（最低金額なし）
             breakdown.append({"label": f"支援クーポン（{SUPPORT_COUPON_PCT}%引き）{coupon}", "count": 1, "unit": amount - base_amount, "coupon": True})

@@ -21,7 +21,7 @@ SECRET_ARGS = {"password", "trans_cd", "passcode", "phone", "link"}   # 秘密�
 # 監査ログに中身を残してよい引数（明示的に許可したものだけ。2026-12-03 セキュリティ修正3）。
 # ここに無いもの（決済のURL・PayPay ID・コマンドの本文・メモ・パスワード・引き継ぎ情報など）は、名前も中身も残さない。
 AUDIT_ARGS = frozenset({"game", "state", "key", "mode", "on", "action", "order", "ref", "user", "yen", "days", "pct", "hours",
-                        "once", "day", "nyanko", "tsum", "puni", "agree"})
+                        "once", "day", "nyanko", "tsum", "puni", "agree", "inviter"})
 GROUPS = {"orders": "📋 注文・売上", "users": "👥 お客さん", "status": "📡 状態", "money": "💴 お金の設定",
           "paypay": "🟥 PayPay", "server": "🛡 サーバー", "console": "🖥 遠隔操作"}
 
@@ -277,6 +277,38 @@ async def _coupon_free(bot, a):
     code = await asyncio.to_thread(G.coupon_issue_free, int(a["days"]), str(a.get("note") or ""))
     return (f"🎁 1回無料クーポン：`{code}`（{a['days']}日間・1回だけ・金額に関係なく0円）\n"
             "お客さんに伝えてください。支払い画面の「🎟 クーポンを使う」で使えます。")
+
+
+# ---- 🤝 招待キャンペーン（discord_free/invite.py）
+@op("invite_set", "🤝 招待キャンペーンの開始／お休み", "users", "change",
+    args=(Arg("state", "どうする", "choice", choices=(("on", "🟢 開始"), ("off", "⚪ お休み"))),))
+async def _invite_set(bot, a):
+    from discord_free import invite
+    first = not bot.invites.started
+    bot.invites.set_on(a["state"] == "on")
+    await bot.refresh_panels({"invite"})
+    if a["state"] != "on":
+        return "⚪ 招待キャンペーンをお休みにしました（作った招待リンクは使えますが、紐づけ・クーポンは止まります）。"
+    return ("🟢 招待キャンペーンを始めました。" + ("（いまから後に入った人が対象です）" if first else "") +
+            f"\n入った人が合計{invite.MIN_YEN}円以上買うと、2人に{invite.PCT}%引きクーポンを自動で渡します。")
+
+
+@op("invite_list", "🤝 招待の一覧", "users")
+async def _invite_list(bot, a):
+    from discord_free import invite
+    return invite.admin_text(bot.invites)
+
+
+@op("invite_link", "🤝 招待を手動で紐づけ", "users", "change",
+    args=(Arg("user", "入った人のユーザーID", max_len=25), Arg("inviter", "招待した人のユーザーID", max_len=25)))
+async def _invite_link(bot, a):
+    uid, inviter = _uid(a["user"]), _uid(a["inviter"])
+    try:
+        bot.invites.link_manual(uid, inviter)
+    except ValueError as exc:
+        return str(exc)
+    await bot.invite_reward_tick()   # もう買っていれば、すぐ渡す
+    return f"<@{uid}> を <@{inviter}> の招待として紐づけました。合計の購入額が条件を満たせば、クーポンを自動で渡します。"
 
 
 # ================================================================ 注文

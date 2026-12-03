@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import datetime
 import io
 import json
 import logging
@@ -26,7 +27,7 @@ from discord import app_commands
 import puni_service
 import tsum_service
 import admin_ops
-from discord_free import admin, aichat, core, kuji, ops, psp as psp_mod, machealth, maclink, qa, records, recruit, shell, support, terms, vpslink, watch
+from discord_free import admin, aichat, core, invite, kuji, ops, psp as psp_mod, machealth, maclink, qa, records, recruit, shell, support, terms, vpslink, watch
 from discord_shop.bot import load_config
 
 log = logging.getLogger("discord_free")
@@ -1158,7 +1159,7 @@ class StatusView(discord.ui.View):
 SETUP_LABELS = {"admin": "🛠 管理パネル（全部まとめて）", "ticket": "🎫 お問い合わせ（チケット）", "qa": "🤖 お問い合わせ（AIがすぐ答える）",
                 "ai": "💬 AIに相談（有料）", "shop": "🛒 購入（チケット・支援）", "kuji": "🎰 TNくじ", "psp": "🎌 プロスピ代行",
                 "record": "🏆 代行実績", "news": "📢 お知らせ", "status": "📡 対応状況の表示", "verify": "✅ 認証",
-                "recruit": "📣 管理者募集", "console": "🖥 Mac の遠隔操作（管理者だけのチャンネルに）"}
+                "recruit": "📣 管理者募集", "invite": "🤝 招待キャンペーン", "console": "🖥 Mac の遠隔操作（管理者だけのチャンネルに）"}
 
 
 class PanelNotPrivate(Exception):
@@ -1213,6 +1214,8 @@ class FreeBot(discord.Client):
         self.psp_creds = psp_mod.CredStore(os.path.join(base, "discord_free_psp.json") if base else None)   # プロスピの引き継ぎ情報（暗号化）
         self.psp_stock = psp_mod.StockStore(os.path.join(base, "discord_free_psp_stock.json") if base else None)   # リセマラ垢の在庫（暗号化）
         self._ai_busy: set[int] = set()               # 返事を作っているスレッド
+        self.invites = invite.Store(os.path.join(base, "discord_free_invite.json") if base else None)   # 🤝 招待キャンペーン
+        self._invite_polled = 0.0
 
     def import_private_seed(self) -> int:
         """起動時に1回：データ用フォルダの private_panel_seed.json（{"roles": [...], "bots": [...]}）があれば、
@@ -1254,6 +1257,7 @@ class FreeBot(discord.Client):
         self.add_view(KujiPanel())
         self.add_view(PspPanel())   # 周回メニュー（プルダウン）を再起動後も押せるように
         self.add_view(recruit.RecruitPanel())
+        self.add_view(invite.InvitePanel())
         self.add_view(AIThreadView())
         self.add_view(admin.ConsoleView(False))   # 遠隔操作（開く／閉じる の両方の形）と、コンソールの画面の下のボタン
         self.add_view(admin.ConsoleView(True))
@@ -1372,6 +1376,14 @@ class FreeBot(discord.Client):
             await self.place_panel(interaction, "recruit", "管理者募集パネル",
                                    note="\nパネルの「✏️ 内容を編集」で必要要項・前金・仕事・特典・条件を書き、「📣 全員に通知」で知らせます。")
 
+        @self.tree.command(name="invite-setup", description="招待キャンペーンのパネルを、いまのチャンネルに置く（管理者だけ）")
+        async def invite_setup(interaction: discord.Interaction):
+            if interaction.user.id not in self.cfg.owners:
+                return await interaction.response.send_message(DENIED, ephemeral=True)
+            await self.place_panel(interaction, "invite", "招待キャンペーンパネル",
+                                   note=("\nパネルの「🔛 開始／お休み」で始めます（始めた時刻より後に入った人が対象）。"
+                                         if not self.invites.on else ""))
+
         @self.tree.command(name="news-setup", description="お知らせパネルを、いまのチャンネルに置く（管理者だけ）")
         async def news_setup(interaction: discord.Interaction):
             if interaction.user.id not in self.cfg.owners:
@@ -1424,7 +1436,7 @@ class FreeBot(discord.Client):
         # 古い /xxx-setup は、しばらく残す（docs/PLAN_PANELS_VPS.md 計画1-4）。
         setup_table = {"ticket": ticket_setup, "admin": admin_setup, "qa": qa_setup, "record": record_setup,
                        "verify": verify_setup, "shop": buy_setup, "console": console_setup, "kuji": kuji_setup,
-                       "ai": ai_setup, "psp": psp_setup, "recruit": recruit_setup, "news": news_setup, "status": status_setup}
+                       "ai": ai_setup, "psp": psp_setup, "recruit": recruit_setup, "invite": invite_setup, "news": news_setup, "status": status_setup}
         setup_names = [(g, f"{core.GAME_LABELS[g]}（代行の受付）") for g in core.GAMES] + list(SETUP_LABELS.items())
 
         @self.tree.command(name="setup", description="パネルを、いまのチャンネルに置く（種類を選ぶ・管理者だけ）")
@@ -1564,6 +1576,11 @@ class FreeBot(discord.Client):
 
     async def on_interaction(self, interaction: discord.Interaction):
         """古い画面（再起動の前に出したもの）を押されたら、「応答しませんでした」で終わらせずに案内する。"""
+        if self.invites.on:   # 🤝 招待キャンペーン：入った人がボットを初めて使ったとき、だれの招待か記録する（返事はしない）
+            try:
+                await self.invite_touch(interaction)
+            except Exception:  # noqa: BLE001  ここで失敗しても、押したボタンは動かす
+                log.exception("free: invite touch failed")
         if interaction.type not in (discord.InteractionType.component, discord.InteractionType.modal_submit):
             return
         if self._handled(interaction):
@@ -1643,9 +1660,119 @@ class FreeBot(discord.Client):
                     await self.mac_check()
                 await self.report_tick()
                 await self.restart_tick()
+                await self.invite_tick()
             except Exception:  # noqa: BLE001  見張りが落ちてもお店は止めない
                 log.exception("free: watch failed")
             await asyncio.sleep(self.WATCH_EVERY)
+
+    # ---- 🤝 招待キャンペーン（くわしくは invite.py）
+    INVITE_EVERY = 60
+
+    def _guild(self):
+        gid = int(os.environ.get("DISCORD_SHOP_GUILD_ID") or 0)
+        return self.get_guild(gid) if gid else (self.guilds[0] if self.guilds else None)
+
+    async def invite_poll(self) -> int:
+        """招待リンクの使われた回数を見て、増えた分を「1人入った」の枠にする。"""
+        guild = self._guild()
+        if guild is None or not self.invites.tracked():
+            return 0
+        try:
+            got = await guild.invites()
+        except discord.HTTPException:
+            log.warning("free: 招待リンクの一覧を読めません（ボットに「サーバー管理」の権限が要ります）")
+            return 0
+        self._invite_polled = time.time()
+        return await asyncio.to_thread(self.invites.poll_update, {i.code: int(i.uses or 0) for i in got})
+
+    async def invite_tick(self) -> None:
+        if not self.invites.on or time.time() - self._invite_polled < self.INVITE_EVERY:
+            return
+        await self.invite_poll()
+        await self.invite_reward_tick()
+
+    async def invite_touch(self, interaction: discord.Interaction) -> None:
+        """ボットを使った人を覚え、キャンペーン開始後に入った人なら、招待した人に紐づける。"""
+        user = interaction.user
+        if getattr(user, "bot", False):
+            return
+        await asyncio.to_thread(self.invites.seen, user.id)
+        joined = getattr(user, "joined_at", None)
+        if joined is None or self.invites.link_of(user.id):
+            return
+        joined_ts = joined.timestamp()
+        if joined_ts < self.invites.started:
+            return
+        if not self.invites.candidates(user.id, joined_ts) and time.time() - joined_ts < 300:
+            await self.invite_poll()   # 入ったばかり：1分ごとの確認を待たずに見る
+        orders = await asyncio.to_thread(self.free.recent_orders, user.id, 200)
+        prior = any(float(o.get("created") or 0) < joined_ts - invite.SLACK for o in orders)
+        rec = await asyncio.to_thread(self.invites.match, user.id, joined_ts, prior)
+        if rec:
+            log.warning("free: 招待を記録しました（%s）", rec["state"])
+            if rec["state"] == "waiting":
+                await self.invite_reward_tick()
+
+    async def invite_reward_tick(self) -> int:
+        """購入待ちの人のうち、合計が条件に届いた人に、2人分のクーポンを渡す。戻り値は渡した人数。"""
+        G = self.free.A.paypay_gateway
+        n = 0
+        for uid, rec in self.invites.waiting():
+            orders = await asyncio.to_thread(self.free.recent_orders, uid, 200)
+            if invite.paid_total(orders, rec["joined"]) < invite.MIN_YEN:
+                continue
+            try:
+                new_code, exp = await asyncio.to_thread(G.coupon_issue_kind, invite.COUPON_KIND, invite.COUPON_DAYS,
+                                                        f"invite:{uid}:new", "招待キャンペーン（入った人）")
+                by_code = None
+                if self.invites.inviter_given(rec["inviter"]) < invite.INVITER_MONTH_MAX:
+                    by_code, _e = await asyncio.to_thread(G.coupon_issue_kind, invite.COUPON_KIND, invite.COUPON_DAYS,
+                                                          f"invite:{uid}:by", "招待キャンペーン（招待した人）")
+            except Exception:  # noqa: BLE001  次の見張りでやり直す（同じ注文番号なので二重に出ない）
+                log.exception("free: invite coupon issue failed")
+                continue
+            await asyncio.to_thread(self.invites.mark_done, uid, {"new": new_code, "by": by_code})
+            until = datetime.datetime.fromtimestamp(exp, core.JST).strftime("%Y-%m-%d まで")
+            t_new, t_by = invite.reward_texts(uid, rec["inviter"], new_code, by_code, until)
+            got_new = await self.dm(uid, t_new)
+            got_by = await self.dm(rec["inviter"], t_by) if t_by else True
+            await self.notify(f"🤝 招待キャンペーン：<@{uid}>（招待 <@{rec['inviter']}>）が{invite.MIN_YEN}円以上買ったので、クーポンを"
+                              + ("2人" if by_code else "入った人だけ（招待した人は今月の上限）") + "に渡しました。"
+                              + ("" if got_new and got_by else "（DM を閉じている人がいます。「📊 招待の状況」で見られます）"))
+            n += 1
+        return n
+
+    async def invite_mine(self, interaction: discord.Interaction) -> None:
+        """自分専用の招待リンクを返す（無ければ作る）。"""
+        if not self.invites.on:
+            return await interaction.response.send_message("いまは招待キャンペーンをお休みしています。", ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        guild = interaction.guild or self._guild()
+        code = self.invites.code_of(interaction.user.id)
+        url = None
+        if code and guild is not None:
+            try:
+                url = next((i.url for i in await guild.invites() if i.code == code), None)
+            except discord.HTTPException:
+                url = None
+        if url is None:
+            ch = None
+            for cid in sorted(self.verify_channels()):   # 入った人が最初に見る「認証」のチャンネルへ
+                ch = self.get_channel(cid)
+                if ch is not None:
+                    break
+            ch = ch or interaction.channel
+            try:
+                inv = await ch.create_invite(max_age=0, max_uses=0, unique=True,
+                                             reason=f"招待キャンペーン（{interaction.user.id}）")
+            except (discord.HTTPException, AttributeError):
+                return await interaction.followup.send("⚠️ 招待リンクを作れませんでした。少し待ってからもう一度押してください。", ephemeral=True)
+            await asyncio.to_thread(self.invites.put_code, interaction.user.id, inv.code, int(inv.uses or 0))
+            url = inv.url
+        await interaction.followup.send(
+            f"🔗 **あなた専用の招待リンク**です（期限なし）。お友だちに送ってください。\n{url}\n"
+            f"-# このリンクから入った人が合計{invite.MIN_YEN}円以上買うと、2人に{invite.PCT}%引きクーポンが届きます。"
+            "入った人は、お店のボタンを1回押すと招待が記録されます。", ephemeral=True)
 
     # ---- 🛟 安全な再起動（実行中・入金確認中の注文が終わるのを待ってから。くわしくは ops.py）
     def busy_now(self) -> list[dict]:
@@ -1980,6 +2107,8 @@ class FreeBot(discord.Client):
             return psp_mod.panel_text(), PspPanel()
         if kind == "recruit":
             return "", recruit.RecruitPanel()   # 中身は埋め込み（panel_embed）
+        if kind == "invite":
+            return invite.panel_text(self.invites), invite.InvitePanel()
         if kind == "console":
             return admin.console_panel_text(self), admin.ConsoleView(self.console_live())
         if kind == "verify":
