@@ -2952,9 +2952,10 @@ class VpsLinkMac(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.p = patch.object(G, "_LEDGER_FILE", Path(self.tmp.name) / "ledger.sqlite3")
         self.p.start()
-        self.env = patch.dict(os.environ, {"MAC_LINK_TOKEN": self.TOKEN})
+        self.env = patch.dict(os.environ, {"MAC_LINK_TOKEN": self.TOKEN, "PAYPAY_DATA_DIR": self.tmp.name})
         self.env.start()
         V._st.update({"sales_at": 0.0, "catalog_at": 0.0, "catalog_hash": "", "results": [], "acks": [], "seen": [], "active_at": 0.0})
+        V._running.clear()
         self.st = S.Settings(os.path.join(self.tmp.name, "s.json"))
         self.bot = SimpleNamespace(settings=self.st, free=SimpleNamespace(A=SimpleNamespace(paypay_gateway=G, _history_rows=lambda: [])))
 
@@ -2983,8 +2984,8 @@ class VpsLinkMac(unittest.TestCase):
         self.assertEqual(V.check(self.TOKEN, bad), "署名がちがう")
         self.assertEqual(V.check(self.TOKEN, self._cmd(ts=time.time() - 3600)), "古すぎる")
         self.assertEqual(V.check("short", self._cmd()), "署名がちがう")             # 合言葉が短すぎる設定では受けない
-        V._st["seen"] = ["c1"]
-        self.assertEqual(V.check(self.TOKEN, self._cmd()), "2回目")
+        self.assertEqual(V.claim("c1", "sales")[0], "new")                          # 2回目かどうかは記録ファイルで見る
+        self.assertEqual(V.claim("c1", "sales")[0], "running")
 
     def test_off_means_nothing_sent_and_nothing_run(self):
         from discord_free import vpslink as V
@@ -3305,6 +3306,86 @@ class LogsKeepNoSecrets(unittest.TestCase):
         text = "\n".join(logs.output)
         self.assertIn("01652076", text)                                       # 結果のコードだけ
         self.assertNotIn("SECRET", text)                                      # 生の応答（文・URL）は残さない
+
+
+class VpsNoDoubleRun(unittest.TestCase):
+    """セキュリティ修正4：VPS の操作は、Mac が再起動しても2回実行しない。記録には秘密を残さない。"""
+    TOKEN = "t" * 40
+
+    def setUp(self):
+        from types import SimpleNamespace
+
+        from discord_free import support as S
+        from discord_free import vpslink as V
+        self.tmp = tempfile.TemporaryDirectory()
+        self.env = patch.dict(os.environ, {"MAC_LINK_TOKEN": self.TOKEN, "PAYPAY_DATA_DIR": self.tmp.name})
+        self.env.start()
+        V._st.update({"results": [], "acks": [], "active_at": 0.0})
+        V._running.clear()
+        st = S.Settings(os.path.join(self.tmp.name, "s.json"))
+        st.set("vps_admin", True)
+        self.bot = SimpleNamespace(settings=st)
+
+    def tearDown(self):
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def _cmd(self, cid="c1", op="pp_send", **args):
+        from discord_free import vpslink as V
+        c = {"id": cid, "op": op, "args": args or {"paypay_id": "tanaka_pp", "yen": "300"}, "ts": time.time(),
+             "pin": "1234-SECRET", "code": "654321"}
+        c["sig"] = V.sign(self.TOKEN, c)
+        return c
+
+    def _restart(self):
+        from discord_free import vpslink as V
+        V._st.update({"results": [], "acks": []})
+        V._running.clear()                                                   # プロセスが入れ替わった（記録ファイルだけが残る）
+
+    def test_done_is_returned_not_rerun_and_journal_has_no_secrets(self):
+        import asyncio
+
+        from discord_free import vpslink as V
+        coros = []
+        with patch.object(V.asyncio, "run_coroutine_threadsafe", side_effect=lambda c, loop: coros.append(c)), \
+                patch("discord_free.maclink.kick"):
+            self.assertEqual(V.handle_response(self.bot, None, {"admin": {"commands": [self._cmd(), self._cmd()]}}), 1)
+
+            async def fake_call(bot, name, args, **kw):
+                return {"ok": True, "title": "送金", "text": "✅ 送りました https://pay.paypay.ne.jp/SECRETLINK", "kind": "money"}
+            with patch("discord_free.opsreg.call", side_effect=fake_call):
+                asyncio.run(coros[0])
+            self.assertIn("SECRETLINK", V._st["results"][0]["text"])           # VPS には全文を返す（頼んだ画面）
+            self._restart()
+            self.assertEqual(V.handle_response(self.bot, None, {"admin": {"commands": [self._cmd()]}}), 0)   # 再起動後の再送
+        self.assertEqual(len(coros), 1)                                          # 2回目は実行しない
+        self.assertEqual(V._st["results"][0]["id"], "c1")                        # 保存した結果を返す
+        raw = open(V._journal_path(), encoding="utf-8").read()
+        for secret in ("SECRETLINK", "1234-SECRET", "654321", "tanaka_pp"):
+            self.assertNotIn(secret, raw)                                        # 記録に暗証番号・6桁・引数・URL を残さない
+        self.assertEqual(oct(os.stat(V._journal_path()).st_mode & 0o777), "0o600")
+
+    def test_interrupted_is_unsure_and_not_rerun(self):
+        from discord_free import vpslink as V
+        coros = []
+        with patch.object(V.asyncio, "run_coroutine_threadsafe", side_effect=lambda c, loop: coros.append(c)), \
+                patch("discord_free.maclink.kick"):
+            V.handle_response(self.bot, None, {"admin": {"commands": [self._cmd("c2")]}})
+            for c in coros:
+                c.close()                                                        # 実行する前に Mac が止まった
+            self._restart()
+            V.handle_response(self.bot, None, {"admin": {"commands": [self._cmd("c2")]}})
+        self.assertEqual(len(coros), 1)                                          # 自動ではやり直さない
+        self.assertIn("結果不明", V._st["results"][0]["text"])
+        self.assertEqual(V.claim("c2", "pp_send")[0], "unsure")
+        self.assertEqual(V._st["acks"], ["c2"])                                  # 受け取りの確認（ack）はいつもどおり返す
+
+    def test_console_output_is_not_kept(self):
+        from discord_free import vpslink as V
+        V.claim("c3", "con_cmd")
+        rec = V._finish("c3", "done", True, "⌨️", "✅ 結果\n```\npassword=hunter2\n```")
+        self.assertNotIn("hunter2", rec["text"])
+        self.assertNotIn("hunter2", open(V._journal_path(), encoding="utf-8").read())
 
 
 class NyankoFlow(unittest.TestCase):

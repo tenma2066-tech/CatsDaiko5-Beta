@@ -11,6 +11,10 @@
   実行は操作の台帳（opsreg.call・via="vps"）だけ。お金・遠隔操作・PayPay のログインは、台帳が毎回 暗証番号＋6桁 を確かめる。
 - 設定 `vps_admin`（既定オフ）でまるごと止められる。オフのあいだは何も送らず、来た操作も実行しない。
 - 操作が動いているあいだは heartbeat を10秒ごとにする（sleep_seconds）。結果ができたら、すぐ送る（maclink.kick）。
+- 2回実行しない（2026-12-03 セキュリティ修正4）：受け取った操作の ID は、実行を始める前に記録ファイル（vpslink_ops.json・権限600）へ書く。
+  重複の判定と記録は同じロックの中で一度に行う。終わった操作がまた届いたら、保存した結果を返す。
+  記録が「実行中」のまま Mac が止まった操作は「結果不明」として返し、自動ではやり直さない。
+  記録に残すのは ID・操作の名前・状態・成否・短い要約（URL・コマンドの出力は残さない）だけ。暗証番号・6桁・引数は残さない。
 """
 from __future__ import annotations
 
@@ -21,8 +25,10 @@ import hmac
 import json
 import logging
 import os
+import re
 import threading
 import time
+from pathlib import Path
 
 log = logging.getLogger("discord_free.vpslink")
 
@@ -65,10 +71,81 @@ def check(token: str, cmd: dict, now: float | None = None) -> str:
         return "時刻がない"
     if abs(now - ts) > CMD_MAX_AGE:
         return "古すぎる"
+    return ""   # 2回目かどうかは claim()（記録ファイル）で見る
+
+
+# ---------------------------------------------------------------- 受け取った操作の記録（再起動しても2回実行しない）
+JOURNAL_KEEP = 2 * 86400
+JOURNAL_MAX = 1000
+_running: set = set()   # このプロセスで、いま実行している操作の ID
+
+
+def _journal_path() -> Path:
+    return Path(os.environ.get("PAYPAY_DATA_DIR", "instance/paypay")) / "vpslink_ops.json"
+
+
+def _jload() -> dict:
+    try:
+        d = json.loads(_journal_path().read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _jsave(d: dict, now: float) -> None:
+    keep = sorted(((k, v) for k, v in d.items() if now - float(v.get("at") or 0) < JOURNAL_KEEP),
+                  key=lambda kv: float(kv[1].get("at") or 0))[-JOURNAL_MAX:]
+    path = _journal_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(dict(keep), f, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+def claim(cid: str, op: str, now: float | None = None) -> tuple[str, dict]:
+    """受け取った操作を記録する。重複の判定と記録を、同じロックの中で一度に行う。
+    戻り値：("new", …)＝初めて（「実行中」と書いた）／("running"|"done"|"unsure", 記録)＝前に受け取っている。"""
+    now = time.time() if now is None else now
     with _lock:
-        if cmd["id"] in _st["seen"]:
-            return "2回目"
-    return ""
+        d = _jload()
+        rec = d.get(cid)
+        if rec:
+            return str(rec.get("status") or "unsure"), rec
+        d[cid] = {"op": str(op)[:60], "status": "running", "at": now}
+        _jsave(d, now)
+        return "new", d[cid]
+
+
+def _summary(op: str, text: str) -> str:
+    """記録に残す短い要約。URL と、コマンドの出力（遠隔操作）は残さない（セキュリティ修正3の方針）。"""
+    if str(op).startswith("con_"):
+        return "（遠隔操作の出力は保存していません）"
+    t = re.sub(r"https?://\S+", "（URL は保存していません）", str(text or ""))
+    t = re.sub(r"```.*?```", "（出力は保存していません）", t, flags=re.S)
+    return t.strip().split("\n")[0][:200]
+
+
+def _finish(cid: str, status: str, ok: bool, title: str, text: str, now: float | None = None) -> dict:
+    now = time.time() if now is None else now
+    with _lock:
+        d = _jload()
+        rec = {**(d.get(cid) or {}), "status": status, "ok": bool(ok), "title": str(title)[:80],
+               "text": _summary((d.get(cid) or {}).get("op", ""), text), "at": now}
+        d[cid] = rec
+        _jsave(d, now)
+        return rec
+
+
+def _queue_result(cid: str, ok: bool, title: str, text: str) -> None:
+    with _lock:
+        if not any(str(r.get("id")) == str(cid) for r in _st["results"]):
+            _st["results"].append({"id": cid, "ok": bool(ok), "title": title, "text": text, "at": time.time()})
+
+
+UNSURE_TEXT = ("結果不明：Mac がこの操作の途中で止まったため、実行されたか分かりません。自動ではやり直しません。"
+               "お金の操作なら「🧾 明細」で確かめてから、必要なら新しくやり直してください。")
 
 
 # ---------------------------------------------------------------- 売上のまとめ
@@ -196,12 +273,25 @@ def _plain(text: str) -> str:
 
 
 async def execute(bot, cmd: dict) -> None:
+    """claim() で「実行中」と書いてから呼ぶ。終わったら記録を「済み」にして、結果を VPS に返す。"""
     from discord_free import maclink, opsreg
-    r = await opsreg.call(bot, str(cmd["op"]), dict(cmd.get("args") or {}), who="VPSの管理画面", via="vps",
-                          pin=str(cmd.get("pin") or ""), code=str(cmd.get("code") or ""))
-    res = {"id": cmd["id"], "ok": bool(r["ok"]), "title": r.get("title", ""), "text": _plain(r.get("text", "")), "at": time.time()}
+    cid = cmd["id"]
     with _lock:
-        _st["results"].append(res)
+        _running.add(cid)
+    try:
+        r = await opsreg.call(bot, str(cmd["op"]), dict(cmd.get("args") or {}), who="VPSの管理画面", via="vps",
+                              pin=str(cmd.get("pin") or ""), code=str(cmd.get("code") or ""))
+    except BaseException:
+        _finish(cid, "unsure", False, str(cmd.get("op")), UNSURE_TEXT)
+        _queue_result(cid, False, str(cmd.get("op")), UNSURE_TEXT)
+        raise
+    finally:
+        with _lock:
+            _running.discard(cid)
+    text = _plain(r.get("text", ""))
+    _finish(cid, "done", bool(r["ok"]), r.get("title", ""), text)
+    _queue_result(cid, bool(r["ok"]), r.get("title", ""), text)   # 画面に出す全文は VPS に返すだけ（記録には要約だけ）
+    with _lock:
         _st["active_at"] = time.time()
     if r.get("kind") != "view":
         refresh_sales_soon()
@@ -222,25 +312,40 @@ def handle_response(bot, loop, res: dict) -> int:
     n = 0
     for cmd in cmds[:20]:
         why = check(token, cmd)
-        if why == "2回目":
-            with _lock:   # 前の ack が届いていない → もう一度 ack だけ返す
-                if cmd.get("id") not in _st["acks"]:
-                    _st["acks"].append(cmd.get("id"))
-            continue
         if why:
             log.warning("vpslink: 操作を捨てました（%s・%s）", why, str(cmd.get("op"))[:40])
             continue
+        cid = str(cmd["id"])
+        state, rec = claim(cid, str(cmd.get("op")))
         with _lock:
-            _st["seen"] = (_st["seen"] + [cmd["id"]])[-500:]
-            _st["acks"].append(cmd["id"])
+            if cid not in _st["acks"]:
+                _st["acks"].append(cid)   # 受け取った（2回目でも ack は返す。前の ack が届いていないかもしれない）
             _st["active_at"] = time.time()
-        if not enabled(bot.settings):
-            with _lock:
-                _st["results"].append({"id": cmd["id"], "ok": False, "title": str(cmd.get("op")),
-                                       "text": "Mac 側で VPS の管理画面がオフになっています（Discord の「🛡 サーバー」でオンにできます）。",
-                                       "at": time.time()})
+        if state in ("done", "unsure"):   # もう終わっている → 保存した結果を返す（やり直さない）
+            _queue_result(cid, bool(rec.get("ok")), str(rec.get("title") or rec.get("op") or ""), str(rec.get("text") or UNSURE_TEXT))
             continue
-        asyncio.run_coroutine_threadsafe(execute(bot, cmd), loop)
+        if state == "running":
+            with _lock:
+                still = cid in _running
+            if not still:   # 記録は「実行中」なのに、このプロセスでは動いていない → 途中で止まった。自動ではやり直さない
+                _finish(cid, "unsure", False, str(rec.get("op") or ""), UNSURE_TEXT)
+                _queue_result(cid, False, str(rec.get("op") or ""), UNSURE_TEXT)
+            continue
+        if not enabled(bot.settings):
+            off = "Mac 側で VPS の管理画面がオフになっています（Discord の「🛡 サーバー」でオンにできます）。"
+            _finish(cid, "done", False, str(cmd.get("op")), off)
+            _queue_result(cid, False, str(cmd.get("op")), off)
+            continue
+        with _lock:
+            _running.add(cid)   # ループで始まる前に、同じ ID がまた届いても「途中で止まった」と取り違えないように
+        try:
+            asyncio.run_coroutine_threadsafe(execute(bot, cmd), loop)
+        except BaseException:
+            with _lock:
+                _running.discard(cid)
+            _finish(cid, "unsure", False, str(cmd.get("op")), UNSURE_TEXT)
+            _queue_result(cid, False, str(cmd.get("op")), UNSURE_TEXT)
+            raise
         n += 1
     from discord_free import maclink
     maclink.kick()
