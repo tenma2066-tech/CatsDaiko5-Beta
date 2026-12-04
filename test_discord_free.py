@@ -2286,11 +2286,17 @@ class PayPayOps(unittest.TestCase):
             calls.append(body)
             return 200, {"header": {"resultCode": "S4002", "resultMessage": "詐欺の可能性"}}
         with patch.object(O.G, "_mobile_post", side_effect=post):
-            with self.assertRaises(O.OpError) as e:
+            with self.assertRaises(O.HalfSheetError) as e:                  # 踏んで進める余地あり（まだ送っていない）
                 asyncio.run(O.send_money("ext-1", 100))
-        self.assertIn("安全のため止めました", e.exception.message)
-        self.assertEqual(len(calls), 1)                                    # 自動で押し切って送り直さない
+        self.assertTrue(e.exception.can_agree)
+        self.assertIn("リスク確認", e.exception.message)
+        self.assertEqual(len(calls), 1)                                    # 自動では押し切らない
         self.assertFalse(calls[0]["ackRiskError"])
+        with patch.object(O.G, "_mobile_post", side_effect=post):          # 同意して送る → ackRiskError=True。それでも断られたら『止めました』
+            with self.assertRaises(O.OpError) as e2:
+                asyncio.run(O.send_money("ext-1", 100, ack=True))
+        self.assertIn("安全のため止めました", e2.exception.message)
+        self.assertTrue(calls[1]["ackRiskError"])
 
     def test_link_create_and_login_errors(self):
         import asyncio
@@ -2577,12 +2583,14 @@ class PayPayOps(unittest.TestCase):
         self.assertIn("足ります", text)
         sent = []
 
-        async def send(ext, yen):
-            sent.append((ext, yen))
+        async def send(ext, yen, ack=False):
+            sent.append((ext, yen, ack))
             return {"order_id": "P2P-1"}
         with patch.object(O, "send_money", side_effect=send):
             r = asyncio.run(O.scan_pay(info))
-        self.assertEqual(sent, [("EXT-9", 800)])                                 # その人に、その金額を送る
+            asyncio.run(O.scan_pay(info, agree=True))                            # 同意して送る → ack=True が渡る
+        self.assertEqual(sent[0], ("EXT-9", 800, False))                         # その人に、その金額を送る
+        self.assertEqual(sent[1], ("EXT-9", 800, True))
         self.assertEqual((r["order_id"], r["amount"], r["merchant_name"]), ("P2P-1", 800, "すずき"))
 
         res["payload"]["codeInfo"]["userCodeInfo"]["amount"] = None              # 金額の決まっていない請求は断る

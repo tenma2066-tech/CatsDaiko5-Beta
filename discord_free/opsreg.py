@@ -924,7 +924,7 @@ async def _pp_scan_pay(bot, a):
     try:
         r = await ppops.scan_pay(info, agree=agree)
     except ppops.HalfSheetError as hs:
-        await _pp_tell(bot, a["_who"], f"支払いリンク：S9999 で保留 {yen:,}円" + ("（同意後も保留）" if agree else ""))
+        await _pp_tell(bot, a["_who"], f"支払い・請求リンク：追加確認で保留 {yen:,}円" + ("（同意後も保留）" if agree else ""))
         raise Fail(hs.message + hs.detail, {"half": True, "can_agree": bool(hs.can_agree), "raw": hs.raw}) from None
     except ppops.OpError as exc:
         await _pp_tell(bot, a["_who"], f"{'結果不明' if exc.unsure else '失敗'}（支払いリンク {yen:,}円）")

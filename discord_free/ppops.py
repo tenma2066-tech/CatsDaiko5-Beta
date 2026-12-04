@@ -308,12 +308,17 @@ async def search_user(term: str) -> dict:
     return {"external_id": str(ext), "name": str(g.get("displayName") or "")[:40], "term": term}
 
 
-async def send_money(external_id: str, yen: int) -> dict:
+async def send_money(external_id: str, yen: int, ack: bool = False) -> dict:
+    """PayPay ID／請求リンクの相手に送金する。ack=True のとき、PayPay の「リスク確認（risk NG・S4002）」に同意して送る。
+    同意していないのに risk NG が出たら HalfSheetError（can_agree=True）＝呼ぶ側が「同意して送る」を出せる。同意後も断られたら OpError。"""
     body = {"amount": int(yen), "theme": "default-sendmoney", "requestId": str(uuid.uuid4()), "externalReceiverId": external_id,
-            "ackRiskError": False, "ackPhoneCallDetected": False, "source": "sendmoney_history_chat", "qrCodeId": "",
+            "ackRiskError": bool(ack), "ackPhoneCallDetected": False, "source": "sendmoney_history_chat", "qrCodeId": "",
             "metricMetadata": {"timestamp": time.time()}}
     status, res = await _post(SEND, P, body, money=True)
-    p = _check(status, res, "送金")
+    if _rc(res) == "S4002" and not ack:   # リスク確認（踏んで進める余地あり）。まだ送っていない
+        raise HalfSheetError("PayPay が安全のため確認を求めています（リスク確認／risk NG）。この送金はまだ成立していません。",
+                             detail="\nPayPay の表示：" + (_msg(res) or "リスクの確認"), can_agree=True, raw=res)
+    p = _check(status, res, "送金")   # ack 済みでも S4002 なら、ここで『止めました』（PayPay がはっきり断った）
     return {"order_id": str(p.get("orderId") or "")}
 
 
@@ -689,7 +694,7 @@ async def scan_pay(info: dict, agree: bool = False) -> dict:
     agree=True のときは『同じような支払い』等の追加確認（ハーフシート）に同意して送る。
     個人の請求リンク（kind=p2p）は、その人に送金する（「PayPay ID に送金」と同じ executeP2PSendMoney）。"""
     if info.get("kind") == "p2p":
-        r = await send_money(info["receiver_id"], int(info["amount"]))
+        r = await send_money(info["receiver_id"], int(info["amount"]), ack=agree)   # agree＝リスク確認に同意して送る
         return {"order_id": r.get("order_id", ""), "status": "", "amount": int(info["amount"]),
                 "merchant_name": info.get("store") or "", "return_url": ""}
     body = {"requestId": str(uuid.uuid4()), "merchantId": info["merchant_id"],

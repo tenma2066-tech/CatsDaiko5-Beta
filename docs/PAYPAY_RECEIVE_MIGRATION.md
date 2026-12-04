@@ -286,6 +286,13 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-12-04（請求リンクの risk NG を「同意して送る」で踏んで進めるように）
+- 症状：個人の請求リンク（p2p01_…＝人への送金）で「PayPay が安全のため止めました（Operation was blocked due to risk NG.）」が出て進まない。
+- これは PayPay のリスク判定（S4002）。`send_money` に `ack` を追加：同意していないのに risk NG が出たら `HalfSheetError(can_agree=True)` を投げ、
+  支払いリンクの S9999 と同じ「⚠️ 同意して払う（ScanAgree）」が出る。同意すると `ackRiskError:True` で送り直す。同意後も S4002 なら『止めました』（PayPay がはっきり断った）。
+- `scan_pay` の p2p 分岐が `agree` を `send_money(ack=agree)` に渡す。既定は踏まない（毎回オーナーが「同意して払う」を押す）。監査ログの文言も S9999 固定をやめ汎用化。
+- テスト：`test_discord_free.py` の send_money（HalfSheetError＋ack で止められる）・p2p scan_pay（ack 伝搬）を更新。全体のテスト成功。
+
 ### 2026-12-04（PayPay ウェブログインのセッションを取り込み、連携（OPA decision）を本人として通す）
 - オーナーの依頼：「アプリにはログインできないので、Web トークンをログインで拾えるようにして。ほぼアプリと同じ操作をしたい」。
 - 仕組み：Web の連携は www.paypay.ne.jp に **ログインした本人の Cookie**（＝ウェブ用セッション）で動く。アプリ用トークン（app4 Bearer）とは別物。
