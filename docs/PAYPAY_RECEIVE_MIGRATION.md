@@ -286,6 +286,16 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-12-04（Web ログインの調査：一発勝負前提で、判定を check_token に・保存前に検証）
+- 判明：Web ログインは**別クライアント**（`pay2-consumer-web-client`）で、口は `POST /app/v1/oauth/token`（grant_type=password→otp・**SMS は数字コード**・scope SIGN_IN）。
+  mint が使う電話番号＋パスワード＋**OTL リンク**（`pay2-mobile-app-client`・app4）とは別系統。→ **モバイルのログインで拾った Cookie は、Web ログイン（本人）として無効な可能性が高い**。
+- 一発を無駄にしない対策：`web_verify` の判定を、ログイン本人でないと通らない **`POST /app/v1/oauth/check_token`** に変更（OPA 一覧はトークンだけでも 200 になり当てにならないため使わない）。
+  `paypay_login.store()` は、保存の前に `web_verify(cookies)` でその場検証し、**本人として通ったときだけ** `web.enc` に保存（ダメなら保存しない・理由を返す）。
+- iPhone の影響：PayPay は「1アカウント＝1台（アプリ）」。iPhone の **PayPay アプリ**にログインすると、Mac の**モバイルトークン**（アプリのデバイスセッション）が蹴られうる（過去の無効化は IP 原因と結論＝§17 だが、デバイス競合の線は別途ありうる）。
+  **Web セッション（ブラウザの Cookie）はアプリと別種**なので、アプリのログインで即無効にはなりにくい（ただし未検証）。
+- 次の一手（未・要確認）：本物の Web ログインは `POST /app/v1/oauth/token`（password→otp 数字コード）で consumer-web の access_token／セッションを取る流れ。これを実装すれば連携の decision が本人として通る見込み。別 SMS（数字）が1回要るため、作る前にオーナーに確認する。
+- テスト `test_discord_opa.py`（27件・web_verify は check_token 判定）。全体のテスト成功。
+
 ### 2026-12-04（PayPay：お知らせ取得・送金リンクの保留解除を広げる）
 - オーナーの指示（続き）：ウェブログインを今やる／送金リンクの保留解除／PayPay のお知らせ取得。
 - **お知らせ**：`GET /bff/v1/getNotificationList`（アプリ用トークンで通る・読むだけで確認）。`ppops.notices()`/`notices_text()`・台帳 `pp_notices`・パネル「📢 お知らせ」。

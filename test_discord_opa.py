@@ -321,19 +321,24 @@ class WebSession(unittest.IsolatedAsyncioTestCase):
         got = jar.filter_cookies(URL(G.OPA_BASE))
         self.assertEqual(got["ppweb"].value, "V1")
 
-    async def test_web_verify_ok_and_expired(self):
+    async def test_web_verify_uses_check_token(self):
         G.set_web_session({"ppweb": "V1"})
-        fake = _FakeSession({})
-        fake.get_status = 200
-        with patch.object(G, "_fresh_mobile", AsyncMock(return_value=self.acc)), patch.object(G, "_session", fake):
+        okfake = _FakeSession({G.OPA_CHECK_TOKEN: (200, {"result": "ok"})})       # ログイン済み
+        with patch.object(G, "_fresh_mobile", AsyncMock(return_value=self.acc)), patch.object(G, "_session", okfake):
             self.assertTrue((await G.web_verify())["ok"])
-        fake.get_status = 403
-        with patch.object(G, "_fresh_mobile", AsyncMock(return_value=self.acc)), patch.object(G, "_session", fake):
+        self.assertEqual(okfake.calls[0][0], G.OPA_CHECK_TOKEN)                   # OPA 一覧ではなく check_token で判定
+        ngfake = _FakeSession({G.OPA_CHECK_TOKEN: (401, {})})                     # 本人として認識されない
+        with patch.object(G, "_fresh_mobile", AsyncMock(return_value=self.acc)), patch.object(G, "_session", ngfake):
             r = await G.web_verify()
         self.assertFalse(r["ok"])
-        self.assertIn("切れて", r["reason"])
+        self.assertIn("本人として", r["reason"])
+        empty = _FakeSession({G.OPA_CHECK_TOKEN: (200, {})})                      # 200 でも中身が空＝未ログイン
+        with patch.object(G, "_fresh_mobile", AsyncMock(return_value=self.acc)), patch.object(G, "_session", empty):
+            self.assertFalse((await G.web_verify())["ok"])
+        with patch.object(G, "_fresh_mobile", AsyncMock(return_value=self.acc)), patch.object(G, "_session", _FakeSession({G.OPA_CHECK_TOKEN: (200, {"r": 1})})):
+            self.assertTrue((await G.web_verify(cookies={"ppweb": "X"}))["ok"])    # cookies 直指定（保存前の検証）
         G.clear_web_session()
-        self.assertFalse((await G.web_verify())["ok"])                 # 未ログイン
+        self.assertFalse((await G.web_verify())["ok"])                            # 未ログイン（通信しない）
 
     async def test_authorize_uses_web_cookies_for_the_session(self):
         G.set_web_session({"ppweb": "V1"})

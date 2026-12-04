@@ -565,21 +565,33 @@ def _web_cookie_jar(session: dict):
     return jar
 
 
-async def web_verify() -> dict:
-    """Web ログインのセッションがまだ有効か（連携中の一覧が読めるかで確かめる）。戻り値 {ok, reason}。"""
-    session = web_session()
-    if not session:
+OPA_CHECK_TOKEN = "https://www.paypay.ne.jp/app/v1/oauth/check_token"   # OPA_BASE はこの下で定義されるため、ここは文字列で持つ
+
+
+async def web_verify(cookies: dict | None = None) -> dict:
+    """Web ログインのセッションが「本人としてログイン済み」か確かめる。戻り値 {ok, reason}。
+    判定は check_token（ログインしていないと通らない）。OPA の一覧はトークンだけでも通ってしまい当てにならないため使わない。
+    cookies を渡せば保存前のそのセッションを試す（ログインの最中の検証用）。空なら保存済みを試す。"""
+    cj = cookies if cookies is not None else (web_session() or {}).get("cookies")
+    if not cj:
         return {"ok": False, "reason": "ウェブにログインしていません。"}
     account = await _fresh_mobile(force=False)
-    headers = {k: v for k, v in _opa_headers(account).items()}
-    jar = _web_cookie_jar(session)
+    headers = dict(_opa_headers(account))
+    from yarl import URL
+    jar = aiohttp.CookieJar(unsafe=True)
+    jar.update_cookies(cj, response_url=URL(OPA_BASE))
     try:
         async with _session(timeout=aiohttp.ClientTimeout(total=20), headers=headers, cookie_jar=jar) as s:
-            async with s.get(OPA_AUTHORIZATIONS, params={"payPayLang": "ja"}) as r:
-                ok = r.status == 200
+            async with s.post(OPA_CHECK_TOKEN, params={"payPayLang": "ja"}) as r:
+                status = r.status
+                try:
+                    body = await r.json(content_type=None)
+                except Exception:
+                    body = None
     except (aiohttp.ClientError, asyncio.TimeoutError):
         return {"ok": False, "reason": "通信エラー。少し待ってからお試しください。"}
-    return {"ok": ok, "reason": "" if ok else "ウェブのログインが切れています。ログインし直してください。"}
+    ok = status == 200 and bool(body)
+    return {"ok": ok, "reason": "" if ok else "ウェブのログインが確認できません（この取り込み方では本人として認識されない可能性があります）。"}
 
 
 def _mobile_headers(device_uuid: str, access_token: str | None = None) -> dict:
