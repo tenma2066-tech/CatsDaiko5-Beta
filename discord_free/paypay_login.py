@@ -64,6 +64,16 @@ def store(out: dict) -> dict:
             time.sleep(3)
     if not res.get("ok"):   # 新しいトークンが使えない → 前の接続に戻す（前も無ければ空にする）
         G._write_mobile(before) if before else G.clear_mobile_account()
+    elif out.get("web_cookies"):   # モバイルが使えたときだけ、Web ログイン（連携用）も保存して確かめる
+        try:
+            G.set_web_session(out["web_cookies"])
+            wv = asyncio.run(G.web_verify())
+            res["web"] = bool(wv.get("ok"))
+            if not wv.get("ok"):
+                G.clear_web_session()
+        except Exception:  # noqa: BLE001  Web ログインの保存に失敗しても、モバイルの取り込みは成功として扱う
+            log.exception("paypay_login: web session store failed")
+            res["web"] = False
     payments.forget()
     return res
 

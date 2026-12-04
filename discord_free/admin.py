@@ -1745,7 +1745,8 @@ class PPOpsView(discord.ui.View):
                                       ("🔀 支払いリンクの設定", self._scan_cfg, discord.ButtonStyle.secondary, 3),
                                       (scan_lbl, self._scan, discord.ButtonStyle.danger, 4),
                                       ("🔗 外部サービスと連携", self._opa, discord.ButtonStyle.danger, 4),
-                                      ("🔗 連携中のサービス", self._opa_list, discord.ButtonStyle.secondary, 4)):
+                                      ("🔗 連携中", self._opa_list, discord.ButtonStyle.secondary, 4),
+                                      ("🔗 連携ログイン", self._opa_web, discord.ButtonStyle.secondary, 4)):
             b = discord.ui.Button(label=label, style=style, row=row)
             b.callback = self._wrap(fn)
             self.add_item(b)
@@ -1805,6 +1806,9 @@ class PPOpsView(discord.ui.View):
 
     async def _opa_list(self, ia):
         await _run_op(ia, "opa_list")
+
+    async def _opa_web(self, ia):
+        await _run_op(ia, "opa_web_check")
 
     async def _scan_cfg(self, ia):
         await _send(ia, scan_cfg_text(self.settings), title="🔀 支払いリンクの設定", view=ScanCfgView(self.settings))

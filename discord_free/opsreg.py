@@ -746,6 +746,17 @@ async def _opa_preview(bot, a):
     return opa.preview_text(info), {"info": info}
 
 
+@op("opa_web_check", "🔗 連携ログインの状態", "paypay")
+async def _opa_web_check(bot, a):
+    import paypay_gateway
+    if not paypay_gateway.web_session():
+        return ("🔗 連携用の**ウェブログインは未設定**です。\n"
+                "「🔑 PayPayに接続（ログイン）」でログインすると、連携（承認）まで通せるようになります。")
+    r = await paypay_gateway.web_verify()
+    return "🔗 連携用のウェブログイン：" + ("✅ **有効**（連携の承認ができます）" if r.get("ok")
+                                            else f"⚠️ **切れています**（{r.get('reason')}）。ログインし直してください。")
+
+
 @op("opa_list", "🔗 連携中のサービス", "paypay")
 async def _opa_list(bot, a):
     import paypay_gateway
@@ -769,9 +780,11 @@ async def _opa_link(bot, a):
     r = await paypay_gateway.opa_authorize(a["api_key"], scopes, str(a.get("request_token") or ""))
     if not r.get("ok"):
         if r.get("needs_app"):
-            raise Fail("この連携は、ボットからは完了できませんでした（PayPay が本人のログインを求めています）。\n"
-                       "お手数ですが、**スマホの PayPay アプリ**で同じ連携リンクを開いて「承認」してください（SMS は不要）。\n"
-                       "ブラウザで開くと出ないことがあります。リンクを自分のスマホに送って、PayPay アプリで開いてください。"
+            web = "ウェブにログイン済み" if paypay_gateway.web_session() else "ウェブに未ログイン"
+            raise Fail("連携の承認が、本人ログインの確認で止まりました（USER_NOT_FOUND）。\n"
+                       f"いまの状態：{web}。管理パネル「🟥 PayPay」→「🔑 PayPayに接続（ログイン）」で、"
+                       "PayPay の**ウェブにログイン**し直してから、もう一度お試しください。\n"
+                       "-# ログインには電話番号・パスワードと、SMS に届くリンクが要ります。"
                        + ("\n-# PayPay 側の権限は付いています。" if r.get("granted") else ""))
         raise Fail(r.get("reason") or "連携できませんでした。")
     granted = (r.get("data") or {}).get("scopeList") or scopes

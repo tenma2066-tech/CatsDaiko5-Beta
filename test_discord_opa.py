@@ -2,9 +2,14 @@
 ネットには出さない（_opa_call を差し替える）。本物の承認は送らない。"""
 import base64
 import json
+import os
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+
+from cryptography.fernet import Fernet
 
 import paypay_gateway as G
 from discord_free import opa, opsreg
@@ -103,7 +108,7 @@ class _FakeSession:
         status, body = self.replies.get(url, (404, {}))
         return _FakeResp(status, body)
 
-    def get(self, url, allow_redirects=True):
+    def get(self, url, params=None, allow_redirects=True):
         self.gets.append(url)
         return _FakeResp(self.get_status, {})
 
@@ -244,7 +249,7 @@ class AdminUI(unittest.IsolatedAsyncioTestCase):
             v = admin.PPOpsView(st)
         labels = [c.label for c in v.children]
         self.assertIn("🔗 外部サービスと連携", labels)
-        self.assertIn("🔗 連携中のサービス", labels)
+        self.assertIn("🔗 連携中", labels)
         rows = {}
         for c in v.children:
             rows[c.row] = rows.get(c.row, 0) + 1
@@ -284,6 +289,84 @@ class AdminUI(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(args.args[1], "opa_link")
         self.assertEqual(args.args[2]["api_key"], APIKEY)
         self.assertEqual(sorted(args.args[2]["scope"].split(",")), ["direct_debit", "get_balance"])
+
+
+class WebSession(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.p = [patch.object(G, "_WEB_FILE", Path(self.tmp.name) / "web.enc"),
+                  patch.dict(os.environ, {"PAYPAY_ENCRYPTION_KEY": Fernet.generate_key().decode()})]
+        for x in self.p:
+            x.start()
+        self.acc = {"access_token": "tok", "device_uuid": "duid", "refreshed_at": 0}
+
+    def tearDown(self):
+        for x in reversed(self.p):
+            x.stop()
+        self.tmp.cleanup()
+
+    def test_store_and_clear(self):
+        self.assertIsNone(G.web_session())
+        G.set_web_session({"ppweb": "V1", "token_V2": "x"})
+        self.assertEqual(G.web_session()["cookies"]["ppweb"], "V1")
+        self.assertTrue(G.web_saved())
+        with self.assertRaises(G.PayPayError):
+            G.set_web_session({})
+        G.clear_web_session()
+        self.assertIsNone(G.web_session())
+
+    async def test_cookie_jar_has_cookies(self):
+        from yarl import URL
+        jar = G._web_cookie_jar({"cookies": {"ppweb": "V1"}})
+        got = jar.filter_cookies(URL(G.OPA_BASE))
+        self.assertEqual(got["ppweb"].value, "V1")
+
+    async def test_web_verify_ok_and_expired(self):
+        G.set_web_session({"ppweb": "V1"})
+        fake = _FakeSession({})
+        fake.get_status = 200
+        with patch.object(G, "_fresh_mobile", AsyncMock(return_value=self.acc)), patch.object(G, "_session", fake):
+            self.assertTrue((await G.web_verify())["ok"])
+        fake.get_status = 403
+        with patch.object(G, "_fresh_mobile", AsyncMock(return_value=self.acc)), patch.object(G, "_session", fake):
+            r = await G.web_verify()
+        self.assertFalse(r["ok"])
+        self.assertIn("切れて", r["reason"])
+        G.clear_web_session()
+        self.assertFalse((await G.web_verify())["ok"])                 # 未ログイン
+
+    async def test_authorize_uses_web_cookies_for_the_session(self):
+        G.set_web_session({"ppweb": "V1"})
+        dec_url = G.OPA_SESSIONS + "/SID1/decision"
+        fake = _FakeSession({G.OPA_SESSIONS: (200, {"resultInfo": {"code": "SUCCESS"}}),
+                             G.OPA_AUTHORIZATIONS: (201, {"resultInfo": {"code": "SUCCESS"}, "data": {}}),
+                             dec_url: (200, {"resultInfo": {"code": "SUCCESS"}, "data": {}})}, sid="SID1")
+        with patch.object(G, "_fresh_mobile", AsyncMock(return_value=self.acc)), patch.object(G, "_session", fake):
+            r = await G.opa_authorize(APIKEY, ["get_balance"], request_token="rt")
+        self.assertTrue(r["ok"] and r["decided"])
+        from yarl import URL
+        self.assertEqual(fake.jar.filter_cookies(URL(G.OPA_BASE))["ppweb"].value, "V1")   # Web ログインの Cookie で通す
+
+
+class LoginStore(unittest.TestCase):
+    def test_store_saves_web_session_when_mobile_ok(self):
+        import discord_free.paypay_login as L
+        calls = {}
+        fake_g = SimpleNamespace(
+            mobile_account=lambda: None,
+            set_mobile_account=lambda *a: calls.setdefault("mobile", a),
+            mobile_verify=AsyncMock(return_value={"ok": True, "balance": 100}),
+            web_verify=AsyncMock(return_value={"ok": True}),
+            set_web_session=lambda c: calls.setdefault("web", c),
+            clear_web_session=lambda: calls.setdefault("web_cleared", True),
+            clear_mobile_account=lambda: None, _write_mobile=lambda d: None)
+        fake_pay = SimpleNamespace(paypay_billing=lambda: True, set_switches=lambda s: None, switches=lambda: {}, forget=lambda: None)
+        out = {"access_token": "a" * 30, "refresh_token": "b" * 30, "device_uuid": "d", "web_cookies": {"ppweb": "V1"}}
+        with patch.dict("sys.modules", {"paypay_gateway": fake_g, "payments": fake_pay}):
+            res = L.store(out)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["web"])
+        self.assertEqual(calls["web"], {"ppweb": "V1"})
 
 
 if __name__ == "__main__":

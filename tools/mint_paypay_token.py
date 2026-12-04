@@ -414,7 +414,13 @@ def mint(phone: str, password: str, ask_otp) -> dict:
     else:
         code = res["code"]
     at, rt = _exchange_token(session, cookies, cv, code, headers)
-    return {"device_uuid": device_uuid, "access_token": at, "refresh_token": rt}
+    # Web ログインのセッション（連携＝OPA の承認など、「本人ログイン」が要る操作のため）。
+    # サインイン〜2FA で www.paypay.ne.jp にログイン済みの Cookie が付いている。それを控える（トークンとは別物）。
+    web_cookies = {}
+    for name, value in {**cookies, **{c.name: c.value for c in session.cookies}}.items():
+        if name and value and name.lower() != "aws-waf-token":   # WAF の Cookie は本人情報ではないので除く
+            web_cookies[name] = value
+    return {"device_uuid": device_uuid, "access_token": at, "refresh_token": rt, "web_cookies": web_cookies}
 
 
 def main() -> int:

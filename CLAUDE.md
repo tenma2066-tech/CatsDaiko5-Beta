@@ -38,6 +38,7 @@
     計画と経緯は **`docs/PLAN_PANELS_VPS.md`**。
     **🖥 ターミナル**（`/admin/term`・2026-12-03）：Mac の本物の端末（`discord_free/webterm.py`）を xterm.js で操作。開くのは台帳の `con_web_open`（二段構え）。
     開いているあいだだけ Mac → VPS `/api/mac/term` を直接やり取り（heartbeat とは別・往復0.1秒ほど）。打った文字・画面は保存しない。
+  - **PayPay ウェブログイン**（2026-12-04）：「🔑 PayPayに接続（ログイン）」で、モバイルのトークンに加え**連携用のウェブセッション（Cookie）**も保存（`paypay_gateway.web_session`・`web.enc`）。連携（OPA decision）を本人として通すため。
   - **🔗 外部サービスとの連携**（2026-12-04・OPA user_authorization）：連携リンクを貼ると、連携先・権限を表示 → 二段構え → 承認（アプリ用トークンで承認・SMS不要）。
     `paypay_gateway.opa_*`・`discord_free/opa.py`・台帳 `opa_preview`/`opa_list`/`opa_link`（money）。PayPay 操作パネルの「🔗」。経緯は §16。
   - **👤 マイページ・クーポンを選ぶ・失敗時の案内**（2026-12-04・`discord_free/mypage.py`）：客向けパネルの「👤 マイページ」に注文・クーポン・AI・招待・チケットを集約。

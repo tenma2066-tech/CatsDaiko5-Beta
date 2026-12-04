@@ -286,6 +286,17 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-12-04（PayPay ウェブログインのセッションを取り込み、連携（OPA decision）を本人として通す）
+- オーナーの依頼：「アプリにはログインできないので、Web トークンをログインで拾えるようにして。ほぼアプリと同じ操作をしたい」。
+- 仕組み：Web の連携は www.paypay.ne.jp に **ログインした本人の Cookie**（＝ウェブ用セッション）で動く。アプリ用トークン（app4 Bearer）とは別物。
+  `/portal/api/v2/oauth2/token`（web）系のログインで作られる。**既存のログイン（電話番号＋パスワード＋SMS リンク）の途中で付く www.paypay.ne.jp の Cookie を控えて保存**する方式にした。
+- 追加：`paypay_gateway.py` に `set_web_session`/`web_session`/`clear_web_session`/`web_verify`（有効確認）と、暗号化保存 `web.enc`。
+  `tools/mint_paypay_token.py` の `mint()` が `web_cookies`（aws-waf-token を除く paypay.ne.jp の Cookie）も返す。`discord_free/paypay_login.store()` が、モバイルが使えたときに Web セッションも保存して `web_verify` で確かめる。
+- `opa_authorize` は Web セッションがあれば、その Cookie で ①セッション ③decision を通す（本人として・USER_NOT_FOUND を回避）。承認失敗が USER_NOT_FOUND のときは「ウェブにログインし直して」と案内。
+  台帳に `opa_web_check`（連携ログインの状態）。PayPay 操作パネルに「🔗 連携ログイン」。
+- 使い方：管理パネル「🟥 PayPay」→「🔑 PayPayに接続（ログイン）」で電話番号・パスワード・SMS リンクを入れると、モバイルのトークンと一緒に**連携用のウェブログインも保存**される。以後「🔗 外部サービスと連携」で貼る→承認まで通る見込み。
+- 注意：**本番の PayPay ログインは実際に1回ログインしないと検証できない**。実地で USER_NOT_FOUND 等が残る場合は、保存した Cookie の種類・decision の要求ヘッダを実レスポンスで詰める。テスト `test_discord_opa.py`（24件）は保存・確認・Cookie 利用・ログイン保存をカバー。
+
 ### 2026-12-04（OPA 連携の限界：decision は本人ログインが要る＝USER_NOT_FOUND・アプリでの承認を案内）
 - 実地：新しいリンクでも decision（`/app/opa/auth/v1/sessions/{sid}/decision`）が **USER_NOT_FOUND**。auth 側は「ログイン済みの本人」を要求し、
   アプリ用トークン（Bearer/X-USER-TOKEN）は本人として認識されない（customer 側の権限付与＝hasScope は通るが、相手への通知にはならない）。

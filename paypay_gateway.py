@@ -502,6 +502,86 @@ def clear_mobile_account() -> None:
     _write_mobile({})
 
 
+# ---- Web ログインのセッション（連携＝OPA の承認など、「本人ログイン」が要る操作のため。2026-12-04）
+# モバイルのトークンは app4 の Bearer。こちらは www.paypay.ne.jp に **ログインした本人** の Cookie。
+# これがあると OPA の decision（連携の承認）が USER_NOT_FOUND にならずに通る。
+_WEB_FILE = _ROOT / "web.enc"
+
+
+def web_saved() -> bool:
+    try:
+        return bool(github_runtime_store.read_blob("paypay/web.enc", _WEB_FILE))
+    except github_runtime_store.RuntimeStoreError:
+        return True
+
+
+def _write_web(data: dict) -> None:
+    raw = _cipher().encrypt(json.dumps(data).encode())
+    if github_runtime_store.enabled():
+        try:
+            github_runtime_store.write_blob("paypay/web.enc", raw)
+        except github_runtime_store.RuntimeStoreError as exc:
+            raise PayPayError("runtime_store", str(exc)) from exc
+        return
+    _write_private(_WEB_FILE, raw)
+
+
+def web_session() -> dict | None:
+    """保存した Web ログインのセッション（{cookies:{...}, saved_at}）。無ければ None。"""
+    try:
+        raw = github_runtime_store.read_blob("paypay/web.enc", _WEB_FILE)
+    except github_runtime_store.RuntimeStoreError as exc:
+        raise PayPayError("runtime_store", str(exc)) from exc
+    if not raw:
+        return None
+    try:
+        data = json.loads(_cipher().decrypt(raw))
+    except PayPayError:
+        raise
+    except Exception:
+        raise PayPayError("web_unreadable", "取り込んだPayPay（ウェブ）の情報を読み取れません。ログインし直してください。") from None
+    if not isinstance(data, dict) or not isinstance(data.get("cookies"), dict) or not data["cookies"]:
+        return None
+    return data
+
+
+def set_web_session(cookies: dict) -> None:
+    """Web ログインの Cookie を取り込む（連携の承認などに使う）。値はログ・画面に出さない。"""
+    cookies = {str(k): str(v) for k, v in (cookies or {}).items() if k and v}
+    if not cookies:
+        raise PayPayError("bad_web_session", "ウェブのログイン情報が空です。ログインし直してください。")
+    _write_web({"cookies": cookies, "saved_at": time.time()})
+
+
+def clear_web_session() -> None:
+    _write_web({})
+
+
+def _web_cookie_jar(session: dict):
+    """保存した Cookie から aiohttp の CookieJar を作る（www.paypay.ne.jp 用）。"""
+    from yarl import URL
+    jar = aiohttp.CookieJar(unsafe=True)
+    jar.update_cookies(session["cookies"], response_url=URL(OPA_BASE))
+    return jar
+
+
+async def web_verify() -> dict:
+    """Web ログインのセッションがまだ有効か（連携中の一覧が読めるかで確かめる）。戻り値 {ok, reason}。"""
+    session = web_session()
+    if not session:
+        return {"ok": False, "reason": "ウェブにログインしていません。"}
+    account = await _fresh_mobile(force=False)
+    headers = {k: v for k, v in _opa_headers(account).items()}
+    jar = _web_cookie_jar(session)
+    try:
+        async with _session(timeout=aiohttp.ClientTimeout(total=20), headers=headers, cookie_jar=jar) as s:
+            async with s.get(OPA_AUTHORIZATIONS, params={"payPayLang": "ja"}) as r:
+                ok = r.status == 200
+    except (aiohttp.ClientError, asyncio.TimeoutError):
+        return {"ok": False, "reason": "通信エラー。少し待ってからお試しください。"}
+    return {"ok": ok, "reason": "" if ok else "ウェブのログインが切れています。ログインし直してください。"}
+
+
 def _mobile_headers(device_uuid: str, access_token: str | None = None) -> dict:
     h = dict(MOBILE_HEADERS)
     if device_uuid:
@@ -775,7 +855,8 @@ async def opa_authorize(api_key: str, scopes, request_token: str = "") -> dict:
         return {"ok": False, "code": "bad_request", "reason": "連携先（apiKey）と権限（scope）が必要です。"}
     account = await _fresh_mobile(force=False)
     headers = _opa_headers(account)
-    jar = aiohttp.CookieJar(unsafe=True)
+    web = web_session()                     # Web ログインの Cookie があれば、本人として decision を通せる
+    jar = _web_cookie_jar(web) if web else aiohttp.CookieJar(unsafe=True)
     try:
         async with _session(timeout=aiohttp.ClientTimeout(total=25), headers=headers, cookie_jar=jar) as session:
             sid = ""
