@@ -650,6 +650,120 @@ async def mobile_get_raw(full_url: str):
     return await _mobile_get(URL(full_url, encoded=True), {})
 
 
+# ---------------------------------------------------------------- OPA（PayPay オープン決済）のアカウント連携（2026-12-04）
+# 外部サービス（例：Uber Eats）の「連携リンク」を承認して、その相手が PayPay で決済できるようにする。
+# 承認はアプリ用トークン（Bearer＋X-USER-TOKEN）で行う（Web ログイン＝SMS は要らない。2026-12-04 実地で確認）。
+OPA_BASE = "https://www.paypay.ne.jp"
+OPA_AUTHORIZATIONS = OPA_BASE + "/app/opa/customer/v1/authorizations"
+OPA_SESSIONS = OPA_BASE + "/app/opa/auth/v1/sessions"
+OPA_SCOPES_JA = {
+    "direct_debit": "残高から引き落とす（相手がいつでも決済できる）",
+    "get_balance": "残高を見る",
+    "preauth_capture_native": "支払いを仮押さえして、あとで確定する",
+    "continuous_payments": "継続して支払う（サブスクなど）",
+    "pending_payments": "保留中の支払いを処理する",
+    "merchant_payments": "加盟店としての支払い",
+    "user_profile": "プロフィール（名前など）を見る",
+    "user_authorization": "アカウント連携",
+}
+
+
+def opa_scope_ja(scope: str) -> str:
+    return OPA_SCOPES_JA.get(scope, scope)
+
+
+def opa_decode(url_or_token: str) -> dict:
+    """連携リンク（…/opa/user_authorization?apiKey=…&requestToken=…）を読む。ネットには出ない
+    （requestToken は JWT。中身＝連携先・権限 を読むだけで、署名は確認しない）。
+    戻り値 {apiKey, requestToken, iss, redirect, scopes:[...], reference_id}。読めなければ PayPayError。"""
+    import base64 as _b64
+    from urllib.parse import parse_qs, urlparse
+    s = (url_or_token or "").strip()
+    api_key, token = "", ""
+    if "apiKey=" in s or "requestToken=" in s or s.lower().startswith("http"):
+        q = parse_qs(urlparse(s).query)
+        api_key = (q.get("apiKey") or [""])[0].strip()
+        token = (q.get("requestToken") or [""])[0].strip()
+    if not token and s.count(".") == 2 and " " not in s:
+        token = s
+    if not token:
+        raise PayPayError("opa_link", "連携リンクが読めません。`…/opa/user_authorization?apiKey=…&requestToken=…` の形のリンクを貼ってください。")
+    try:
+        part = token.split(".")[1]
+        part += "=" * (-len(part) % 4)
+        claims = json.loads(_b64.urlsafe_b64decode(part))
+    except Exception:
+        raise PayPayError("opa_link", "連携リンクの中身を読めませんでした。リンクが正しいか確認してください。") from None
+    scopes = [x.strip() for x in str(claims.get("scope") or "").split(",") if x.strip()]
+    return {"apiKey": api_key, "requestToken": token, "iss": str(claims.get("iss") or ""),
+            "redirect": str(claims.get("redirectUrl") or ""), "scopes": scopes,
+            "reference_id": str(claims.get("referenceId") or "")}
+
+
+def _opa_headers(account: dict) -> dict:
+    tok = account["access_token"]
+    h = _mobile_headers(account["device_uuid"], tok)
+    h.update({"X-USER-TOKEN": tok, "Content-Type": "application/json", "Accept": "application/json",
+              "Origin": OPA_BASE, "Referer": OPA_BASE + "/app/opa/user_authorization",
+              "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)"})
+    return h
+
+
+async def _opa_call(method: str, url: str, json_body: dict | None = None):
+    """OPA の API を叩く（アプリ用トークン。401 なら1回だけ更新してやり直す）。戻り値 (status, body)。"""
+    account = await _fresh_mobile(force=False)
+    for attempt in range(2):
+        headers = _opa_headers(account)
+        try:
+            async with _session(timeout=aiohttp.ClientTimeout(total=25), headers=headers) as session:
+                async with session.request(method, url, params={"payPayLang": "ja"}, json=json_body) as r:
+                    status = r.status
+                    try:
+                        body = await r.json(content_type=None)
+                    except Exception:
+                        body = None
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            raise PayPayError("opa_network", "PayPay との通信でエラーが発生しました。少し待ってからお試しください。") from None
+        if status == 401 and attempt == 0:
+            account = await _fresh_mobile(force=True)
+            continue
+        return status, (body if isinstance(body, dict) else {})
+    return status, (body if isinstance(body, dict) else {})
+
+
+def _opa_reason(status: int, code: str | None) -> str:
+    return {
+        "OPA_CLIENT_NOT_FOUND": "連携先が見つかりません（リンクの apiKey が正しくないか、提供元で無効になっています）。",
+        "UNAUTHORIZED": "PayPay の接続が切れています。Mac でトークンを取り込み直してください。",
+        "INVALID_REQUEST_PARAMS": "連携に必要な項目（権限など）が足りません。別の連携リンクをお試しください。",
+        "INTERNAL_SERVER_ERROR": "PayPay 側で一時的なエラーが起きました。少し待ってからお試しください。",
+    }.get(code or "", f"連携できませんでした（{code or ('HTTP ' + str(status))}）。")
+
+
+async def opa_list() -> list:
+    """いま連携しているサービスの一覧（読むだけ）。各要素は PayPay が返すそのまま（clientId・clientName・scope など）。"""
+    status, body = await _opa_call("GET", OPA_AUTHORIZATIONS)
+    ri = body.get("resultInfo") or {}
+    if status != 200 or ri.get("code") != "SUCCESS":
+        raise PayPayError("opa_list", _opa_reason(status, ri.get("code")))
+    return (body.get("data") or {}).get("authorizations") or []
+
+
+async def opa_authorize(api_key: str, scopes) -> dict:
+    """連携を承認する（相手がお店の PayPay で決済できるようになる・取り消すまで続く）。
+    戻り値 {ok, code, reason, data}。失敗でも例外にせず、理由を返す（呼び出し側が画面に出す）。"""
+    api_key = (api_key or "").strip().upper()
+    scopes = [str(x).strip() for x in (scopes or []) if str(x).strip()]
+    if not api_key or not scopes:
+        return {"ok": False, "code": "bad_request", "reason": "連携先（apiKey）と権限（scope）が必要です。"}
+    status, body = await _opa_call("POST", OPA_AUTHORIZATIONS, {"apiKey": api_key, "scope": scopes})
+    ri = body.get("resultInfo") or {}
+    code = ri.get("code")
+    if status == 200 and code == "SUCCESS":
+        return {"ok": True, "code": code, "data": body.get("data") or {}}
+    return {"ok": False, "code": code or str(status), "reason": _opa_reason(status, code)}
+
+
 _QR_LINK_RE = re.compile(r"https://qr\.paypay\.ne\.jp/[A-Za-z0-9._~-]{6,64}", re.I)
 
 

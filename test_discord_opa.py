@@ -1,0 +1,196 @@
+"""🔗 外部サービスとのアカウント連携（paypay_gateway.opa_*・discord_free/opa.py・opsreg の opa_*・admin の UI）のテスト。
+ネットには出さない（_opa_call を差し替える）。本物の承認は送らない。"""
+import base64
+import json
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import paypay_gateway as G
+from discord_free import opa, opsreg
+
+APIKEY = "a_gB91fJe9j4_zC1y"
+
+
+def make_link(scopes="direct_debit,get_balance", iss="uber.com", redirect="https://payments.uber.com/resolve/paypay", api=APIKEY):
+    claims = {"aud": "paypay.ne.jp", "iss": iss, "redirectUrl": redirect, "scope": scopes, "referenceId": "ref-1"}
+    body = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    token = "eyJhbGciOiJIUzI1NiJ9." + body + ".sig"
+    return f"https://www.paypay.ne.jp/app/opa/user_authorization?apiKey={api}&requestToken={token}"
+
+
+class Decode(unittest.TestCase):
+    def test_decode_url(self):
+        info = G.opa_decode(make_link())
+        self.assertEqual(info["apiKey"], APIKEY)
+        self.assertEqual(info["iss"], "uber.com")
+        self.assertEqual(info["scopes"], ["direct_debit", "get_balance"])
+        self.assertEqual(info["redirect"], "https://payments.uber.com/resolve/paypay")
+        self.assertTrue(info["requestToken"].count(".") == 2)
+
+    def test_decode_bare_token_and_errors(self):
+        tok = make_link().split("requestToken=")[1]
+        self.assertEqual(G.opa_decode(tok)["scopes"], ["direct_debit", "get_balance"])
+        for bad in ("", "https://example.com/nope", "not a link", "a.b"):
+            with self.assertRaises(G.PayPayError):
+                G.opa_decode(bad)
+
+    def test_fingerprint_is_order_independent(self):
+        a = opa.fingerprint({"apiKey": "x", "scopes": ["b", "a"]})
+        b = opa.fingerprint({"apiKey": "X", "scopes": ["a", "b"]})
+        self.assertEqual(a, b)
+        self.assertNotEqual(a, opa.fingerprint({"apiKey": "x", "scopes": ["a"]}))
+
+
+class Formatting(unittest.TestCase):
+    def test_preview_shows_merchant_scopes_warning(self):
+        t = opa.preview_text(G.opa_decode(make_link()))
+        self.assertIn("uber.com", t)
+        self.assertIn("残高から引き落とす", t)       # direct_debit の日本語
+        self.assertIn("残高を見る", t)                # get_balance
+        self.assertIn("取り消すまで続きます", t)       # 警告
+        self.assertIn("payments.uber.com", t)
+
+    def test_list_text(self):
+        self.assertIn("ありません", opa.list_text([]))
+        t = opa.list_text([{"clientName": "Uber Eats", "scope": "direct_debit,get_balance"}])
+        self.assertIn("Uber Eats", t)
+        self.assertIn("2個の権限", t)
+
+
+class Authorize(unittest.IsolatedAsyncioTestCase):
+    async def test_authorize_posts_uppercased_key_and_scope_list(self):
+        seen = {}
+
+        async def fake_call(method, url, json_body=None):
+            seen.update(method=method, url=url, body=json_body)
+            return 200, {"resultInfo": {"code": "SUCCESS"}, "data": {"clientId": "C1"}}
+        with patch.object(G, "_opa_call", fake_call):
+            r = await G.opa_authorize(APIKEY, ["direct_debit", "get_balance"])
+        self.assertTrue(r["ok"])
+        self.assertEqual(seen["method"], "POST")
+        self.assertTrue(seen["url"].endswith("/app/opa/customer/v1/authorizations"))
+        self.assertEqual(seen["body"], {"apiKey": APIKEY.upper(), "scope": ["direct_debit", "get_balance"]})
+
+    async def test_authorize_maps_errors_without_raising(self):
+        async def not_found(method, url, json_body=None):
+            return 404, {"resultInfo": {"code": "OPA_CLIENT_NOT_FOUND"}}
+        with patch.object(G, "_opa_call", not_found):
+            r = await G.opa_authorize(APIKEY, ["get_balance"])
+        self.assertFalse(r["ok"])
+        self.assertIn("連携先が見つかりません", r["reason"])
+        r2 = await G.opa_authorize("", ["get_balance"])
+        self.assertFalse(r2["ok"])                                     # 空は通信せず弾く
+
+    async def test_list_requires_success(self):
+        async def ok(method, url, json_body=None):
+            return 200, {"resultInfo": {"code": "SUCCESS"}, "data": {"authorizations": [{"clientName": "Uber"}]}}
+        with patch.object(G, "_opa_call", ok):
+            self.assertEqual((await G.opa_list())[0]["clientName"], "Uber")
+        async def bad(method, url, json_body=None):
+            return 401, {"resultInfo": {"code": "UNAUTHORIZED"}}
+        with patch.object(G, "_opa_call", bad):
+            with self.assertRaises(G.PayPayError):
+                await G.opa_list()
+
+
+class Ops(unittest.IsolatedAsyncioTestCase):
+    def _bot(self):
+        return SimpleNamespace(settings=SimpleNamespace(get=lambda k, d=None: d))
+
+    async def test_registered_and_kinds(self):
+        self.assertEqual(opsreg.REG["opa_link"].kind, "money")          # 承認は二段構え
+        self.assertEqual(opsreg.REG["opa_preview"].kind, "view")
+        self.assertEqual(opsreg.REG["opa_list"].kind, "view")
+        self.assertEqual(opsreg.REG["opa_link"].group, "paypay")
+
+    async def test_preview_op_is_offline(self):
+        r = await opsreg.call(self._bot(), "opa_preview", {"url": make_link()}, who=1)
+        self.assertTrue(r["ok"])
+        self.assertIn("uber.com", r["text"])
+
+    async def test_link_op_requires_two_step(self):
+        # 二段構えの設定が無い → money の承認は実行しない（PayPay に通信しない）
+        with patch.object(G, "opa_authorize", AsyncMock()) as m:
+            r = await opsreg.call(self._bot(), "opa_link",
+                                  {"api_key": APIKEY, "scope": "get_balance", "iss": "uber.com"}, who=1)
+        self.assertFalse(r["ok"])
+        m.assert_not_awaited()
+
+    async def test_link_op_runs_after_auth(self):
+        bot = SimpleNamespace(settings=SimpleNamespace(get=lambda k, d=None: d))
+        with patch.object(opsreg, "check_args", wraps=opsreg.check_args), \
+             patch("discord_free.console.pin_set", return_value=True), \
+             patch("discord_free.console.totp_on", return_value=True), \
+             patch("discord_free.console.check_auth", return_value=(True, "")), \
+             patch.object(G, "opa_authorize", AsyncMock(return_value={"ok": True})) as m:
+            r = await opsreg.call(bot, "opa_link", {"api_key": APIKEY, "scope": "direct_debit,get_balance", "iss": "uber.com"},
+                                  who=1, pin="0000", code="123456")
+        self.assertTrue(r["ok"], r["text"])
+        self.assertIn("連携を承認しました", r["text"])
+        m.assert_awaited_once_with(APIKEY, ["direct_debit", "get_balance"])
+
+    async def test_link_op_surfaces_failure(self):
+        bot = SimpleNamespace(settings=SimpleNamespace(get=lambda k, d=None: d))
+        with patch("discord_free.console.pin_set", return_value=True), \
+             patch("discord_free.console.totp_on", return_value=True), \
+             patch("discord_free.console.check_auth", return_value=(True, "")), \
+             patch.object(G, "opa_authorize", AsyncMock(return_value={"ok": False, "reason": "連携先が見つかりません。"})):
+            r = await opsreg.call(bot, "opa_link", {"api_key": "X", "scope": "get_balance"}, who=1, pin="0", code="1")
+        self.assertFalse(r["ok"])
+        self.assertIn("連携先が見つかりません", r["text"])
+
+
+class AdminUI(unittest.IsolatedAsyncioTestCase):
+    async def test_ppops_has_opa_buttons(self):
+        from discord_free import admin
+        st = SimpleNamespace(get=lambda k, d=None: d)
+        with patch("discord_free.ppops.limits", return_value={"once": 5000, "day": 10000}), \
+             patch("discord_free.ppops.scan", return_value={"on": False, "dry": True}):
+            v = admin.PPOpsView(st)
+        labels = [c.label for c in v.children]
+        self.assertIn("🔗 外部サービスと連携", labels)
+        self.assertIn("🔗 連携中のサービス", labels)
+        rows = {}
+        for c in v.children:
+            rows[c.row] = rows.get(c.row, 0) + 1
+        self.assertTrue(all(n <= 5 for n in rows.values()))             # 1段5個まで
+
+    async def test_opa_modal_previews_then_confirm_links(self):
+        from discord_free import admin
+        st = SimpleNamespace(get=lambda k, d=None: d)
+        sent = {}
+
+        async def fake_send(ia, text, **kw):
+            sent["text"] = text
+            sent["view"] = kw.get("view")
+        with patch("discord_free.console.totp_on", return_value=False), \
+             patch("discord_free.admin._send", fake_send):
+            modal = admin.OpaModal(st)
+            modal.url = SimpleNamespace(value=make_link())
+            modal.pin = SimpleNamespace(value="0000")
+            with patch.object(modal, "auth", return_value=(True, "")):
+                ia = SimpleNamespace(user=SimpleNamespace(id=7),
+                                     response=SimpleNamespace(send_modal=AsyncMock(), is_done=lambda: False, defer=AsyncMock()),
+                                     followup=SimpleNamespace(send=AsyncMock()))
+                await modal.on_submit(ia)
+        self.assertIn("uber.com", sent["text"])
+        self.assertIsInstance(sent["view"], admin.OpaConfirm)
+        self.assertEqual(sent["view"].info["apiKey"], APIKEY)
+
+        # 確認ボタン → opa_link を呼ぶ（api_key・scope・iss を渡す）
+        conf = sent["view"]
+        with patch("discord_free.admin._guard", return_value=True), \
+             patch("discord_free.opsreg.call", AsyncMock(return_value={"ok": True, "text": "✅ 連携を承認しました。"})) as m:
+            ia2 = SimpleNamespace(user=SimpleNamespace(id=7), client=SimpleNamespace(),
+                                  response=SimpleNamespace(edit_message=AsyncMock()), followup=SimpleNamespace(send=AsyncMock()))
+            go = next(c for c in conf.children if c.label.startswith("連携する"))
+            await go.callback(ia2)
+        args = m.await_args
+        self.assertEqual(args.args[1], "opa_link")
+        self.assertEqual(args.args[2]["api_key"], APIKEY)
+        self.assertEqual(sorted(args.args[2]["scope"].split(",")), ["direct_debit", "get_balance"])
+
+
+if __name__ == "__main__":
+    unittest.main()

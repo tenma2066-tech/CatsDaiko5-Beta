@@ -286,6 +286,20 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-12-04（PayPay：🔗 外部サービスとのアカウント連携＝OPA user_authorization）
+- オーナーの依頼：「…/opa/user_authorization?apiKey=…&requestToken=… のような連携リンクを貼れば連携が完了するシステム」（例：Uber Eats）。
+- 調査（読むだけ・PayPay に承認は送っていない）：Web ログイン経路（/app/opa/auth/v1・/app/api/v1/opa）は **userAccessToken（Web ログイン＝SMS）必須**で、
+  アプリ用トークンでは 401/403。一方 **顧客経路 `/app/opa/customer/v1/authorizations` はアプリ用トークンで通る**（GET 一覧＝200）。
+  承認は `POST /app/opa/customer/v1/authorizations`、ヘッダー `Authorization: Bearer <アプリ用>` ＋ `X-USER-TOKEN: <アプリ用>`、本文 `{apiKey(大文字), scope:[...]}`。
+  わざと無効な apiKey で到達確認（400「scope 必須」→ scope つき→ ヘッダ必須→ X-USER-TOKEN にアプリ用トークンで 404「CLIENT_NOT_FOUND」）。
+  **結論：Web ログイン/SMS 不要。今あるアプリ用トークンだけで承認できる。**（本物の Uber リンクでの承認＝実地はオーナーがボタンで行う）
+- 実装：
+  - `paypay_gateway.py`：`opa_decode`（リンク/JWT を読むだけ・連携先 iss・権限 scope・戻り先）・`opa_list`（連携中の一覧）・`opa_authorize(apiKey, scopes)`・`OPA_SCOPES_JA`。
+  - `discord_free/opa.py`：連携先・権限・警告の表示。`discord_free/opsreg.py`：`opa_preview`(view)・`opa_list`(view)・`opa_link`(**money＝二段構え**)。
+  - `discord_free/admin.py`：PayPay 操作パネルに「🔗 外部サービスと連携」「🔗 連携中のサービス」。貼る→連携先・権限を表示→二段構え→承認（OpaModal/OpaConfirm）。
+- 守り：承認は取り消すまで続く・取り消せないので、管理者だけ・二段構え・**承認の前に必ず連携先と権限を表示**（勝手に承認しない）。監査は iss（連携先）を記録。
+- テスト `test_discord_opa.py`（15件）。全体のテスト成功。
+
 ### 2026-12-04（Discord：パネルの UI とフローの親和性／👤 マイページ・クーポンを選ぶ・失敗時の案内・前の支払いの引き継ぎ）
 - オーナーの依頼：「もうすこしパネルのUIやフロー親和性を上げたい」（案 A〜D。E の「要対応」は入れない）。
 - **A. 👤 マイページ**（新しい `discord_free/mypage.py`・`FreeBot.show_mypage`・`MyPageView`）：どの客向けパネルにも「👤 マイページ」（`free:mypage`）。

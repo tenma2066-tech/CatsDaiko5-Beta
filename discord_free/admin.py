@@ -1743,7 +1743,9 @@ class PPOpsView(discord.ui.View):
                                       ("🧾 明細", self._history, discord.ButtonStyle.secondary, 2),
                                       (f"⚙️ 上限（1回{lim['once']:,}円・1日{lim['day']:,}円）", self._limits, discord.ButtonStyle.secondary, 3),
                                       ("🔀 支払いリンクの設定", self._scan_cfg, discord.ButtonStyle.secondary, 3),
-                                      (scan_lbl, self._scan, discord.ButtonStyle.danger, 4)):
+                                      (scan_lbl, self._scan, discord.ButtonStyle.danger, 4),
+                                      ("🔗 外部サービスと連携", self._opa, discord.ButtonStyle.danger, 4),
+                                      ("🔗 連携中のサービス", self._opa_list, discord.ButtonStyle.secondary, 4)):
             b = discord.ui.Button(label=label, style=style, row=row)
             b.callback = self._wrap(fn)
             self.add_item(b)
@@ -1797,6 +1799,12 @@ class PPOpsView(discord.ui.View):
 
     async def _scan(self, ia):
         await self._money(ia, ScanModal(self.settings))
+
+    async def _opa(self, ia):
+        await ia.response.send_modal(OpaModal(self.settings))
+
+    async def _opa_list(self, ia):
+        await _run_op(ia, "opa_list")
 
     async def _scan_cfg(self, ia):
         await _send(ia, scan_cfg_text(self.settings), title="🔀 支払いリンクの設定", view=ScanCfgView(self.settings))
@@ -2107,6 +2115,58 @@ class ScanAgree(discord.ui.View):
     async def no(self, ia: discord.Interaction, _b):
         self.stop()
         await ia.response.edit_message(content="やめました。", view=None)
+
+
+# ---------------------------------------------------------------- 🔗 外部サービスとのアカウント連携
+class OpaModal(AuthModal):
+    """連携リンク ＋ 二段構え。読み取り（連携先・権限）→ 確認 → 承認。承認は取り消すまで続くので、必ず中身を見せてから。"""
+
+    def __init__(self, settings):
+        super().__init__("外部サービスと連携する", settings)
+        self.url = discord.ui.TextInput(label="連携リンク（…/opa/user_authorization?apiKey=…）",
+                                        style=discord.TextStyle.paragraph, max_length=1200)
+        self.add_item(self.url)
+
+    async def on_submit(self, ia: discord.Interaction):
+        import paypay_gateway
+        from discord_free import opa
+        ok, why = self.auth(ia)
+        if not ok:
+            return await _con_fail(ia, why)
+        try:
+            info = paypay_gateway.opa_decode(str(self.url.value))   # ネットに出ない（JWT を読むだけ）
+        except paypay_gateway.PayPayError as exc:
+            return await _send(ia, f"⚠️ {exc.message}")
+        if not info.get("apiKey") or not info.get("scopes"):
+            return await _send(ia, "⚠️ このリンクからは連携先・権限を読み取れませんでした。"
+                                   "`…/opa/user_authorization?apiKey=…&requestToken=…` の形のリンクを貼ってください。")
+        from discord_free import opsreg
+        await _send(ia, opa.preview_text(info, header="🔗 **この内容で連携します。承認すると取り消すまで続きます。**")
+                    + "\n\nよろしいですか？", title="🔗 連携の確認",
+                    view=OpaConfirm(info, opsreg.grant(ia.user.id, "opa_link")))
+
+
+class OpaConfirm(discord.ui.View):
+    def __init__(self, info: dict, ticket: str = ""):
+        super().__init__(timeout=180)
+        self.info, self.ticket = info, ticket
+
+    @discord.ui.button(label="連携する（承認）", style=discord.ButtonStyle.danger)
+    async def go(self, ia: discord.Interaction, _b):
+        if not _guard(ia):
+            return await ia.response.send_message(DENIED, ephemeral=True)
+        self.stop()
+        await ia.response.edit_message(content="▶️ 連携しています…", view=None)
+        from discord_free import opsreg
+        r = await opsreg.call(ia.client, "opa_link",
+                              {"api_key": self.info["apiKey"], "scope": ",".join(self.info["scopes"]),
+                               "iss": self.info.get("iss") or ""}, who=ia.user.id, ticket=self.ticket)
+        await ia.followup.send((r["text"] if r["ok"] else "⚠️ " + r["text"])[:1900], ephemeral=True)
+
+    @discord.ui.button(label="やめる", style=discord.ButtonStyle.secondary)
+    async def no(self, ia: discord.Interaction, _b):
+        self.stop()
+        await ia.response.edit_message(content="やめました（連携していません）。", view=None)
 
 
 async def _scan_execute(ia, info: dict, agree: bool, ticket: str = "") -> None:

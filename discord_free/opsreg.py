@@ -21,7 +21,7 @@ SECRET_ARGS = {"password", "trans_cd", "passcode", "phone", "link"}   # 秘密�
 # 監査ログに中身を残してよい引数（明示的に許可したものだけ。2026-12-03 セキュリティ修正3）。
 # ここに無いもの（決済のURL・PayPay ID・コマンドの本文・メモ・パスワード・引き継ぎ情報など）は、名前も中身も残さない。
 AUDIT_ARGS = frozenset({"game", "state", "key", "mode", "on", "action", "order", "ref", "user", "yen", "days", "pct", "hours",
-                        "once", "day", "nyanko", "tsum", "puni", "agree", "inviter"})
+                        "once", "day", "nyanko", "tsum", "puni", "agree", "inviter", "iss"})
 GROUPS = {"orders": "📋 注文・売上", "users": "👥 お客さん", "status": "📡 状態", "money": "💴 お金の設定",
           "paypay": "🟥 PayPay", "server": "🛡 サーバー", "console": "🖥 遠隔操作"}
 
@@ -732,6 +732,44 @@ async def _pp_scan_preview(bot, a):
     except ppops.OpError as exc:
         raise Fail(exc.message) from None
     return ppops.scan_detail_text(info, header="🧪 中身の確認（まだ払っていません）"), {"info": info}
+
+
+# ---- 🔗 外部サービスとのアカウント連携（discord_free/opa.py・paypay_gateway.opa_*）
+@op("opa_preview", "🔗 連携リンクの中身を見る（連携しない）", "paypay", args=(Arg("url", "連携リンク", max_len=1200),))
+async def _opa_preview(bot, a):
+    import paypay_gateway
+    from discord_free import opa
+    try:
+        info = paypay_gateway.opa_decode(a["url"])   # ネットに出ない（JWT を読むだけ）
+    except paypay_gateway.PayPayError as exc:
+        raise Fail(exc.message) from None
+    return opa.preview_text(info), {"info": info}
+
+
+@op("opa_list", "🔗 連携中のサービス", "paypay")
+async def _opa_list(bot, a):
+    import paypay_gateway
+    from discord_free import opa
+    try:
+        rows = await paypay_gateway.opa_list()
+    except paypay_gateway.PayPayError as exc:
+        raise Fail(exc.message) from None
+    return opa.list_text(rows)
+
+
+@op("opa_link", "🔗 外部サービスと連携する（承認）", "paypay", "money",
+    args=(Arg("api_key", "連携先のキー", max_len=80), Arg("scope", "許可する権限（カンマ区切り）", max_len=400),
+          Arg("iss", "連携先", required=False, max_len=120)))
+async def _opa_link(bot, a):
+    import paypay_gateway
+    from discord_free import opa
+    scopes = [x.strip() for x in str(a.get("scope") or "").split(",") if x.strip()]
+    if not str(a.get("api_key") or "").strip() or not scopes:
+        raise Fail("連携リンクの中身（連携先・権限）が足りません。もう一度リンクを貼ってください。")
+    r = await paypay_gateway.opa_authorize(a["api_key"], scopes)
+    if not r.get("ok"):
+        raise Fail(r.get("reason") or "連携できませんでした。")
+    return "✅ **連携を承認しました。**\n" + opa.granted_text(str(a.get("iss") or a["api_key"]), scopes), {"ok": True}
 
 
 # ================================================================ PayPay（お金が出ていく：二段構え）
