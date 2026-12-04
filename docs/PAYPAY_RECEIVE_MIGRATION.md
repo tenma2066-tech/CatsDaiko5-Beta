@@ -286,6 +286,12 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-12-04（ウェブログインの調整：一発で通る確率を上げる）
+- bundle の本物の呼び方に合わせて `mint_web` を調整：**本文に client_id を入れない**（consumer-web は Origin/Cookie で判定・client_uuid だけ）、
+  OTP 側に `otp_reference_id` と `otp_prefix` を渡す、access_token / otp_reference_id は入れ子でも拾う（`_deep_find`）。
+- WAF などで JSON でない応答＝「パスワード違い」と誤表示しないよう `web_blocked` で分けて知らせる。失敗時はサーバーの result_message/code を文言に含める（実機の切り分け用）。
+- テスト追加（WAF ブロック・client_id 不送・prefix 伝搬）。合計 33 件。全体のテスト成功。実機検証は後日。
+
 ### 2026-12-04（連携用のウェブログインを実装＝別クライアント・SMS 数字コード。試すのは後日）
 - 実装：`tools/mint_paypay_token.py` に `mint_web(phone, password, ask_otp)`（consumer-web・`POST /app/v1/oauth/token` password→otp）。
   得た Cookie と access_token を `set_web_session(cookies, access_token)` に保存。`opa_authorize` は Web セッションがあれば、その Cookie と access_token（X-USER-TOKEN/Authorization）で

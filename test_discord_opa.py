@@ -463,17 +463,40 @@ class WebLogin(unittest.IsolatedAsyncioTestCase):
             def post(self, url, params=None, json=None, headers=None, timeout=None):
                 self.posts.append(json)
                 if json.get("grant_type") == "password":
-                    return FakeResp({"otp_reference_id": "REF1"})     # 数字コードが要る
+                    return FakeResp({"otp_reference_id": "REF1", "otp_prefix": "AB"})   # 数字コードが要る
                 return FakeResp({"access_token": "WTOKEN"})            # otp grant → 本人トークン
         fs = FakeSess()
         with patch.object(M, "_waf_cookies", return_value={}), patch.object(M, "requests", type("R", (), {"Session": lambda *a: fs, "utils": None})):
             out = M.mint_web("09012345678", "pw", lambda: "1234")
         self.assertEqual(out["access_token"], "WTOKEN")
         self.assertEqual(fs.posts[0]["grant_type"], "password")
-        self.assertEqual(fs.posts[0]["client_id"], M.WEB_CLIENT_ID)
+        self.assertNotIn("client_id", fs.posts[0])                       # 本文に client_id は入れない
+        self.assertEqual(fs.posts[0]["client_uuid"], fs.posts[1]["client_uuid"])
         self.assertEqual(fs.posts[1]["grant_type"], "otp")
         self.assertEqual(fs.posts[1]["otp"], "1234")
         self.assertEqual(fs.posts[1]["otp_reference_id"], "REF1")
+        self.assertEqual(fs.posts[1]["otp_prefix"], "AB")
+
+    def test_mint_web_waf_block_is_distinct(self):
+        import tools.mint_paypay_token as M
+
+        class FakeResp:
+            status_code = 405
+            headers = {}
+            cookies = {}
+            def json(self):
+                raise ValueError("not json")
+            text = "<html>blocked</html>"
+
+        class FakeSess:
+            cookies = []
+            proxies = {}
+            def post(self, *a, **k):
+                return FakeResp()
+        with patch.object(M, "_waf_cookies", return_value={}), patch.object(M, "requests", type("R", (), {"Session": lambda *a: FakeSess(), "utils": None})):
+            with self.assertRaises(M.LoginError) as e:
+                M.mint_web("09012345678", "pw", lambda: "1234")
+        self.assertEqual(e.exception.code, "web_blocked")              # パスワード違いと混同しない
 
     def test_mint_web_bad_password(self):
         import tools.mint_paypay_token as M
