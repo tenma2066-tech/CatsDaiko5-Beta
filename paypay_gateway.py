@@ -749,17 +749,40 @@ async def opa_list() -> list:
     return (body.get("data") or {}).get("authorizations") or []
 
 
-async def opa_authorize(api_key: str, scopes) -> dict:
+async def opa_authorize(api_key: str, scopes, request_token: str = "") -> dict:
     """連携を承認する（相手がお店の PayPay で決済できるようになる・取り消すまで続く）。
-    戻り値 {ok, code, reason, data}。失敗でも例外にせず、理由を返す（呼び出し側が画面に出す）。"""
-    api_key = (api_key or "").strip().upper()
+    request_token があれば、先に連携セッションを作ってから承認する（アプリと同じ順。無くても承認は通る）。
+    成功時 PayPay は **201**（200 ではない）を返す。戻り値 {ok, code, reason, data}。失敗でも例外にせず理由を返す。"""
+    key = (api_key or "").strip().upper()
     scopes = [str(x).strip() for x in (scopes or []) if str(x).strip()]
-    if not api_key or not scopes:
+    if not key or not scopes:
         return {"ok": False, "code": "bad_request", "reason": "連携先（apiKey）と権限（scope）が必要です。"}
-    status, body = await _opa_call("POST", OPA_AUTHORIZATIONS, {"apiKey": api_key, "scope": scopes})
+    account = await _fresh_mobile(force=False)
+    headers = _opa_headers(account)
+    jar = aiohttp.CookieJar(unsafe=True)
+    try:
+        async with _session(timeout=aiohttp.ClientTimeout(total=25), headers=headers, cookie_jar=jar) as session:
+            if request_token:   # 連携セッションを用意（openApiSessionId の Cookie が付く）。失敗しても承認は試す
+                try:
+                    async with session.post(OPA_SESSIONS, params={"payPayLang": "ja"},
+                                            json={"action": "user_authorization",
+                                                  "request": {"apiKey": (api_key or "").strip(), "requestToken": request_token}}) as r0:
+                        await r0.read()
+                except (aiohttp.ClientError, asyncio.TimeoutError):
+                    pass
+            async with session.post(OPA_AUTHORIZATIONS, params={"payPayLang": "ja"},
+                                    json={"apiKey": key, "scope": scopes}) as r:
+                status = r.status
+                try:
+                    body = await r.json(content_type=None)
+                except Exception:
+                    body = None
+    except (aiohttp.ClientError, asyncio.TimeoutError):
+        raise PayPayError("opa_network", "PayPay との通信でエラーが発生しました。少し待ってからお試しください。") from None
+    body = body if isinstance(body, dict) else {}
     ri = body.get("resultInfo") or {}
     code = ri.get("code")
-    if status == 200 and code == "SUCCESS":
+    if 200 <= status < 300 and code == "SUCCESS":
         return {"ok": True, "code": code, "data": body.get("data") or {}}
     return {"ok": False, "code": code or str(status), "reason": _opa_reason(status, code)}
 

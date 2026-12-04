@@ -58,24 +58,70 @@ class Formatting(unittest.TestCase):
         self.assertIn("2個の権限", t)
 
 
-class Authorize(unittest.IsolatedAsyncioTestCase):
-    async def test_authorize_posts_uppercased_key_and_scope_list(self):
-        seen = {}
+class _FakeResp:
+    def __init__(self, status, body):
+        self.status, self._body = status, body
 
-        async def fake_call(method, url, json_body=None):
-            seen.update(method=method, url=url, body=json_body)
-            return 200, {"resultInfo": {"code": "SUCCESS"}, "data": {"clientId": "C1"}}
-        with patch.object(G, "_opa_call", fake_call):
-            r = await G.opa_authorize(APIKEY, ["direct_debit", "get_balance"])
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        return False
+
+    async def json(self, content_type=None):
+        return self._body
+
+    async def read(self):
+        return b""
+
+
+class _FakeSession:
+    """_session() の代わり。POST の (url→(status,body)) を順に返す。"""
+
+    def __init__(self, replies):
+        self.replies = replies
+        self.calls = []
+
+    def __call__(self, *a, **kw):
+        return self
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        return False
+
+    def post(self, url, params=None, json=None):
+        self.calls.append((url, json))
+        status, body = self.replies.get(url, (404, {}))
+        return _FakeResp(status, body)
+
+
+class Authorize(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.acc = {"access_token": "tok", "device_uuid": "duid", "refreshed_at": 0}
+
+    async def test_authorize_accepts_201_and_posts_uppercased_key_and_scope_list(self):
+        fake = _FakeSession({G.OPA_SESSIONS: (200, {"resultInfo": {"code": "SUCCESS"}}),
+                             G.OPA_AUTHORIZATIONS: (201, {"resultInfo": {"code": "SUCCESS"},
+                                                          "data": {"hasScope": True, "scopeList": ["direct_debit", "get_balance"]}})})
+        with patch.object(G, "_fresh_mobile", AsyncMock(return_value=self.acc)), patch.object(G, "_session", fake):
+            r = await G.opa_authorize(APIKEY, ["direct_debit", "get_balance"], request_token="rt")
+        self.assertTrue(r["ok"])                                       # 201 を成功として扱う
+        self.assertEqual(r["data"]["scopeList"], ["direct_debit", "get_balance"])
+        self.assertEqual(fake.calls[0][0], G.OPA_SESSIONS)            # 先にセッションを作る
+        self.assertEqual(fake.calls[1], (G.OPA_AUTHORIZATIONS, {"apiKey": APIKEY.upper(), "scope": ["direct_debit", "get_balance"]}))
+
+    async def test_authorize_without_request_token_skips_session(self):
+        fake = _FakeSession({G.OPA_AUTHORIZATIONS: (201, {"resultInfo": {"code": "SUCCESS"}, "data": {}})})
+        with patch.object(G, "_fresh_mobile", AsyncMock(return_value=self.acc)), patch.object(G, "_session", fake):
+            r = await G.opa_authorize(APIKEY, ["get_balance"])
         self.assertTrue(r["ok"])
-        self.assertEqual(seen["method"], "POST")
-        self.assertTrue(seen["url"].endswith("/app/opa/customer/v1/authorizations"))
-        self.assertEqual(seen["body"], {"apiKey": APIKEY.upper(), "scope": ["direct_debit", "get_balance"]})
+        self.assertEqual([c[0] for c in fake.calls], [G.OPA_AUTHORIZATIONS])
 
     async def test_authorize_maps_errors_without_raising(self):
-        async def not_found(method, url, json_body=None):
-            return 404, {"resultInfo": {"code": "OPA_CLIENT_NOT_FOUND"}}
-        with patch.object(G, "_opa_call", not_found):
+        fake = _FakeSession({G.OPA_AUTHORIZATIONS: (404, {"resultInfo": {"code": "OPA_CLIENT_NOT_FOUND"}})})
+        with patch.object(G, "_fresh_mobile", AsyncMock(return_value=self.acc)), patch.object(G, "_session", fake):
             r = await G.opa_authorize(APIKEY, ["get_balance"])
         self.assertFalse(r["ok"])
         self.assertIn("連携先が見つかりません", r["reason"])
@@ -128,7 +174,8 @@ class Ops(unittest.IsolatedAsyncioTestCase):
                                   who=1, pin="0000", code="123456")
         self.assertTrue(r["ok"], r["text"])
         self.assertIn("連携を承認しました", r["text"])
-        m.assert_awaited_once_with(APIKEY, ["direct_debit", "get_balance"])
+        self.assertEqual(m.await_args.args[0], APIKEY)
+        self.assertEqual(m.await_args.args[1], ["direct_debit", "get_balance"])
 
     async def test_link_op_surfaces_failure(self):
         bot = SimpleNamespace(settings=SimpleNamespace(get=lambda k, d=None: d))

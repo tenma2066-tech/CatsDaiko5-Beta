@@ -2160,7 +2160,8 @@ class OpaConfirm(discord.ui.View):
         from discord_free import opsreg
         r = await opsreg.call(ia.client, "opa_link",
                               {"api_key": self.info["apiKey"], "scope": ",".join(self.info["scopes"]),
-                               "iss": self.info.get("iss") or ""}, who=ia.user.id, ticket=self.ticket)
+                               "iss": self.info.get("iss") or "", "request_token": self.info.get("requestToken") or ""},
+                              who=ia.user.id, ticket=self.ticket)
         await ia.followup.send((r["text"] if r["ok"] else "⚠️ " + r["text"])[:1900], ephemeral=True)
 
     @discord.ui.button(label="やめる", style=discord.ButtonStyle.secondary)

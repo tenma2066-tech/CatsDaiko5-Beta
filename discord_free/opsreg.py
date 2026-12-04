@@ -759,17 +759,18 @@ async def _opa_list(bot, a):
 
 @op("opa_link", "🔗 外部サービスと連携する（承認）", "paypay", "money",
     args=(Arg("api_key", "連携先のキー", max_len=80), Arg("scope", "許可する権限（カンマ区切り）", max_len=400),
-          Arg("iss", "連携先", required=False, max_len=120)))
+          Arg("iss", "連携先", required=False, max_len=120), Arg("request_token", "連携トークン", required=False, max_len=1300)))
 async def _opa_link(bot, a):
     import paypay_gateway
     from discord_free import opa
     scopes = [x.strip() for x in str(a.get("scope") or "").split(",") if x.strip()]
     if not str(a.get("api_key") or "").strip() or not scopes:
         raise Fail("連携リンクの中身（連携先・権限）が足りません。もう一度リンクを貼ってください。")
-    r = await paypay_gateway.opa_authorize(a["api_key"], scopes)
+    r = await paypay_gateway.opa_authorize(a["api_key"], scopes, str(a.get("request_token") or ""))
     if not r.get("ok"):
         raise Fail(r.get("reason") or "連携できませんでした。")
-    return "✅ **連携を承認しました。**\n" + opa.granted_text(str(a.get("iss") or a["api_key"]), scopes), {"ok": True}
+    granted = (r.get("data") or {}).get("scopeList") or scopes
+    return "✅ **連携を承認しました。**\n" + opa.granted_text(str(a.get("iss") or a["api_key"]), granted), {"ok": True}
 
 
 # ================================================================ PayPay（お金が出ていく：二段構え）

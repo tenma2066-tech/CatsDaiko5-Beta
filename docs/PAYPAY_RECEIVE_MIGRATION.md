@@ -286,6 +286,14 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-12-04（修正：OPA 連携が「成功なのに失敗表示」＝PayPay は成功時 201 を返す）
+- 症状：連携を実行すると「連携できませんでした（SUCCESS）」。実際には PayPay 側で権限付与は成功していた（`201 Created`・`data.hasScope:true`・scopeList 返る）。
+- 原因：`opa_authorize` が **200 のみ成功**としていた。PayPay は承認成功で **201** を返す。
+- 直し：`200 ≤ status < 300` ＋ resultInfo.code=SUCCESS を成功に。あわせて、アプリと同じ順になるよう、request_token があれば
+  先に連携セッション（`/app/opa/auth/v1/sessions`・openApiSessionId Cookie）を作ってから `POST …/customer/v1/authorizations`。承認結果は data.scopeList で表示。
+- `opsreg.opa_link` と確認ボタンに request_token を追加。テスト `test_discord_opa.py` を 201・セッション順に合わせて更新（16件）。
+- 補足：承認直後の `GET …/authorizations`（連携中の一覧）は空のことがある（Uber 側の戻り＝redirectUrl 完了で確定する見込み）。PayPay 側の権限付与は成功している。
+
 ### 2026-12-04（PayPay：🔗 外部サービスとのアカウント連携＝OPA user_authorization）
 - オーナーの依頼：「…/opa/user_authorization?apiKey=…&requestToken=… のような連携リンクを貼れば連携が完了するシステム」（例：Uber Eats）。
 - 調査（読むだけ・PayPay に承認は送っていない）：Web ログイン経路（/app/opa/auth/v1・/app/api/v1/opa）は **userAccessToken（Web ログイン＝SMS）必須**で、
