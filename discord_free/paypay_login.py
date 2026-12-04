@@ -159,3 +159,34 @@ class Flow:
 
 
 FLOW = Flow()
+
+
+# ---------------------------------------------------------------- Web ログイン（連携用・別クライアント。SMS は数字コード）
+def store_web(out: dict) -> dict:
+    """Web ログインで得た Cookie / access_token を、本人として有効か確かめてから保存する。戻り値 {ok, reason}。"""
+    import paypay_gateway as G
+    cookies = out.get("web_cookies") or {}
+    token = out.get("access_token") or ""
+    if not cookies:
+        return {"ok": False, "reason": "ウェブのログイン情報が取れませんでした。"}
+    try:
+        wv = asyncio.run(G.web_verify(cookies, token))
+    except Exception as exc:  # noqa: BLE001
+        log.exception("paypay_login: web verify failed")
+        return {"ok": False, "reason": getattr(exc, "message", "") or "確認できませんでした"}
+    if wv.get("ok"):
+        G.set_web_session(cookies, token)
+    return {"ok": bool(wv.get("ok")), "reason": wv.get("reason", "")}
+
+
+def otp_ok(text: str) -> bool:
+    """SMS の数字コードの形か（4〜8桁の数字）。"""
+    digits = "".join(ch for ch in (text or "") if ch.isdigit())
+    return 4 <= len(digits) <= 8
+
+
+def _web_mint():
+    return _mint_module().mint_web
+
+
+WEBFLOW = Flow(mint=lambda phone, pw, ask: _web_mint()(phone, pw, ask), store_fn=store_web)

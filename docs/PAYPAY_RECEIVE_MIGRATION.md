@@ -286,6 +286,16 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-12-04（連携用のウェブログインを実装＝別クライアント・SMS 数字コード。試すのは後日）
+- 実装：`tools/mint_paypay_token.py` に `mint_web(phone, password, ask_otp)`（consumer-web・`POST /app/v1/oauth/token` password→otp）。
+  得た Cookie と access_token を `set_web_session(cookies, access_token)` に保存。`opa_authorize` は Web セッションがあれば、その Cookie と access_token（X-USER-TOKEN/Authorization）で
+  ①セッション③decision を本人として通す。`web_verify` は `check_token` で本人判定（保存前にその場検証）。
+- UI：`discord_free/paypay_login.py` に `WEBFLOW`（数字コードの Flow）・`store_web`。台帳 `pp_weblogin_start`/`pp_weblogin_otp`/`pp_weblogin_cancel`/`pp_weblogin_state`。
+  管理パネル「🟥 PayPay」に「🔗 連携用にウェブもログイン」ボタン（電話番号＋パスワード→SMS の数字コード）。
+- 一発勝負対策：ログインの最中に `check_token` で本人か検証し、**通ったときだけ web.enc に保存**（ダメなら保存せず理由を返す）。モバイルのログイン（リンク）とは別物・別 SMS。
+- **未検証**：本番のウェブログインは実機で1回ログインしないと確定しない（client_id・otp フィールド・ヘッダは実レスポンスで微調整の可能性）。オーナーが後日試す。
+- テスト `test_discord_opa.py`（32件・mint_web の password→otp・store_web・opa の X-USER-TOKEN 差し替え・ボタン）。全体のテスト成功。
+
 ### 2026-12-04（Web ログインの調査：一発勝負前提で、判定を check_token に・保存前に検証）
 - 判明：Web ログインは**別クライアント**（`pay2-consumer-web-client`）で、口は `POST /app/v1/oauth/token`（grant_type=password→otp・**SMS は数字コード**・scope SIGN_IN）。
   mint が使う電話番号＋パスワード＋**OTL リンク**（`pay2-mobile-app-client`・app4）とは別系統。→ **モバイルのログインで拾った Cookie は、Web ログイン（本人）として無効な可能性が高い**。

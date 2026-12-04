@@ -870,6 +870,7 @@ class PayPayView(discord.ui.View):
         _btn(self, "💸 送金・出金・受け取り・明細", "free:adm:pp:ops", "pp_ops", discord.ButtonStyle.success, row=3)
         _btn(self, "✅ 受付をオン", "free:adm:pp:on", "pp_on", discord.ButtonStyle.success, row=2)
         _btn(self, "⛔ 受付をオフ", "free:adm:pp:off", "pp_off", discord.ButtonStyle.danger, row=2)
+        _btn(self, "🔗 連携用にウェブもログイン", "free:adm:pp:weblogin", "pp_weblogin", discord.ButtonStyle.secondary, row=1)
 
 
 async def _pp_bal(ia):
@@ -1003,6 +1004,69 @@ async def _pp_login(ia):
 
 
 ACTIONS["pp_login"] = _pp_login
+
+
+# ---- 連携用のウェブログイン（別ログイン・SMS は数字コード）
+class WebLoginModal(discord.ui.Modal, title="連携用にウェブもログイン"):
+    phone = discord.ui.TextInput(label="PayPay の電話番号（例 09012345678）", min_length=10, max_length=13)
+    password = discord.ui.TextInput(label="PayPay のパスワード（保存しません）", max_length=256)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await _web_login_op(interaction, "pp_weblogin_start",
+                            {"phone": str(self.phone.value), "password": str(self.password.value)})
+
+
+class WebOtpModal(discord.ui.Modal, title="SMS の数字コード"):
+    code = discord.ui.TextInput(label="SMS に届いた数字コード（4〜8桁）", max_length=10)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await _web_login_op(interaction, "pp_weblogin_otp", {"code": str(self.code.value).strip()})
+
+
+class WebOtpView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=paypay_login.SMS_WAIT)
+
+    @discord.ui.button(label="📩 数字コードを入れる", style=discord.ButtonStyle.success)
+    async def enter(self, interaction: discord.Interaction, _b):
+        if not _guard(interaction):
+            return await interaction.response.send_message(DENIED, ephemeral=True)
+        await interaction.response.send_modal(WebOtpModal())
+
+    @discord.ui.button(label="やめる", style=discord.ButtonStyle.secondary)
+    async def stop(self, interaction: discord.Interaction, _b):
+        if not _guard(interaction):
+            return await interaction.response.send_message(DENIED, ephemeral=True)
+        from discord_free import opsreg
+        await opsreg.call(interaction.client, "pp_weblogin_cancel", who=interaction.user.id)
+        await interaction.response.edit_message(content="連携ログインをやめました。", view=None)
+
+
+async def _web_login_op(ia, name: str, args: dict) -> None:
+    from discord_free import opsreg
+    await ia.response.defer(ephemeral=True, thinking=True)
+    r = await opsreg.call(ia.client, name, args, who=ia.user.id)
+    state = (r.get("data") or {}).get("state")
+    kw = {"view": WebOtpView()} if state == "sms" else {}
+    await _send(ia, r["text"] if r["ok"] else "⚠️ " + r["text"], **kw)
+
+
+async def _pp_weblogin(ia):
+    flow = paypay_login.WEBFLOW
+    if flow.state == "sms":
+        return await _send(ia, "📩 SMS の数字コード待ちです。下のボタンから入れてください。", view=WebOtpView())
+    if flow.state == "starting":
+        await _thinking(ia)
+        from discord_free import opsreg
+        r = await opsreg.call(ia.client, "pp_weblogin_state", who=ia.user.id)
+        return await _send(ia, r["text"])
+    wait = flow.locked_minutes()
+    if wait:
+        return await _send(ia, f"⚠️ パスワード違いが続いたので、あと約{wait}分は試せません。")
+    await ia.response.send_modal(WebLoginModal())
+
+
+ACTIONS["pp_weblogin"] = _pp_weblogin
 TITLES["admin_paypay"] = "🟥 PayPay"
 VIEWS["admin_paypay"] = PayPayView
 ACTIONS.update({"pp_bal": _pp_bal, "pp_hist": _pp_hist, "pp_check": _pp_check, "pp_on": _pp_on, "pp_off": _pp_off,

@@ -545,12 +545,12 @@ def web_session() -> dict | None:
     return data
 
 
-def set_web_session(cookies: dict) -> None:
-    """Web ログインの Cookie を取り込む（連携の承認などに使う）。値はログ・画面に出さない。"""
+def set_web_session(cookies: dict, access_token: str = "") -> None:
+    """Web ログインの Cookie（と access_token）を取り込む（連携の承認などに使う）。値はログ・画面に出さない。"""
     cookies = {str(k): str(v) for k, v in (cookies or {}).items() if k and v}
     if not cookies:
         raise PayPayError("bad_web_session", "ウェブのログイン情報が空です。ログインし直してください。")
-    _write_web({"cookies": cookies, "saved_at": time.time()})
+    _write_web({"cookies": cookies, "access_token": str(access_token or ""), "saved_at": time.time()})
 
 
 def clear_web_session() -> None:
@@ -568,15 +568,27 @@ def _web_cookie_jar(session: dict):
 OPA_CHECK_TOKEN = "https://www.paypay.ne.jp/app/v1/oauth/check_token"   # OPA_BASE はこの下で定義されるため、ここは文字列で持つ
 
 
-async def web_verify(cookies: dict | None = None) -> dict:
+def _web_headers(access_token: str = "") -> dict:
+    """Web セッション（Cookie）で叩くときのヘッダー。access_token があれば X-USER-TOKEN に使う（本人の token）。"""
+    h = {"Accept": "application/json, text/plain, */*", "Accept-Language": "ja", "Content-Type": "application/json",
+         "Origin": OPA_BASE, "Referer": OPA_BASE + "/app/opa/user_authorization",
+         "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15"}
+    if access_token:
+        h["X-USER-TOKEN"] = access_token
+        h["Authorization"] = "Bearer " + access_token
+    return h
+
+
+async def web_verify(cookies: dict | None = None, access_token: str = "") -> dict:
     """Web ログインのセッションが「本人としてログイン済み」か確かめる。戻り値 {ok, reason}。
     判定は check_token（ログインしていないと通らない）。OPA の一覧はトークンだけでも通ってしまい当てにならないため使わない。
     cookies を渡せば保存前のそのセッションを試す（ログインの最中の検証用）。空なら保存済みを試す。"""
-    cj = cookies if cookies is not None else (web_session() or {}).get("cookies")
+    saved = web_session() or {}
+    cj = cookies if cookies is not None else saved.get("cookies")
+    tok = access_token or (saved.get("access_token") if cookies is None else "")
     if not cj:
         return {"ok": False, "reason": "ウェブにログインしていません。"}
-    account = await _fresh_mobile(force=False)
-    headers = dict(_opa_headers(account))
+    headers = _web_headers(tok)
     from yarl import URL
     jar = aiohttp.CookieJar(unsafe=True)
     jar.update_cookies(cj, response_url=URL(OPA_BASE))
@@ -867,8 +879,12 @@ async def opa_authorize(api_key: str, scopes, request_token: str = "") -> dict:
         return {"ok": False, "code": "bad_request", "reason": "連携先（apiKey）と権限（scope）が必要です。"}
     account = await _fresh_mobile(force=False)
     headers = _opa_headers(account)
-    web = web_session()                     # Web ログインの Cookie があれば、本人として decision を通せる
-    jar = _web_cookie_jar(web) if web else aiohttp.CookieJar(unsafe=True)
+    web = web_session()                     # Web ログインの Cookie / token があれば、本人として decision を通せる
+    jar = aiohttp.CookieJar(unsafe=True)
+    if web:
+        jar = _web_cookie_jar(web)
+        if web.get("access_token"):         # X-USER-TOKEN / Authorization を本人（Web）の token に差し替える
+            headers = dict(headers, **{"X-USER-TOKEN": web["access_token"], "Authorization": "Bearer " + web["access_token"]})
     try:
         async with _session(timeout=aiohttp.ClientTimeout(total=25), headers=headers, cookie_jar=jar) as session:
             sid = ""

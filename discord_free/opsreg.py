@@ -1122,6 +1122,61 @@ async def _pp_login_cancel(bot, a):
     return "ログインをやめました。やり直すときはログインから。"
 
 
+# ---- 連携用のウェブログイン（別クライアント・SMS は数字コード・decision を本人として通すため）
+def web_login_text(state: str) -> str:
+    from discord_free import paypay_login
+    if state == "sms":
+        return ("📩 PayPay から、その電話番号に **SMS（数字コード）** が届きます。その数字を「数字コードを入れる」から入れてください（10分以内）。\n"
+                "-# ※ これは連携用の『ウェブ』ログインです。モバイルのログイン（リンク）とは別物です。")
+    if state == "done":
+        return "✅ 連携用のウェブログインができました。これで「🔗 外部サービスと連携」の承認が本人として通ります。"
+    if state == "failed":
+        return f"⚠️ {paypay_login.WEBFLOW.message}\nもう一度やり直せます（お金は動きません）。"
+    return "⏳ まだ処理中です。少し待って、もう一度「連携ログインの状態」を見てください。"
+
+
+@op("pp_weblogin_start", "🔑 連携用にウェブもログイン", "paypay", "change",
+    args=(Arg("phone", "PayPay の電話番号", max_len=13), Arg("password", "PayPay のパスワード（保存しません）", max_len=256)))
+async def _pp_weblogin_start(bot, a):
+    from discord_free import paypay_login
+    flow = paypay_login.WEBFLOW
+    if not flow.start(paypay_login.clean_phone(a["phone"]), a["password"]):
+        wait = flow.locked_minutes()
+        if wait:
+            raise Fail(f"パスワード違いが続いたので、あと約{wait}分は試せません。")
+        raise Fail("いまログインの途中です。数字コードを入れるか、やめてからやり直してください。", {"state": flow.state})
+    state = await flow.wait(120)
+    return web_login_text(state), {"state": state}
+
+
+@op("pp_weblogin_otp", "📩 数字コードを入れる", "paypay", "change",
+    args=(Arg("code", "SMS に届いた数字コード", max_len=10),))
+async def _pp_weblogin_otp(bot, a):
+    from discord_free import paypay_login
+    if not paypay_login.otp_ok(a["code"]):
+        raise Fail("数字コードの形ではないようです（4〜8桁の数字）。SMS の数字を入れてください。", {"state": "sms"})
+    if not paypay_login.WEBFLOW.give("".join(ch for ch in str(a["code"]) if ch.isdigit())):
+        raise Fail("期限が切れました。連携ログインからやり直してください。")
+    state = await paypay_login.WEBFLOW.wait(120)
+    return web_login_text(state), {"state": state}
+
+
+@op("pp_weblogin_cancel", "✖ 連携ログインをやめる", "paypay", "change")
+async def _pp_weblogin_cancel(bot, a):
+    from discord_free import paypay_login
+    paypay_login.WEBFLOW.cancel()
+    return "連携ログインをやめました。"
+
+
+@op("pp_weblogin_state", "🔑 連携ログインの状態", "paypay")
+async def _pp_weblogin_state(bot, a):
+    from discord_free import paypay_login
+    flow = paypay_login.WEBFLOW
+    if flow.state == "starting":
+        return web_login_text(await flow.wait(120)), {"state": flow.state}
+    return (web_login_text(flow.state) if flow.state in ("sms", "done", "failed") else "連携ログインは始まっていません。"), {"state": flow.state}
+
+
 @op("pp_try_link", "🧪 請求リンクを作ってみる（お金は動かない）", "paypay", "change",
     args=(Arg("yen", "金額（円）", "int", lo=1, hi=100000),))
 async def _pp_try_link(bot, a):

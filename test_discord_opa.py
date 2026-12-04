@@ -91,8 +91,9 @@ class _FakeSession:
         self.get_status = get_status
         self.jar = None
 
-    def __call__(self, *a, cookie_jar=None, **kw):
+    def __call__(self, *a, cookie_jar=None, headers=None, **kw):
         self.jar = cookie_jar
+        self.headers = headers or {}
         return self
 
     async def __aenter__(self):
@@ -423,3 +424,107 @@ class LinkCancel(unittest.IsolatedAsyncioTestCase):
         for status in ("COMPLETED", "RECEIVED", "EXPIRED", "CANCELED"):
             with self.assertRaises(O.OpError):
                 await self._cancel(status)                          # 終わった状態は断る
+
+
+class WebLogin(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.p = [patch.object(G, "_WEB_FILE", Path(self.tmp.name) / "web.enc"),
+                  patch.dict(os.environ, {"PAYPAY_ENCRYPTION_KEY": Fernet.generate_key().decode()})]
+        for x in self.p:
+            x.start()
+        self.acc = {"access_token": "mtok", "device_uuid": "duid", "refreshed_at": 0}
+
+    def tearDown(self):
+        for x in reversed(self.p):
+            x.stop()
+        self.tmp.cleanup()
+
+    def test_mint_web_password_then_otp(self):
+        import tools.mint_paypay_token as M
+
+        class FakeResp:
+            def __init__(self, data):
+                self._d = data
+                self.status_code = 200
+                self.headers = {}
+                self.cookies = {}
+            def json(self):
+                return self._d
+            @property
+            def text(self):
+                return json.dumps(self._d)
+
+        class FakeSess:
+            def __init__(self):
+                self.cookies = []
+                self.proxies = {}
+                self.posts = []
+            def post(self, url, params=None, json=None, headers=None, timeout=None):
+                self.posts.append(json)
+                if json.get("grant_type") == "password":
+                    return FakeResp({"otp_reference_id": "REF1"})     # 数字コードが要る
+                return FakeResp({"access_token": "WTOKEN"})            # otp grant → 本人トークン
+        fs = FakeSess()
+        with patch.object(M, "_waf_cookies", return_value={}), patch.object(M, "requests", type("R", (), {"Session": lambda *a: fs, "utils": None})):
+            out = M.mint_web("09012345678", "pw", lambda: "1234")
+        self.assertEqual(out["access_token"], "WTOKEN")
+        self.assertEqual(fs.posts[0]["grant_type"], "password")
+        self.assertEqual(fs.posts[0]["client_id"], M.WEB_CLIENT_ID)
+        self.assertEqual(fs.posts[1]["grant_type"], "otp")
+        self.assertEqual(fs.posts[1]["otp"], "1234")
+        self.assertEqual(fs.posts[1]["otp_reference_id"], "REF1")
+
+    def test_mint_web_bad_password(self):
+        import tools.mint_paypay_token as M
+
+        class FakeResp:
+            status_code = 200
+            headers = {}
+            cookies = {}
+            def json(self):
+                return {"result_info": {"result_status": "F", "result_message": "NG"}}
+            text = "{}"
+
+        class FakeSess:
+            cookies = []
+            proxies = {}
+            def post(self, *a, **k):
+                return FakeResp()
+        with patch.object(M, "_waf_cookies", return_value={}), patch.object(M, "requests", type("R", (), {"Session": lambda *a: FakeSess(), "utils": None})):
+            with self.assertRaises(M.LoginError):
+                M.mint_web("09012345678", "pw", lambda: "1234")
+
+    async def test_opa_uses_web_access_token_as_user_token(self):
+        G.set_web_session({"ppweb": "V1"}, access_token="WTOKEN")
+        dec = G.OPA_SESSIONS + "/SID1/decision"
+        fake = _FakeSession({G.OPA_SESSIONS: (200, {"resultInfo": {"code": "SUCCESS"}}),
+                             G.OPA_AUTHORIZATIONS: (201, {"resultInfo": {"code": "SUCCESS"}, "data": {}}),
+                             dec: (200, {"resultInfo": {"code": "SUCCESS"}, "data": {}})}, sid="SID1")
+        with patch.object(G, "_fresh_mobile", AsyncMock(return_value=self.acc)), patch.object(G, "_session", fake):
+            r = await G.opa_authorize(APIKEY, ["get_balance"], request_token="rt")
+        self.assertTrue(r["decided"])
+        self.assertEqual(fake.headers.get("X-USER-TOKEN"), "WTOKEN")      # 本人（Web）の token で decision
+        self.assertEqual(fake.headers.get("Authorization"), "Bearer WTOKEN")
+
+    def test_weblogin_ops_and_button(self):
+        from discord_free import admin
+        for name in ("pp_weblogin_start", "pp_weblogin_otp", "pp_weblogin_cancel", "pp_weblogin_state"):
+            self.assertIn(name, opsreg.REG)
+        self.assertEqual(opsreg.REG["pp_weblogin_start"].kind, "change")
+        cids = [getattr(c, "custom_id", "") for c in admin.PayPayView().children]
+        self.assertIn("free:adm:pp:weblogin", cids)
+
+    def test_store_web_saves_only_when_verified(self):
+        import discord_free.paypay_login as L
+        with patch.object(G, "web_verify", AsyncMock(return_value={"ok": True})), \
+             patch.object(G, "set_web_session") as setter:
+            res = L.store_web({"web_cookies": {"ppweb": "V1"}, "access_token": "WTOKEN"})
+        self.assertTrue(res["ok"])
+        setter.assert_called_once_with({"ppweb": "V1"}, "WTOKEN")
+        with patch.object(G, "web_verify", AsyncMock(return_value={"ok": False, "reason": "x"})), \
+             patch.object(G, "set_web_session") as setter2:
+            res2 = L.store_web({"web_cookies": {"ppweb": "V1"}, "access_token": "WTOKEN"})
+        self.assertFalse(res2["ok"])
+        setter2.assert_not_called()                                      # ダメなら保存しない
+        self.assertFalse(L.store_web({})["ok"])

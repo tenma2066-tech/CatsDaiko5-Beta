@@ -389,6 +389,78 @@ def _exchange_token(session, cookies, cv, code, headers):
     return at, rt
 
 
+# ---------------------------------------------------------------- Web ログイン（連携＝OPA の承認など、本人ログインが要る操作のため）
+# モバイルとは別クライアント（consumer-web）。口は /app/v1/oauth/token（grant_type=password→otp・SMS は数字コード）。
+# これで www.paypay.ne.jp に本人としてログインしたセッション（Cookie）＋ access_token を得る。
+WEB_CLIENT_ID = "pay2-consumer-web-client"
+WEB_TOKEN_URL = f"{BASE_PORTAL}/app/v1/oauth/token"
+WEB_CHECK_TOKEN_URL = f"{BASE_PORTAL}/app/v1/oauth/check_token"
+
+
+def _web_headers() -> dict:
+    return {"Accept": "application/json, text/plain, */*", "Accept-Language": "ja-JP,ja;q=0.9",
+            "Content-Type": "application/json", "Origin": BASE_PORTAL,
+            "Referer": f"{BASE_PORTAL}/portal/oauth2/sign-in?client_id={WEB_CLIENT_ID}",
+            "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile Safari/604.1"}
+
+
+def _web_token_post(session, cookies, body: dict):
+    r = session.post(WEB_TOKEN_URL, params={"payPayLang": "ja"}, json=body,
+                     headers={**_web_headers(), "Cookie": _cookie_str(cookies)}, timeout=HTTP_TIMEOUT)
+    _update_cookies(cookies, r)
+    _dbg("web-token", r)
+    return _json(r)
+
+
+def _web_ok(data) -> bool:
+    if not isinstance(data, dict):
+        return False
+    ri = data.get("result_info") or {}
+    return ri.get("result_status") == "S" or bool(data.get("access_token")) or bool(data.get("otp_reference_id"))
+
+
+def mint_web(phone: str, password: str, ask_otp) -> dict:
+    """Web（consumer-web）ログイン。電話番号＋パスワード→（必要なら）SMS の数字コード。戻り値 {web_cookies, access_token}。
+    ask_otp() は数字コードを返す（SMS が要らなければ呼ばれない）。"""
+    phone = (phone or "").strip()
+    if not re.fullmatch(r"0[0-9]{9,10}", phone):
+        raise LoginError("bad_phone", "電話番号は 0 から始まる10〜11桁で入れてください。")
+    if not password:
+        raise LoginError("bad_password", "パスワードを入れてください。")
+    proxy = os.environ.get("PAYPAY_PROXY", "").strip() or None
+    client_uuid = str(uuid.uuid4())
+    cookies = _waf_cookies(proxy)
+    session = requests.Session()
+    if proxy:
+        session.proxies.update({"http": proxy, "https": proxy})
+    base = {"client_id": WEB_CLIENT_ID, "client_uuid": client_uuid, "scope": "SIGN_IN"}
+    data = _web_token_post(session, cookies, {**base, "grant_type": "password", "username": phone,
+                                              "password": password, "add_otp_prefix": True})
+    if not _web_ok(data):
+        rc = _result_code(data)
+        msg = (data or {}).get("result_info", {}).get("result_message", "") if isinstance(data, dict) else ""
+        raise LoginError("bad_credentials", "電話番号またはパスワードが違います（ウェブ）。" + (f"（{msg or rc}）" if (msg or rc) else ""))
+    access = data.get("access_token") if isinstance(data, dict) else None
+    if not access:   # OTP（数字コード）が必要
+        ref = _deep_find(data, "otp_reference_id", "otpReferenceId", "referenceId")
+        otp = "".join(ch for ch in str(ask_otp() or "") if ch.isdigit())
+        if not otp:
+            raise LoginError("bad_otp", "SMS に届いた数字コードを入れてください。")
+        body = {**base, "grant_type": "otp", "otp": otp, "add_otp_prefix": True}
+        if ref:
+            body["otp_reference_id"] = ref
+        data = _web_token_post(session, cookies, body)
+        access = data.get("access_token") if isinstance(data, dict) else None
+        if not access:
+            rc = _result_code(data)
+            raise LoginError("bad_otp", "数字コードの確認に失敗しました。コードを確かめて、最初からやり直してください。" + (f"（{rc}）" if rc else ""))
+    web_cookies = {}
+    for name, value in {**cookies, **{c.name: c.value for c in session.cookies}}.items():
+        if name and value and name.lower() != "aws-waf-token":
+            web_cookies[name] = value
+    return {"web_cookies": web_cookies, "access_token": access}
+
+
 def mint(phone: str, password: str, ask_otp) -> dict:
     phone = (phone or "").strip()
     if not re.fullmatch(r"0[0-9]{9,10}", phone):
