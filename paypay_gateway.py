@@ -749,11 +749,26 @@ async def opa_list() -> list:
     return (body.get("data") or {}).get("authorizations") or []
 
 
+async def _opa_post(session, url: str, json_body: dict):
+    async with session.post(url, params={"payPayLang": "ja"}, json=json_body) as r:
+        status = r.status
+        try:
+            body = await r.json(content_type=None)
+        except Exception:
+            body = None
+    return status, (body if isinstance(body, dict) else {})
+
+
 async def opa_authorize(api_key: str, scopes, request_token: str = "") -> dict:
-    """連携を承認する（相手がお店の PayPay で決済できるようになる・取り消すまで続く）。
-    request_token があれば、先に連携セッションを作ってから承認する（アプリと同じ順。無くても承認は通る）。
-    成功時 PayPay は **201**（200 ではない）を返す。戻り値 {ok, code, reason, data}。失敗でも例外にせず理由を返す。"""
+    """連携を承認する（相手がお店の PayPay で決済できるようになる・取り消すまで続く）。SMS/Web ログインは要らない。
+    流れ（アプリと同じ・1つの Cookie セッションで通す）：
+      ① 連携セッションを作る（openApiSessionId の Cookie が付く）
+      ② 権限を記録する（POST …/customer/v1/authorizations・成功は 201）
+      ③ 承認する（POST …/auth/v1/sessions/{sid}/decision {decision:"accepted"}）→ 相手（Uber 等）に戻すコードが返る
+      ④ 戻り先（redirectUrl＋コード）があれば、たどって相手に「連携できた」を知らせる
+    request_token が無いと ①③ ができない（②だけでは相手に通知されない）。戻り値 {ok, code, reason, data, redirect}。"""
     key = (api_key or "").strip().upper()
+    raw_key = (api_key or "").strip()
     scopes = [str(x).strip() for x in (scopes or []) if str(x).strip()]
     if not key or not scopes:
         return {"ok": False, "code": "bad_request", "reason": "連携先（apiKey）と権限（scope）が必要です。"}
@@ -762,29 +777,45 @@ async def opa_authorize(api_key: str, scopes, request_token: str = "") -> dict:
     jar = aiohttp.CookieJar(unsafe=True)
     try:
         async with _session(timeout=aiohttp.ClientTimeout(total=25), headers=headers, cookie_jar=jar) as session:
-            if request_token:   # 連携セッションを用意（openApiSessionId の Cookie が付く）。失敗しても承認は試す
+            sid = ""
+            if request_token:   # ① セッション
                 try:
-                    async with session.post(OPA_SESSIONS, params={"payPayLang": "ja"},
-                                            json={"action": "user_authorization",
-                                                  "request": {"apiKey": (api_key or "").strip(), "requestToken": request_token}}) as r0:
-                        await r0.read()
+                    await _opa_post(session, OPA_SESSIONS, {"action": "user_authorization",
+                                                            "request": {"apiKey": raw_key, "requestToken": request_token}})
                 except (aiohttp.ClientError, asyncio.TimeoutError):
                     pass
-            async with session.post(OPA_AUTHORIZATIONS, params={"payPayLang": "ja"},
-                                    json={"apiKey": key, "scope": scopes}) as r:
-                status = r.status
-                try:
-                    body = await r.json(content_type=None)
-                except Exception:
-                    body = None
+                sid = next((c.value for c in jar if c.key == "openApiSessionId"), "")
+            # ② 権限を記録（成功は 201・hasScope）
+            g_status, g_body = await _opa_post(session, OPA_AUTHORIZATIONS, {"apiKey": key, "scope": scopes})
+            grant_ok = 200 <= g_status < 300 and (g_body.get("resultInfo") or {}).get("code") == "SUCCESS"
+            data = dict(g_body.get("data") or {})
+            # ③ 承認（decision）→ 相手に戻すコード。これが「連携完了」を相手に伝える本体
+            redirect = ""
+            dec_code = None
+            if sid:
+                d_status, d_body = await _opa_post(session, OPA_SESSIONS + f"/{sid}/decision", {"decision": "accepted"})
+                dec_code = (d_body.get("resultInfo") or {}).get("code")
+                d_data = d_body.get("data") or {}
+                if isinstance(d_data, dict):
+                    data.update({k: v for k, v in d_data.items() if k not in data})
+                    base = d_data.get("redirectUrl") or ""
+                    params = d_data.get("redirectParams") or {}
+                    if base:
+                        from urllib.parse import urlencode
+                        redirect = base + (("?" + urlencode(params)) if params else "")
+                # ④ 戻り先をたどって、相手に知らせる（本文は読まない・失敗してもよい）
+                if redirect:
+                    try:
+                        async with session.get(redirect, allow_redirects=True) as rr:
+                            await rr.read()
+                    except (aiohttp.ClientError, asyncio.TimeoutError):
+                        pass
     except (aiohttp.ClientError, asyncio.TimeoutError):
         raise PayPayError("opa_network", "PayPay との通信でエラーが発生しました。少し待ってからお試しください。") from None
-    body = body if isinstance(body, dict) else {}
-    ri = body.get("resultInfo") or {}
-    code = ri.get("code")
-    if 200 <= status < 300 and code == "SUCCESS":
-        return {"ok": True, "code": code, "data": body.get("data") or {}}
-    return {"ok": False, "code": code or str(status), "reason": _opa_reason(status, code)}
+    if (dec_code == "SUCCESS") or (dec_code is None and grant_ok):
+        return {"ok": True, "code": dec_code or "SUCCESS", "data": data, "redirect": redirect,
+                "notified": bool(redirect), "decided": dec_code == "SUCCESS"}
+    return {"ok": False, "code": dec_code or str(g_status), "reason": _opa_reason(g_status, dec_code or (g_body.get("resultInfo") or {}).get("code"))}
 
 
 _QR_LINK_RE = re.compile(r"https://qr\.paypay\.ne\.jp/[A-Za-z0-9._~-]{6,64}", re.I)

@@ -286,6 +286,15 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-12-04（OPA 連携：権限付与だけでは相手に通知されない→ decision＋戻りまで行う）
+- 症状：承認しても Uber 側は「未連携」。原因：`POST …/customer/v1/authorizations`（権限の記録・201 hasScope）だけでは、相手（Uber）に連携完了が伝わらない。
+- 本当の連携：**セッションの承認（decision）**＝`POST /app/opa/auth/v1/sessions/{sid}/decision {decision:"accepted"}`（`/view` と違い userAccessToken は不要・
+  session Cookie だけ）→ 返ってくる redirectUrl＋コード（authCode 等）を相手に戻して完了。
+- `opa_authorize` を1つの Cookie セッションで ①セッション作成（openApiSessionId）②権限の記録 ③decision ④戻り先をたどって相手に通知 まで行うよう強化。
+  decision まで行けたら「✅ 連携を承認しました（相手にも通知）」、権限は付いたが decision 未達（リンクが古い等）なら「⚠️ 権限は付いたが完了できず・新しいリンクを」。
+- 注意：連携リンクは1回・短時間で切れる。実行は**新しいリンク**で。SMS/Web ログインは不要（アプリ用トークンで通る）。
+- テスト `test_discord_opa.py`（18件・decision＋redirect の全体の流れを含む）。全体のテスト成功。
+
 ### 2026-12-04（修正：OPA 連携が「成功なのに失敗表示」＝PayPay は成功時 201 を返す）
 - 症状：連携を実行すると「連携できませんでした（SUCCESS）」。実際には PayPay 側で権限付与は成功していた（`201 Created`・`data.hasScope:true`・scopeList 返る）。
 - 原因：`opa_authorize` が **200 のみ成功**としていた。PayPay は承認成功で **201** を返す。

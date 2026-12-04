@@ -770,7 +770,13 @@ async def _opa_link(bot, a):
     if not r.get("ok"):
         raise Fail(r.get("reason") or "連携できませんでした。")
     granted = (r.get("data") or {}).get("scopeList") or scopes
-    return "✅ **連携を承認しました。**\n" + opa.granted_text(str(a.get("iss") or a["api_key"]), granted), {"ok": True}
+    who = str(a.get("iss") or a["api_key"])
+    if not r.get("decided"):   # 権限は付いたが、相手に戻す承認（decision）まで行けていない（リンクが古い・セッション未確立）
+        return ("⚠️ **PayPay 側で権限は付きましたが、連携を完了できませんでした。**\n"
+                "連携リンクが古い可能性があります。相手のサービスで**新しい連携リンク**を発行して、もう一度貼ってください。\n"
+                + opa.granted_text(who, granted)), {"ok": True, "partial": True}
+    tail = "\n相手のサービスにも連携を知らせました。" if r.get("notified") else ""
+    return "✅ **連携を承認しました。**" + tail + "\n" + opa.granted_text(who, granted), {"ok": True}
 
 
 # ================================================================ PayPay（お金が出ていく：二段構え）

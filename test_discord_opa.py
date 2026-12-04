@@ -76,13 +76,18 @@ class _FakeResp:
 
 
 class _FakeSession:
-    """_session() の代わり。POST の (url→(status,body)) を順に返す。"""
+    """_session() の代わり。POST の (url→(status,body)) を返す。SESSIONS を叩いたら Cookie に sid を入れる（本物と同じ）。"""
 
-    def __init__(self, replies):
+    def __init__(self, replies, sid: str = "", get_status: int = 200):
         self.replies = replies
         self.calls = []
+        self.gets = []
+        self.sid = sid
+        self.get_status = get_status
+        self.jar = None
 
-    def __call__(self, *a, **kw):
+    def __call__(self, *a, cookie_jar=None, **kw):
+        self.jar = cookie_jar
         return self
 
     async def __aenter__(self):
@@ -93,8 +98,14 @@ class _FakeSession:
 
     def post(self, url, params=None, json=None):
         self.calls.append((url, json))
+        if url == G.OPA_SESSIONS and self.sid and self.jar is not None:
+            self.jar.update_cookies({"openApiSessionId": self.sid})
         status, body = self.replies.get(url, (404, {}))
         return _FakeResp(status, body)
+
+    def get(self, url, allow_redirects=True):
+        self.gets.append(url)
+        return _FakeResp(self.get_status, {})
 
 
 class Authorize(unittest.IsolatedAsyncioTestCase):
@@ -111,6 +122,31 @@ class Authorize(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r["data"]["scopeList"], ["direct_debit", "get_balance"])
         self.assertEqual(fake.calls[0][0], G.OPA_SESSIONS)            # 先にセッションを作る
         self.assertEqual(fake.calls[1], (G.OPA_AUTHORIZATIONS, {"apiKey": APIKEY.upper(), "scope": ["direct_debit", "get_balance"]}))
+
+    async def test_full_flow_decision_and_redirect_notifies_merchant(self):
+        dec_url = G.OPA_SESSIONS + "/SID1/decision"
+        fake = _FakeSession({G.OPA_SESSIONS: (200, {"resultInfo": {"code": "SUCCESS"}}),
+                             G.OPA_AUTHORIZATIONS: (201, {"resultInfo": {"code": "SUCCESS"}, "data": {"hasScope": True}}),
+                             dec_url: (200, {"resultInfo": {"code": "SUCCESS"},
+                                             "data": {"authCode": "AC", "redirectUrl": "https://payments.uber.com/resolve/paypay",
+                                                      "redirectParams": {"code": "AC", "state": "S"}}})},
+                            sid="SID1")
+        with patch.object(G, "_fresh_mobile", AsyncMock(return_value=self.acc)), patch.object(G, "_session", fake):
+            r = await G.opa_authorize(APIKEY, ["get_balance"], request_token="rt")
+        self.assertTrue(r["ok"] and r["decided"] and r["notified"])
+        self.assertEqual([c[0] for c in fake.calls], [G.OPA_SESSIONS, G.OPA_AUTHORIZATIONS, dec_url])
+        self.assertEqual(fake.calls[2][1], {"decision": "accepted"})       # 承認を送る
+        self.assertEqual(fake.gets, ["https://payments.uber.com/resolve/paypay?code=AC&state=S"])   # 相手に戻って知らせる
+
+    async def test_grant_ok_but_no_decision_is_partial(self):
+        # セッションが張れない（リンクが古い）→ 権限は付くが decision できない → ok だが decided=False
+        fake = _FakeSession({G.OPA_SESSIONS: (200, {"resultInfo": {"code": "SUCCESS"}}),
+                             G.OPA_AUTHORIZATIONS: (201, {"resultInfo": {"code": "SUCCESS"}, "data": {}})}, sid="")
+        with patch.object(G, "_fresh_mobile", AsyncMock(return_value=self.acc)), patch.object(G, "_session", fake):
+            r = await G.opa_authorize(APIKEY, ["get_balance"], request_token="rt")
+        self.assertTrue(r["ok"])
+        self.assertFalse(r.get("decided"))
+        self.assertNotIn(G.OPA_SESSIONS + "/", str([c[0] for c in fake.calls]))   # decision は呼ばない
 
     async def test_authorize_without_request_token_skips_session(self):
         fake = _FakeSession({G.OPA_AUTHORIZATIONS: (201, {"resultInfo": {"code": "SUCCESS"}, "data": {}})})
@@ -169,7 +205,7 @@ class Ops(unittest.IsolatedAsyncioTestCase):
              patch("discord_free.console.pin_set", return_value=True), \
              patch("discord_free.console.totp_on", return_value=True), \
              patch("discord_free.console.check_auth", return_value=(True, "")), \
-             patch.object(G, "opa_authorize", AsyncMock(return_value={"ok": True})) as m:
+             patch.object(G, "opa_authorize", AsyncMock(return_value={"ok": True, "decided": True, "notified": True, "data": {}})) as m:
             r = await opsreg.call(bot, "opa_link", {"api_key": APIKEY, "scope": "direct_debit,get_balance", "iss": "uber.com"},
                                   who=1, pin="0000", code="123456")
         self.assertTrue(r["ok"], r["text"])
