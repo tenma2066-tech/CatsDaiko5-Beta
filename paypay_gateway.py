@@ -737,6 +737,7 @@ def _opa_reason(status: int, code: str | None) -> str:
         "UNAUTHORIZED": "PayPay の接続が切れています。Mac でトークンを取り込み直してください。",
         "INVALID_REQUEST_PARAMS": "連携に必要な項目（権限など）が足りません。別の連携リンクをお試しください。",
         "INTERNAL_SERVER_ERROR": "PayPay 側で一時的なエラーが起きました。少し待ってからお試しください。",
+        "USER_NOT_FOUND": "この方法では連携を完了できません（PayPay が本人のログインを求めています）。",
     }.get(code or "", f"連携できませんでした（{code or ('HTTP ' + str(status))}）。")
 
 
@@ -814,8 +815,10 @@ async def opa_authorize(api_key: str, scopes, request_token: str = "") -> dict:
         raise PayPayError("opa_network", "PayPay との通信でエラーが発生しました。少し待ってからお試しください。") from None
     if (dec_code == "SUCCESS") or (dec_code is None and grant_ok):
         return {"ok": True, "code": dec_code or "SUCCESS", "data": data, "redirect": redirect,
-                "notified": bool(redirect), "decided": dec_code == "SUCCESS"}
-    return {"ok": False, "code": dec_code or str(g_status), "reason": _opa_reason(g_status, dec_code or (g_body.get("resultInfo") or {}).get("code"))}
+                "notified": bool(redirect), "decided": dec_code == "SUCCESS", "granted": grant_ok}
+    final = dec_code or (g_body.get("resultInfo") or {}).get("code")
+    return {"ok": False, "code": dec_code or str(g_status), "reason": _opa_reason(g_status, final),
+            "needs_app": final in ("USER_NOT_FOUND", "UNAUTHORIZED"), "granted": grant_ok}
 
 
 _QR_LINK_RE = re.compile(r"https://qr\.paypay\.ne\.jp/[A-Za-z0-9._~-]{6,64}", re.I)

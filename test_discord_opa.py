@@ -138,6 +138,17 @@ class Authorize(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fake.calls[2][1], {"decision": "accepted"})       # 承認を送る
         self.assertEqual(fake.gets, ["https://payments.uber.com/resolve/paypay?code=AC&state=S"])   # 相手に戻って知らせる
 
+    async def test_decision_user_not_found_asks_to_use_the_app(self):
+        dec_url = G.OPA_SESSIONS + "/SID1/decision"
+        fake = _FakeSession({G.OPA_SESSIONS: (200, {"resultInfo": {"code": "SUCCESS"}}),
+                             G.OPA_AUTHORIZATIONS: (201, {"resultInfo": {"code": "SUCCESS"}, "data": {"hasScope": True}}),
+                             dec_url: (404, {"resultInfo": {"code": "USER_NOT_FOUND"}})}, sid="SID1")
+        with patch.object(G, "_fresh_mobile", AsyncMock(return_value=self.acc)), patch.object(G, "_session", fake):
+            r = await G.opa_authorize(APIKEY, ["get_balance"], request_token="rt")
+        self.assertFalse(r["ok"])
+        self.assertTrue(r["needs_app"])
+        self.assertTrue(r["granted"])
+
     async def test_grant_ok_but_no_decision_is_partial(self):
         # セッションが張れない（リンクが古い）→ 権限は付くが decision できない → ok だが decided=False
         fake = _FakeSession({G.OPA_SESSIONS: (200, {"resultInfo": {"code": "SUCCESS"}}),

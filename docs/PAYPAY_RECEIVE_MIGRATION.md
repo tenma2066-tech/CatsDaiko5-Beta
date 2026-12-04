@@ -286,6 +286,13 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-12-04（OPA 連携の限界：decision は本人ログインが要る＝USER_NOT_FOUND・アプリでの承認を案内）
+- 実地：新しいリンクでも decision（`/app/opa/auth/v1/sessions/{sid}/decision`）が **USER_NOT_FOUND**。auth 側は「ログイン済みの本人」を要求し、
+  アプリ用トークン（Bearer/X-USER-TOKEN）は本人として認識されない（customer 側の権限付与＝hasScope は通るが、相手への通知にはならない）。
+- 結論：**ボットだけでの完全自動連携はできない**（Web ログイン＝SMS が要る）。SMS 無しの確実な方法は **スマホの PayPay アプリでリンクを開いて承認**。
+- 対応：`USER_NOT_FOUND`/`UNAUTHORIZED` のときは「ボットでは完了できない→スマホの PayPay アプリで承認して」と案内（needs_app）。権限が付いていればその旨も表示。
+- 機能自体（paypay_gateway.opa_*・パネル）は残す（将来 Web ログイン用トークンを取り込めば decision まで通せるため）。テスト 19 件。
+
 ### 2026-12-04（OPA 連携：権限付与だけでは相手に通知されない→ decision＋戻りまで行う）
 - 症状：承認しても Uber 側は「未連携」。原因：`POST …/customer/v1/authorizations`（権限の記録・201 hasScope）だけでは、相手（Uber）に連携完了が伝わらない。
 - 本当の連携：**セッションの承認（decision）**＝`POST /app/opa/auth/v1/sessions/{sid}/decision {decision:"accepted"}`（`/view` と違い userAccessToken は不要・

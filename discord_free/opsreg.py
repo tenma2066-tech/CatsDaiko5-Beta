@@ -768,6 +768,11 @@ async def _opa_link(bot, a):
         raise Fail("連携リンクの中身（連携先・権限）が足りません。もう一度リンクを貼ってください。")
     r = await paypay_gateway.opa_authorize(a["api_key"], scopes, str(a.get("request_token") or ""))
     if not r.get("ok"):
+        if r.get("needs_app"):
+            raise Fail("この連携は、ボットからは完了できませんでした（PayPay が本人のログインを求めています）。\n"
+                       "お手数ですが、**スマホの PayPay アプリ**で同じ連携リンクを開いて「承認」してください（SMS は不要）。\n"
+                       "ブラウザで開くと出ないことがあります。リンクを自分のスマホに送って、PayPay アプリで開いてください。"
+                       + ("\n-# PayPay 側の権限は付いています。" if r.get("granted") else ""))
         raise Fail(r.get("reason") or "連携できませんでした。")
     granted = (r.get("data") or {}).get("scopeList") or scopes
     who = str(a.get("iss") or a["api_key"])
