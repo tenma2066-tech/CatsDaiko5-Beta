@@ -1738,9 +1738,10 @@ class PPOpsView(discord.ui.View):
         for label, fn, style, row in (("💸 送金リンクを作る（返金など）", self._link, discord.ButtonStyle.primary, 0),
                                       ("👤 PayPay ID に送金", self._send, discord.ButtonStyle.primary, 0),
                                       ("🏦 出金（PayPay銀行）", self._payout, discord.ButtonStyle.primary, 1),
-                                      ("↩️ 送金リンクを取り消す", self._cancel, discord.ButtonStyle.secondary, 1),
+                                      ("↩️ 送金リンクの取消・保留解除", self._cancel, discord.ButtonStyle.secondary, 1),
                                       ("📥 もらったリンクを受け取る", self._accept, discord.ButtonStyle.success, 2),
                                       ("🧾 明細", self._history, discord.ButtonStyle.secondary, 2),
+                                      ("📢 お知らせ", self._notices, discord.ButtonStyle.secondary, 2),
                                       (f"⚙️ 上限（1回{lim['once']:,}円・1日{lim['day']:,}円）", self._limits, discord.ButtonStyle.secondary, 3),
                                       ("🔀 支払いリンクの設定", self._scan_cfg, discord.ButtonStyle.secondary, 3),
                                       (scan_lbl, self._scan, discord.ButtonStyle.danger, 4),
@@ -1809,6 +1810,9 @@ class PPOpsView(discord.ui.View):
 
     async def _opa_web(self, ia):
         await _run_op(ia, "opa_web_check")
+
+    async def _notices(self, ia):
+        await _run_op(ia, "pp_notices")
 
     async def _scan_cfg(self, ia):
         await _send(ia, scan_cfg_text(self.settings), title="🔀 支払いリンクの設定", view=ScanCfgView(self.settings))

@@ -746,6 +746,16 @@ async def _opa_preview(bot, a):
     return opa.preview_text(info), {"info": info}
 
 
+@op("pp_notices", "📢 PayPay のお知らせ", "paypay")
+async def _pp_notices(bot, a):
+    from discord_free import ppops
+    try:
+        rows = await ppops.notices()
+    except ppops.OpError as exc:
+        raise Fail(exc.message) from None
+    return ppops.notices_text(rows)
+
+
 @op("opa_web_check", "🔗 連携ログインの状態", "paypay")
 async def _opa_web_check(bot, a):
     import paypay_gateway

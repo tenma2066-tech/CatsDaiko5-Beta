@@ -371,3 +371,50 @@ class LoginStore(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Notices(unittest.IsolatedAsyncioTestCase):
+    async def test_notices_fetch_and_text(self):
+        from discord_free import ppops as O
+        async def get(path, params):
+            return 200, {"header": {"resultCode": "S0000"},
+                         "payload": {"notificationList": [{"id": "n1", "title": "メンテのお知らせ", "link": "https://x"},
+                                                          {"id": "n2", "link": "https://y", "image": "https://img"}]}}
+        with patch.object(O.G, "_mobile_get", side_effect=get):
+            rows = await O.notices()
+        self.assertEqual(len(rows), 2)
+        t = O.notices_text(rows)
+        self.assertIn("メンテのお知らせ", t)
+        self.assertIn("https://x", t)
+        self.assertIn("n2", t)                         # 題名が無いときは id を出す
+        self.assertIn("お知らせはありません", O.notices_text([]))
+
+    async def test_notices_op_registered(self):
+        self.assertEqual(opsreg.REG["pp_notices"].kind, "view")
+        self.assertEqual(opsreg.REG["pp_notices"].group, "paypay")
+
+
+class LinkCancel(unittest.IsolatedAsyncioTestCase):
+    async def _cancel(self, status):
+        from discord_free import ppops as O
+        calls = []
+        async def mget(u, p):
+            return 200, {"header": {"resultCode": "S0000"}, "payload": {
+                "pendingP2PInfo": {"orderId": "O1", "amount": 500}, "message": {"data": {"status": status}},
+                "sender": {"displayName": "me"}}}
+        async def post(url, params, body):
+            calls.append(url)
+            return 200, {"header": {"resultCode": "S0000"}, "payload": {}}
+        with patch.object(O, "link_code", return_value="VC"), \
+             patch.object(O.G, "_mobile_get", side_effect=mget), \
+             patch.object(O.G, "_mobile_post", side_effect=post):
+            return await O.link_cancel("https://pay.paypay.ne.jp/xxxx"), calls
+
+    async def test_cancel_allows_held_states_and_blocks_finished(self):
+        from discord_free import ppops as O
+        for status in ("PENDING", "CREATED", "ON_HOLD", ""):
+            _info, calls = await self._cancel(status)
+            self.assertEqual(len(calls), 1, status)                 # 保留中・審査保留などは取り消しを試す
+        for status in ("COMPLETED", "RECEIVED", "EXPIRED", "CANCELED"):
+            with self.assertRaises(O.OpError):
+                await self._cancel(status)                          # 終わった状態は断る

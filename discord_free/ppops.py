@@ -253,10 +253,15 @@ async def link_info(url: str) -> dict:
             "sender": str(sender.get("displayName") or "")[:40], "passcode": info.get("isSetPasscode") is True, "raw": res}
 
 
+LINK_DONE = {"COMPLETED", "COMPLETE", "RECEIVED", "CANCELED", "CANCELLED", "EXPIRED", "REJECTED", "FAILED"}
+
+
 async def link_cancel(url: str) -> dict:
+    """送金リンクを取り消す＝保留（相手がまだ受け取っていない・審査保留など）を解除してお金を戻す。
+    受け取り済み・取消済み・期限切れなど、終わった状態のときだけ断る（それ以外は PayPay に取り消しを頼み、不可なら PayPay が断る）。"""
     info = await link_info(url)
-    if info["status"] not in ("PENDING", ""):
-        raise OpError(f"このリンクは取り消せる状態ではありません（{info['status']}）。")
+    if str(info["status"]).upper() in LINK_DONE:
+        raise OpError(f"このリンクはもう取り消せません（{info['status']}）。受け取り済み・取消済み・期限切れなどです。")
     if not info["order_id"]:
         raise OpError("リンクの注文番号を確認できませんでした。")
     status, res = await _post(LINK_CANCEL, P, {"orderId": info["order_id"], "requestId": str(uuid.uuid4()),
@@ -368,6 +373,32 @@ async def history(pages: int = 3) -> list[dict]:
         if not nxt:
             break
     return rows
+
+
+NOTICE_LIST = BASE + "/bff/v1/getNotificationList"
+
+
+async def notices() -> list[dict]:
+    """PayPay のお知らせ（ホームのバナー通知）。本文付きの詳しいお知らせは、ウェブログイン後に別経路で足せる。"""
+    status, res = await _get(NOTICE_LIST, P)
+    p = _check(status, res, "お知らせの取得")
+    out = []
+    for n in (p.get("notificationList") or []):
+        if isinstance(n, dict):
+            out.append({"id": str(n.get("id") or ""), "link": str(n.get("link") or ""),
+                        "title": str(n.get("title") or n.get("text") or "")[:80], "image": str(n.get("image") or "")})
+    return out
+
+
+def notices_text(rows: list[dict]) -> str:
+    if not rows:
+        return "📢 いまお知らせはありません。"
+    out = [f"📢 **PayPay のお知らせ（{len(rows)}件）**"]
+    for n in rows[:15]:
+        title = n["title"] or (n["id"] or "お知らせ")
+        out.append(f"・{title}" + (f"\n　{n['link']}" if n["link"] else ""))
+    out.append("-# ※ アプリのホームに出るお知らせです。取引ごとの入出金は「🧾 明細」で見られます。")
+    return "\n".join(out)
 
 
 KIND_JA = {"P2PRECEIVE": "受け取り", "P2PSEND": "送金", "PAYMENT": "支払い", "TOPUP": "チャージ", "CASHBACK": "ポイント", "PAYOUT": "出金"}
