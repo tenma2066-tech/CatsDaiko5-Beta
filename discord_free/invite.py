@@ -21,6 +21,8 @@ import time
 
 import discord
 
+from discord_free.core import COUPON_HOWTO
+
 MIN_YEN = 200
 PCT = 10
 COUPON_KIND = "inv10"
@@ -250,7 +252,7 @@ def panel_text(store: Store) -> str:
             "① 下の「🔗 自分の招待リンク」で、あなた専用のリンクを作る\n"
             "② そのリンクをお友だちに送る（お友だちは、そのリンクからサーバーに入る）\n"
             f"③ お友だちが合計{MIN_YEN}円以上買うと、2人にクーポンが届きます（DM と「📊 招待の状況」）\n"
-            f"-# クーポンの有効期限は{COUPON_DAYS}日。各ゲームの支払い画面の「🎟 クーポンを使う」で使えます（1回の注文に1枚）。\n"
+            f"-# クーポンの有効期限は{COUPON_DAYS}日。各ゲームの支払い画面の「🎟 クーポンを使う」で選べます（1回の注文に1枚）。\n"
             f"-# 対象：キャンペーンが始まってから初めて入った人。作って{ACCOUNT_MIN_DAYS}日未満のアカウント・出て入り直した人は対象外です。"
             f"招待した人が受け取れるのは30日で{INVITER_MONTH_MAX}枚までです。\n"
             "-# 入ったお友だちは、お店のボタン（どれでも）を1回押すと、招待が記録されます。")
@@ -298,9 +300,9 @@ def admin_text(store: Store, limit: int = 15) -> str:
 def reward_texts(invitee: int, inviter: int, new_code: str, by_code: str | None, until: str) -> tuple[str, str]:
     new = (f"🎁 **招待キャンペーン**：お買い上げありがとうございます！<@{inviter}> さんの招待特典として、"
            f"**{PCT}%引きクーポン**をお渡しします。\nコード：`{new_code}`（{until}）\n"
-           "使い方：注文の支払い画面で「🎟 クーポンを使う」を押して、このコードを入れてください。")
+           + COUPON_HOWTO)
     by = (f"🎁 **招待キャンペーン**：あなたが招待した <@{invitee}> さんがお買い物をしてくれました！お礼に **{PCT}%引きクーポン**をお渡しします。\n"
-          f"コード：`{by_code}`（{until}）\n使い方：注文の支払い画面で「🎟 クーポンを使う」を押して、このコードを入れてください。") if by_code else ""
+          f"コード：`{by_code}`（{until}）\n" + COUPON_HOWTO) if by_code else ""
     return new, by
 
 
@@ -332,6 +334,10 @@ class InvitePanel(discord.ui.View):
     async def status(self, interaction: discord.Interaction, _b):
         await interaction.response.send_message(status_text(interaction.client.invites, interaction.user.id), ephemeral=True,
                                                 allowed_mentions=discord.AllowedMentions.none())
+
+    @discord.ui.button(label="👤 マイページ", style=discord.ButtonStyle.secondary, custom_id="free:mypage", row=0)
+    async def mypage(self, interaction: discord.Interaction, _b):
+        await interaction.client.show_mypage(interaction)
 
     @discord.ui.button(label="🔛 開始／お休み", style=discord.ButtonStyle.secondary, custom_id="invite:toggle", row=1)
     async def toggle(self, interaction: discord.Interaction, _b):

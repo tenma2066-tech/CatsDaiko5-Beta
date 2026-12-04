@@ -27,7 +27,7 @@ from discord import app_commands
 import puni_service
 import tsum_service
 import admin_ops
-from discord_free import admin, aichat, core, invite, kuji, ops, psp as psp_mod, machealth, maclink, qa, records, recruit, shell, support, terms, vpslink, watch
+from discord_free import admin, aichat, core, invite, kuji, mypage, ops, psp as psp_mod, machealth, maclink, qa, records, recruit, shell, support, terms, vpslink, watch
 from discord_shop.bot import load_config
 
 log = logging.getLogger("discord_free")
@@ -55,13 +55,12 @@ def panel_text(game: str, kyash_ready: bool) -> str:
             else f"{head}有料（お支払いは準備中）")
     free = (f"・**{core.free_rule()}**（日本時間0時に戻ります）\n" if core.FREE_MAX > 0 else "")   # 無料をやめたら、無料の行は出さない
     return (f"## {core.GAME_LABELS[game]}｜代行\n"
-            "「🎮 注文する」を押すと、**あなたにしか見えない画面**でメニューを選べます（スレッドは作りません）。\n"
+            "「🎮 注文する」→ **あなたにしか見えない画面**でメニューを選ぶ → お支払い → 自動で実行します。\n"
             + free +
             f"{paid}\n"
-            "・引継ぎコードやパスワードは、あなたにしか見えない形でやり取りします\n"
-            "・進み具合は「🔄 自分の状況」で確認できます\n"
-            "・前に買ったクーポン（10%引き・期間チケットなど）も使えます（支払い画面の「🎟 クーポンを使う」）\n"
-            "・ご利用の前に「📜 利用規約」をお読みください（注文した時点で同意したものとみなします）")
+            "・進み具合は「🔄 自分の状況」、クーポン・購入履歴は「👤 マイページ」\n"
+            "-# 引継ぎコードやパスワードは、あなたにしか見えない形でやり取りします。持っているクーポンは、支払い画面の「🎟 クーポンを使う」で選べます。\n"
+            "-# 注文した時点で「📜 利用規約」に同意したものとみなします。")
 
 
 # ================================================================ お問い合わせ（AI がすぐ答える）
@@ -248,7 +247,7 @@ def buy_text(A) -> str:
             "（期間中は何度でも0円）\n"
             f"・💝 **支援BOX**：{SUPPORT_MIN:,}円〜{SUPPORT_MAX:,}円（お礼に{SUPPORT_COUPON_PCT}%引きクーポン）\n"
             f"・📦 **ソースコード**：{P['source_code']:,}円（この仕組み一式の zip）\n"
-            "買ったクーポンコードは、**あなたにしか見えない形**でお渡しします。各ゲームの支払い画面の「🎟 クーポンを使う」で使えます。")
+            "-# 買ったクーポンは、あなたにしか見えない形でお渡しします。各ゲームの支払い画面の「🎟 クーポンを使う」で選べます（「👤 マイページ」でも見られます）。")
 
 
 class BuyPanel(discord.ui.View):
@@ -261,7 +260,7 @@ class BuyPanel(discord.ui.View):
                                   custom_id=f"free:buy:{key}")
             b.callback = self._mk(key)
             self.add_item(b)
-        self.add_item(history_button())
+        self.add_item(mypage_button())
 
     @staticmethod
     def _mk(key):
@@ -302,7 +301,7 @@ class AIPanel(discord.ui.View):
             b = discord.ui.Button(label=label, style=style, custom_id=cid)
             b.callback = self._mk(cid)
             self.add_item(b)
-        self.add_item(history_button())
+        self.add_item(mypage_button())
 
     @staticmethod
     def _mk(cid):
@@ -327,6 +326,16 @@ def psp_cred_button(ref: str) -> discord.ui.Button:
             f"商品：{psp_mod.product_label(c.get('product',''), int(c.get('laps') or 0))}\n"
             f"引き継ぎコード：`{c.get('trans_cd','')}`\nパスワード：`{c.get('password','')}`\n"
             "-# 代行が終わったら、管理パネルから「✅ 完了にする」で情報を消してください。", ephemeral=True)
+    b.callback = cb
+    return b
+
+
+def mypage_button(row: int | None = None) -> discord.ui.Button:
+    """「👤 マイページ」（どのパネルでも共通の custom_id。注文・クーポン・AI の残り・招待・チケットを1画面で）。"""
+    b = discord.ui.Button(label="👤 マイページ", style=discord.ButtonStyle.secondary, custom_id="free:mypage", row=row)
+
+    async def cb(ia: discord.Interaction):
+        await ia.client.show_mypage(ia)
     b.callback = cb
     return b
 
@@ -365,7 +374,7 @@ class PspPanel(discord.ui.View):
                                  custom_id="psp:acct", row=1)
         acct.callback = self._acct
         self.add_item(acct)
-        self.add_item(history_button())
+        self.add_item(mypage_button(row=1))
 
     @staticmethod
     async def _acct(interaction: discord.Interaction):
@@ -406,7 +415,7 @@ class KujiPanel(discord.ui.View):
         b = discord.ui.Button(label=f"🎰 くじを引く（{kuji.PRICE}円）", style=discord.ButtonStyle.success, custom_id="kuji:draw")
         b.callback = self._draw
         self.add_item(b)
-        self.add_item(history_button())
+        self.add_item(mypage_button())
 
     @staticmethod
     async def _draw(interaction: discord.Interaction):
@@ -548,6 +557,7 @@ class _PanelBase(discord.ui.View):
         s = discord.ui.Button(label="🔄 自分の状況", style=discord.ButtonStyle.secondary, custom_id="free:mystatus")
         s.callback = self._mystatus
         self.add_item(s)
+        self.add_item(mypage_button())
         t = discord.ui.Button(label="📜 利用規約", style=discord.ButtonStyle.secondary, custom_id="free:terms")
         t.callback = self._terms
         self.add_item(t)
@@ -968,7 +978,17 @@ class PayView(discord.ui.View):
             ephemeral=True, view=PayPayTxnView(self.bot, self.order, self.amount, self.body))
 
     async def _coupon(self, interaction: discord.Interaction):
-        await interaction.response.send_modal(CouponModal(self.bot, self.order, self.amount, self.body))
+        """持っているクーポンがあれば、選ぶ画面を出す（無ければ、コードを入れるフォーム）。"""
+        try:
+            mine = await asyncio.wait_for(asyncio.to_thread(mypage.coupons, self.bot, interaction.user.id), timeout=2.0)
+        except Exception:  # noqa: BLE001  一覧を出せない・遅い（3秒以内に返事が要る）ときも、手で入れられるように
+            log.exception("free: coupon list failed")
+            mine = []
+        if not mine:
+            return await interaction.response.send_modal(CouponModal(self.bot, self.order, self.amount, self.body))
+        await interaction.response.send_message(
+            (f"🎟 **使うクーポンを選んでください**（いまの金額 {self.amount:,}円・1回の注文に1枚）\n" + mypage.coupons_text(mine, 24))[:1900],
+            ephemeral=True, view=CouponPickView(self.bot, self.order, self.amount, self.body, mine))
 
     @discord.ui.button(label="💳 Kyashで支払う", style=discord.ButtonStyle.success)
     async def pay(self, interaction: discord.Interaction, _b):
@@ -989,21 +1009,148 @@ class CouponModal(discord.ui.Modal, title="クーポンを使う"):
 
     async def on_submit(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True, thinking=True)
-        uid = interaction.user.id
-        code = str(self.code.value).strip().upper().replace(" ", "")
-        q = await asyncio.to_thread(self.bot.free.quote, uid, core.with_coupon(self.body, code))
-        if not q.ok:   # 前の注文はそのまま（クーポンなしで払うこともできる）
-            return await interaction.followup.send(f"⚠️ {q.error}", ephemeral=True,
-                                                   view=PayView(self.bot, self.order, self.amount, self.body))
-        await asyncio.to_thread(self.bot.free.forget, uid, self.order)   # クーポンなしの注文は使わない
-        if q.job:      # 期間チケット・1回無料：0円でそのまま実行
-            self.bot.active[uid] = ("job", q.job)
-            return await interaction.followup.send("🎟 クーポンで **0円** になりました。実行を始めます。「🔄 状況を見る」で確認してください。",
-                                                   ephemeral=True, view=StatusView(self.bot))
+        await coupon_apply(self.bot, interaction, self.order, self.amount, self.body, str(self.code.value))
+
+
+class CouponPickView(discord.ui.View):
+    """持っているクーポンから選ぶ（コードを打たない）。ほかのコードを使いたいときは「✏️ コードを入力」。"""
+
+    def __init__(self, bot: "FreeBot", order: str, amount: int, body: dict, coupons: list[dict]):
+        super().__init__(timeout=VIEW_TIMEOUT)
+        self.bot, self.order, self.amount, self.body = bot, order, amount, body
+        sel = discord.ui.Select(placeholder="使うクーポンを選ぶ", row=0, options=[
+            discord.SelectOption(label=mypage.coupon_label(c)[:100], description=c["code"][:100], value=c["code"][:100])
+            for c in coupons[:25]])
+
+        self.used = False
+
+        async def picked(ia: discord.Interaction):
+            if await self._once(ia):
+                return
+            await ia.response.defer(ephemeral=True, thinking=True)
+            await coupon_apply(self.bot, ia, self.order, self.amount, self.body, sel.values[0])
+        sel.callback = picked
+        self.add_item(sel)
+
+    async def _once(self, interaction: discord.Interaction) -> bool:
+        """この画面で選べるのは1回だけ（2回選ぶと、前に選んだクーポンが使われない注文に押さえられたままになる）。もう使っていたら True。"""
+        if self.used:
+            await interaction.response.send_message("この画面は、もう使いました。新しく出た支払い画面のボタンから続けてください。", ephemeral=True)
+            return True
+        self.used = True
+        return False
+
+    @discord.ui.button(label="✏️ コードを入力", style=discord.ButtonStyle.secondary, row=1)
+    async def typed(self, interaction: discord.Interaction, _b):
+        if self.used:
+            return await self._once(interaction)
+        await interaction.response.send_modal(CouponModal(self.bot, self.order, self.amount, self.body))   # 入れずに閉じても、また押せる
+
+    @discord.ui.button(label="クーポンを使わない", style=discord.ButtonStyle.secondary, row=1)
+    async def back(self, interaction: discord.Interaction, _b):
+        if await self._once(interaction):
+            return
+        await interaction.response.edit_message(
+            content=f"クーポンは使いません（{self.amount:,}円）。\n" + pay_steps(self.bot.free, self.amount, "入金を確認でき次第、自動で実行します。"),
+            view=PayView(self.bot, self.order, self.amount, self.body))
+
+
+async def coupon_apply(bot: "FreeBot", interaction: discord.Interaction, order: str, amount: int, body: dict, code: str):
+    """クーポンを使って、注文を作り直す（選んだ・手で入れた、のどちらも）。先に defer しておくこと。
+    使えなかったら、前の注文のまま（クーポンなしで払うこともできる）。"""
+    uid = interaction.user.id
+    code = str(code).strip().upper().replace(" ", "")
+    q = await asyncio.to_thread(bot.free.quote, uid, core.with_coupon(body, code))
+    if not q.ok and not q.credit:
+        return await interaction.followup.send(f"⚠️ {q.error}", ephemeral=True, view=PayView(bot, order, amount, body))
+    await show_quote(bot, interaction, core.with_coupon(body, code), q, before=amount, replaces=order)
+
+
+async def show_quote(bot: "FreeBot", interaction: discord.Interaction, body: dict, q: "core.Quote",
+                     before: int | None = None, replaces: str = "") -> bool:
+    """見積もりの結果を見せる（ふつうの注文・クーポンを使ったとき・前の支払いを充てるとき、で共通）。先に defer しておくこと。
+    before：クーポンを使う前の金額（クーポンを使ったときだけ）／replaces：クーポンなしで作ってあった注文（新しい注文ができたら片づける）。
+    戻り値：True＝ふつうの未払いの注文ができた（呼んだ側が、金額と手順を見せる）／False＝ここで表示を済ませた。"""
+    uid = interaction.user.id
+    if q.credit:   # 前に払って実行できなかった注文がある（金額がちがう）→ 充てるかどうかを聞く
+        paid, now_amount = int(q.credit["paid"]), int(q.credit["amount"])
         await interaction.followup.send(
-            f"🎟 クーポンを使って **{q.amount:,}円**（{self.amount:,}円から）になりました。\n"
-            f"Kyash で **{q.amount:,}円ちょうど** の送金リンクを作って、「💳 Kyashで支払う」から貼ってください。",
-            ephemeral=True, view=PayView(self.bot, q.order, q.amount))
+            f"💡 **お支払い済みで、まだ実行できていないご注文（{paid:,}円）があります。**そのお支払いを、今回のご注文（{now_amount:,}円）に充てますか？\n"
+            f"・**充てる**：追加のお支払いなしで実行します。差額の {paid - now_amount:,}円 は戻らず、前のご注文は実行できなくなります。\n"
+            "・**充てない**：今回のご注文を新しくお支払いいただきます。前のご注文はそのまま残ります（あとからやり直せます）。",
+            ephemeral=True, view=CreditView(bot, body, before, replaces))
+        return False
+    if not q.ok:
+        await interaction.followup.send(f"⚠️ {q.error}\n選び直してお試しください。", ephemeral=True)
+        return False
+    if replaces and replaces != q.order:
+        await asyncio.to_thread(bot.free.forget, uid, replaces)   # 前に作ってあった未払いの注文は使わない
+    if q.job:      # 期間チケット・1回無料：0円でそのまま実行
+        bot.active[uid] = ("job", q.job)
+        head = "🎟 クーポンで **0円** になりました。実行を始めます。" if before is not None else "✅ 実行を始めます。"
+        await interaction.followup.send(head + "「🔄 状況を見る」で確認してください。", ephemeral=True, view=StatusView(bot))
+        return False
+    if q.prepaid:  # 前の支払いを、今回の内容に充てた（お店の本体が、前の注文の中身を今回の内容に入れ替えてある）
+        bot.active[uid] = ("order", q.order)
+        head = (f"✅ **お支払い済みのご注文（{q.amount:,}円）があるので、追加のお支払いは要りません。**\n"
+                "前回うまくいかなかったご注文のお支払いを、今回の内容に充てました。下のボタンで実行を始めます。"
+                + ("\n-# 今回入れたクーポンは使っていません（そのまま残ります）。" if before is not None else "")) if q.amount > 0 else \
+               ("✅ **前回実行できなかった分のクーポン・チケットを、今回の内容に充てました。追加の料金はかかりません。**\n"
+                "下のボタンで実行を始めます。")
+        await interaction.followup.send(head, ephemeral=True, view=PrepaidView(bot, q.order))
+        return False
+    if before is not None:
+        head = (f"🎟 クーポンを使って **{q.amount:,}円**（{before:,}円から）になりました。" if q.amount < before else
+                f"⚠️ このクーポンは、今回のご注文には使えませんでした（**{q.amount:,}円**のままです）。お支払いは、下のボタンからできます。")
+        await interaction.followup.send(
+            head + "\n**お支払いの手順**\n"
+            + pay_steps(bot.free, q.amount, "入金を確認でき次第、自動で実行します。"),
+            ephemeral=True, view=PayView(bot, q.order, q.amount))
+        return False
+    return True
+
+
+class PrepaidView(discord.ui.View):
+    """前の支払いを充てた注文を、払い直さずに実行する。"""
+
+    def __init__(self, bot: "FreeBot", order: str):
+        super().__init__(timeout=VIEW_TIMEOUT)
+        self.bot, self.order = bot, order
+
+    @discord.ui.button(label="▶️ この内容で実行する（お支払いは不要）", style=discord.ButtonStyle.success)
+    async def go(self, interaction: discord.Interaction, _b):
+        await self.bot.retry_order(interaction, self.order)
+
+    @discord.ui.button(label="あとにする", style=discord.ButtonStyle.secondary)
+    async def later(self, interaction: discord.Interaction, _b):
+        await interaction.response.edit_message(
+            content="実行しませんでした。お支払いはそのまま有効です。「👤 マイページ」か「🔄 自分の状況」から、いつでも実行できます。", view=None)
+
+
+class CreditView(discord.ui.View):
+    """前に払って実行できなかった注文の支払いを、今回の注文に充てるかどうか。"""
+
+    def __init__(self, bot: "FreeBot", body: dict, before: int | None, replaces: str):
+        super().__init__(timeout=VIEW_TIMEOUT)
+        self.bot, self.body, self.before, self.replaces = bot, body, before, replaces
+
+    async def _again(self, interaction: discord.Interaction, use: bool):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        body = {**self.body, "use_credit": use}
+        q = await asyncio.to_thread(self.bot.free.quote, interaction.user.id, body)
+        if await show_quote(self.bot, interaction, body, q, before=self.before, replaces=self.replaces):   # 充てずに新しく支払う（クーポンなし）
+            await interaction.followup.send(
+                f"💳 この注文は **{q.amount:,}円** です。\n**お支払いの手順**\n"
+                + pay_steps(self.bot.free, q.amount, "入金を確認でき次第、自動で実行します。"),
+                ephemeral=True, view=PayView(self.bot, q.order, q.amount, body))
+
+    @discord.ui.button(label="✅ 充てる（追加のお支払いなし）", style=discord.ButtonStyle.success)
+    async def use(self, interaction: discord.Interaction, _b):
+        await self._again(interaction, True)
+
+    @discord.ui.button(label="💳 充てずに、新しく支払う", style=discord.ButtonStyle.secondary)
+    async def new(self, interaction: discord.Interaction, _b):
+        await self._again(interaction, False)
 
 
 class KyashLinkModal(discord.ui.Modal, title="Kyash の送金リンク"):
@@ -1106,6 +1253,58 @@ class RetryButton(discord.ui.DynamicItem[discord.ui.Button], template=r"free:rt:
         await interaction.client.retry_order(interaction, self.order_id)
 
 
+class FixButton(discord.ui.DynamicItem[discord.ui.Button], template=r"free:fix:(?P<game>nyanko|tsum|puni)"):
+    """「✏️ 情報を直して注文し直す」。同じゲームの注文画面を開く。支払い済みで実行できなかった注文があれば、
+    お店の本体がその支払いを新しい内容に充てる（払い直し不要。show_quote の prepaid・credit）。"""
+
+    def __init__(self, game: str):
+        self.game = game
+        super().__init__(discord.ui.Button(label="✏️ 情報を直して注文し直す", style=discord.ButtonStyle.primary,
+                                           custom_id=f"free:fix:{game}"))
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(match["game"])
+
+    async def callback(self, interaction: discord.Interaction):
+        await interaction.client.begin(interaction, self.game)
+
+
+class OrderTicketButton(discord.ui.DynamicItem[discord.ui.Button], template=r"free:tk:(?P<oid>[A-Za-z0-9_-]{1,80})"):
+    """「🎫 この注文について相談」。注文番号と内容を入れた状態で、チケットのフォームを開く（DM からも押せる）。"""
+
+    def __init__(self, order_id: str):
+        self.order_id = order_id
+        super().__init__(discord.ui.Button(label="🎫 この注文について相談", style=discord.ButtonStyle.secondary,
+                                           custom_id=f"free:tk:{order_id}"))
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(match["oid"])
+
+    async def callback(self, interaction: discord.Interaction):
+        await interaction.client.ticket_begin(interaction, self.order_id)
+
+
+class OrderTicketModal(discord.ui.Modal, title="この注文について相談"):
+    """注文番号・内容・止まった理由を入れておく（お客さんは、ひとこと足すだけでよい）。"""
+
+    def __init__(self, order_id: str, o: dict | None):
+        super().__init__()
+        o = o or {}
+        diag = str(o.get("diag") or "").replace("失敗→再実行可:", "").strip()
+        pre = (f"注文番号：{order_id}\n内容：{str(o.get('summary') or '')[:150]}\n金額：{int(o.get('amount') or 0):,}円\n"
+               + (f"止まった理由：{diag[:200]}\n" if diag else "") + "―― ここから下に、ご相談の内容を書いてください ――\n")
+        self.subject = discord.ui.TextInput(label="件名", max_length=80, default="注文がうまくいきません"[:80])
+        self.body = discord.ui.TextInput(label="内容（注文番号は入れてあります）", style=discord.TextStyle.paragraph,
+                                         max_length=1500, required=False, default=pre[:1500])
+        self.add_item(self.subject)
+        self.add_item(self.body)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await interaction.client.ticket_create(interaction, str(self.subject.value), str(self.body.value or ""))
+
+
 def status_button() -> discord.ui.Button:
     """「🔄 自分の状況」。パネルと同じ custom_id なので、再起動の後も押せる（パネルの常駐ビューが受ける）。"""
     b = discord.ui.Button(label="🔄 自分の状況", style=discord.ButtonStyle.secondary, custom_id="free:mystatus")
@@ -1120,6 +1319,36 @@ def retry_view(bot: "FreeBot", order_id: str) -> discord.ui.View:
     v = discord.ui.View(timeout=None)
     v.add_item(RetryButton(order_id))
     return v
+
+
+def order_game(r: dict | None) -> str | None:
+    """注文（free.order・_rows の形）が、どのゲームの代行か。チケット・くじなどの商品は None（注文し直す画面が無い）。"""
+    if not r or r.get("product"):
+        return None
+    return r.get("shop") if r.get("shop") in ("tsum", "puni") else "nyanko"
+
+
+def failed_view(bot: "FreeBot", order_id: str, shop: str | None = None, status: bool = True) -> discord.ui.View:
+    """実行できなかった注文の、次の一手をまとめたボタン：🔁 そのままもう一度／✏️ 情報を直して注文し直す／🎫 この注文について相談。
+    どれも注文番号・ゲームをボタンに持つので、再起動のあとでも・DM からでも押せる。"""
+    v = retry_view(bot, order_id)
+    if shop in core.GAMES:
+        v.add_item(FixButton(shop))
+    v.add_item(OrderTicketButton(order_id))
+    if status:
+        v.add_item(status_button())
+    return v
+
+
+def failed_help(amount: int, game: str | None = "nyanko") -> str:
+    """実行できなかった注文の「次にできること」。お金を払った注文と、クーポン・チケットで0円だった注文で、直し方がちがう。
+    game が None（くじ・チケットなどの商品）のときは、注文し直す画面が無いので、その行は出さない。"""
+    fix = "" if game is None else ("・✏️ ログイン情報・引継ぎコード・メニューを直して、注文し直す（**お支払いは引き継がれます。払い直しは不要**）\n" if int(amount or 0) > 0 else
+           "・✏️ ログイン情報・引継ぎコード・メニューを直して、注文し直す（支払い画面の「🎟 クーポンを使う」で、"
+           "**同じクーポン・チケットをもう一度選んでください**。追加の料金はかかりません）\n")
+    return ("\n**次にできること**\n"
+            "・🔁 そのまま、もう一度実行する（時間をおいて試すとき）\n" + fix +
+            "・🎫 うまくいかない・返金のご相談は、この注文についてチケットで")
 
 
 class MyOrdersView(discord.ui.View):
@@ -1140,6 +1369,30 @@ class MyOrdersView(discord.ui.View):
             await bot.render_order(ia, sel.values[0])
         sel.callback = cb
         self.add_item(sel)
+
+
+class MyPageView(MyOrdersView):
+    """👤 マイページの下のボタン：注文を選ぶ（あれば）／🧾 購入履歴／🔗 招待リンク（実施中だけ）／🎫 相談。"""
+
+    def __init__(self, bot: "FreeBot", rows: list[dict]):
+        if rows:
+            super().__init__(bot, rows)
+        else:   # 注文が無い人：プルダウンは出さない（選択肢0個のプルダウンは Discord に断られる）
+            discord.ui.View.__init__(self, timeout=900)
+        self.add_item(history_button_row(1))
+        if bot.invites.on:
+            link = discord.ui.Button(label="🔗 自分の招待リンク", style=discord.ButtonStyle.secondary, row=1)
+            link.callback = bot.invite_mine
+            self.add_item(link)
+        t = discord.ui.Button(label="🎫 人に相談（チケット）", style=discord.ButtonStyle.secondary, row=1)
+        t.callback = bot.ticket_begin
+        self.add_item(t)
+
+
+def history_button_row(row: int) -> discord.ui.Button:
+    b = history_button()
+    b.row = row
+    return b
 
 
 # ---- 状況（押して引き出す。job でも order でも見られる）
@@ -1214,6 +1467,7 @@ class FreeBot(discord.Client):
         self.psp_creds = psp_mod.CredStore(os.path.join(base, "discord_free_psp.json") if base else None)   # プロスピの引き継ぎ情報（暗号化）
         self.psp_stock = psp_mod.StockStore(os.path.join(base, "discord_free_psp_stock.json") if base else None)   # リセマラ垢の在庫（暗号化）
         self._ai_busy: set[int] = set()               # 返事を作っているスレッド
+        self.wallet = mypage.Wallet(os.path.join(base, "discord_free_wallet.json") if base else None)   # 見つけたクーポン（👤 マイページ）
         self.invites = invite.Store(os.path.join(base, "discord_free_invite.json") if base else None)   # 🤝 招待キャンペーン
         self._invite_polled = 0.0
 
@@ -1262,7 +1516,7 @@ class FreeBot(discord.Client):
         self.add_view(admin.ConsoleView(False))   # 遠隔操作（開く／閉じる の両方の形）と、コンソールの画面の下のボタン
         self.add_view(admin.ConsoleView(True))
         self.add_view(admin.ScreenView())
-        self.add_dynamic_items(ReviewButton, RetryButton)   # 感想・やり直しのボタン（再起動後・時間がたっても押せる）
+        self.add_dynamic_items(ReviewButton, RetryButton, FixButton, OrderTicketButton)   # 感想・やり直しのボタン（再起動後・時間がたっても押せる）
 
         @self.tree.command(name="free-setup", description="無料代行パネルを、いまのチャンネルに置く（管理者だけ）")
         @app_commands.describe(game="このチャンネルで受け付けるゲーム")
@@ -1958,9 +2212,7 @@ class FreeBot(discord.Client):
                 await self.give_customer_role(uid)
         elif kind == "failed":
             if uid:
-                v = retry_view(self, r["order"])
-                v.add_item(status_button())
-                await self.dm(uid, watch.failed_text(r), v)
+                await self.dm(uid, watch.failed_text(r) + failed_help(r.get("amount") or 0, order_game(r)), failed_view(self, r["order"], order_game(r)))
             if watch.is_login_failure(r.get("diag", "")):
                 if uid and self.login_guard.record(uid):
                     log.warning("free: ログインの失敗が続いたので、しばらく止めます（%s）", uid)
@@ -2722,23 +2974,38 @@ class FreeBot(discord.Client):
         await interaction.response.send_message(embeds=embeds[:10], ephemeral=True)
 
     # ---- お問い合わせチケット
-    async def ticket_begin(self, interaction: discord.Interaction):
+    async def ticket_begin(self, interaction: discord.Interaction, order_id: str = ""):
+        """チケットのフォームを開く。order_id があれば、その注文の番号・内容を入れておく（本人の注文だけ）。"""
+        guild = interaction.guild or self._guild()
         cid = self.tickets.open_for(interaction.user.id)
-        if cid and interaction.guild and interaction.guild.get_channel(cid):
-            return await interaction.response.send_message(f"すでにチケットがあります → <#{cid}>", ephemeral=True)
-        if cid:
+        if cid and guild and guild.get_channel(cid):
+            return await interaction.response.send_message(
+                f"すでにチケットがあります → <#{cid}>" + (f"\nそちらに、注文番号 `{order_id}` をお伝えください。" if order_id else ""), ephemeral=True)
+        if cid and guild:
             self.tickets.remove(cid)     # チャンネルが消されていた
-        await interaction.response.send_modal(support.TicketModal())
+        if not order_id:
+            return await interaction.response.send_modal(support.TicketModal())
+        o = self.free.order(order_id)    # 注文の一覧を読むだけ（すぐ終わる。フォームは3秒以内に出す必要がある）
+        if not o or not o.get("user") or int(o["user"]) != interaction.user.id:
+            o = None                     # 本人の注文と確かめられたときだけ、中身を入れる（ほかの人の注文の中身は見せない）
+        await interaction.response.send_modal(OrderTicketModal(order_id, o))
 
     async def ticket_create(self, interaction: discord.Interaction, subject: str, body: str):
         await interaction.response.defer(ephemeral=True, thinking=True)
-        guild, user = interaction.guild, interaction.user
+        guild, user = interaction.guild or self._guild(), interaction.user   # DM のボタンから来たときは、お店のサーバーに作る
         if guild is None:
             return await interaction.followup.send("サーバーの中で操作してください。", ephemeral=True)
         cid = self.tickets.open_for(user.id)
         if cid and guild.get_channel(cid):
             return await interaction.followup.send(f"すでにチケットがあります → <#{cid}>", ephemeral=True)
-        category = interaction.channel.category if isinstance(interaction.channel, discord.TextChannel) else None
+        category = None
+        for ch_id, _m, kind in self.panels.all():   # チケットのパネルがあるカテゴリに作る（どこから押しても同じ場所に）
+            panel_ch = guild.get_channel(int(ch_id)) if kind == "ticket" else None
+            if panel_ch is not None and getattr(panel_ch, "category", None) is not None:
+                category = panel_ch.category
+                break
+        if category is None and isinstance(interaction.channel, discord.TextChannel) and interaction.channel.guild.id == guild.id:
+            category = interaction.channel.category
         try:
             ch = await guild.create_text_channel(
                 support.ticket_name(user.display_name), category=category,
@@ -2757,7 +3024,7 @@ class FreeBot(discord.Client):
         owners = " ".join(f"<@{o}>" for o in sorted(self.cfg.owners))
         key, _ts = self.support_status()
         late = "" if key == "open" else f"\n{support.status_line(key)}：{support.STATUS[key][2]}"
-        await ch.send(f"{user.mention} お問い合わせありがとうございます。管理者が確認して、ここでお返事します。{late}\n{owners}\n"
+        await ch.send(f"<@{user.id}> お問い合わせありがとうございます。管理者が確認して、ここでお返事します。{late}\n{owners}\n"
                       f"-# メッセージの印：{support.UNREAD}＝相手はまだ見ていません／{support.READ}＝相手が見ました",
                       embed=embed, view=support.TicketControls())
         await interaction.followup.send(f"チケットを作りました → {ch.mention}", ephemeral=True)
@@ -3186,8 +3453,8 @@ class FreeBot(discord.Client):
         if not self.free.pay_ready():
             return await interaction.followup.send(PAID_SOON.format(amount=amount), ephemeral=True)
         q = await asyncio.to_thread(self.free.quote, interaction.user.id, body)
-        if not q.ok:
-            return await interaction.followup.send(f"⚠️ {q.error}\n選び直してお試しください。", ephemeral=True)
+        if not await show_quote(self, interaction, body, q):   # エラー・前の支払いを充てる・すでに実行に入った、は表示済み
+            return
         note = "（今日の無料は対象外）" if core.FREE_MAX > 0 else ""
         await interaction.followup.send(
             (f"💳 この注文は 通常 {amount:,}円 → **{q.amount:,}円**（割引後）です{note}。\n" if q.amount < amount else
@@ -3212,6 +3479,14 @@ class FreeBot(discord.Client):
         await interaction.followup.send("📜 **あなたの最近の注文**です。選ぶと、状況や結果をもう一度表示します。", ephemeral=True,
                                         view=MyOrdersView(self, rows))
 
+    async def show_mypage(self, interaction: discord.Interaction):
+        """👤 マイページ：注文・クーポン・AI の残り・招待・チケットを1画面で（本人だけ）。"""
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        text, orders = await asyncio.to_thread(mypage.page_text, self, interaction.user.id, ORDER_STATE_JA,
+                                               interaction.guild or self._guild())
+        await interaction.followup.send(text, ephemeral=True, view=MyPageView(self, orders),
+                                        allowed_mentions=discord.AllowedMentions.none())
+
     async def retry_order(self, interaction: discord.Interaction, order_id: str):
         """支払い済み（または無料）で、前回止まった注文を、払い直さずにもう一度実行する。"""
         await interaction.response.defer(ephemeral=True, thinking=True)
@@ -3227,7 +3502,9 @@ class FreeBot(discord.Client):
         if kind == "done":
             self.active[uid] = ("order", order_id)
             return await interaction.followup.send("🔁 受け付けました。「🔄 状況を見る」で確認してください。", ephemeral=True, view=StatusView(self))
-        await interaction.followup.send(f"⚠️ {msg}\n少し待ってからもう一度押すか、「🎫 チケット」で管理者にご相談ください。", ephemeral=True)
+        v = discord.ui.View(timeout=None)
+        v.add_item(OrderTicketButton(order_id))
+        await interaction.followup.send(f"⚠️ {msg}\n少し待ってからもう一度押すか、下のボタンで管理者にご相談ください。", ephemeral=True, view=v)
 
     async def _reply(self, interaction: discord.Interaction, content: str, **kw):
         """先に defer していれば followup、まだなら普通の返事（どちらも本人だけに見える）。"""
@@ -3251,9 +3528,10 @@ class FreeBot(discord.Client):
             self.active.pop(interaction.user.id, None)
             return await self.send_product(interaction, order_id, o["result"])
         if state == "paid":
+            shop = order_game(await asyncio.to_thread(self.free.order, order_id))
             return await self._reply(interaction,
-                "💡 この注文は、お支払い済み（または無料）で、まだ実行していないか、前回うまくいかなかった注文です。\n"
-                "払い直しは不要です。下のボタンで、同じ内容でもう一度実行できます。", ephemeral=True, view=retry_view(self, order_id))
+                "💡 この注文は、お支払い済み（または無料）で、まだ実行していないか、前回うまくいかなかった注文です。払い直しは不要です。"
+                + failed_help(o.get("amount") or 0, shop), ephemeral=True, view=failed_view(self, order_id, shop, status=False))
         if state == "done":
             self.active.pop(interaction.user.id, None)
             res = o.get("result") or {}
@@ -3317,8 +3595,8 @@ class FreeBot(discord.Client):
                 note = "\n今回は回数に数えていません。もう一度お試しいただけます。"
             kw = {}
             if o and o["state"] in ("paid", "started", "starting") and int(o["amount"]) > 0:   # 払ってもらった注文はやり直せる
-                kw["view"] = retry_view(self, o["order"])
-                note += "\nお支払いはそのまま有効です。下のボタンで、払い直さずにもう一度実行できます。"
+                kw["view"] = failed_view(self, o["order"], order_game(o), status=False)
+                note += "\nお支払いはそのまま有効です（払い直しは不要）。" + failed_help(o["amount"], order_game(o))
             return await self._reply(interaction, f"❌ 実行できませんでした。\n理由：{str(st.get('error') or '不明')[:400]}{note}",
                                      ephemeral=True, **kw)
         # まだ実行中

@@ -2221,10 +2221,11 @@ def coupon_kind(code: str):
 
 
 def coupon_revoke(code: str) -> bool:
-    """未使用の無料・期間・支援クーポンを取り消す（使用中・使用済みは取り消さない）。"""
+    """未使用の無料・期間・支援・くじ・招待のクーポンを取り消す（使用中・使用済みは取り消さない）。
+    取り消せる種類は、クーポン一覧の「取り消せる」表示（app.py）と同じ。"""
     with _ledger() as db:
         _coupon_table(db)
-        cur = db.execute("UPDATE coupons SET state='used', used_order='revoked', updated=? WHERE code=? AND state='active' AND kind IN ('free','period','pct30')",
+        cur = db.execute("UPDATE coupons SET state='used', used_order='revoked', updated=? WHERE code=? AND state='active' AND kind IN ('free','period','pct30','kuji10','kuji5','inv10')",
                          (time.time(), code))
         return cur.rowcount == 1
 
@@ -2269,6 +2270,37 @@ def coupon_consume(code: str, order_id: str) -> bool:
                          "AND (state='active' OR (state='reserved' AND used_order=?))",
                          (order_id, time.time(), code, order_id))
         return cur.rowcount == 1
+
+
+def coupon_info(codes) -> list:
+    """コードごとの {code, kind, expires, state}（見つかったものだけ）。お客さんの「持っているクーポン」の表示用。"""
+    codes = [str(c) for c in dict.fromkeys(codes) if c][:500]
+    if not codes:
+        return []
+    with _ledger() as db:
+        _coupon_table(db)
+        rows = db.execute(f"SELECT code, kind, expires, state, used_order FROM coupons WHERE code IN ({','.join('?' * len(codes))})",
+                          codes).fetchall()
+    return [{"code": r["code"], "kind": r["kind"] or "pct10", "expires": float(r["expires"] or 0), "state": r["state"],
+             "used_order": r["used_order"]} for r in rows]
+
+
+def coupons_of_history_user(user_id: str) -> list:
+    """台帳の履歴（history）で、この利用者の注文から発行されたクーポンのコード。
+    注文そのものは数日で消えるが、クーポンは長く使えるので、履歴からたどる（発行元は 注文番号／kuji:・ticket:・support: ＋注文番号）。"""
+    with _ledger() as db:
+        _coupon_table(db)
+        oids = [r["order_id"] for r in db.execute("SELECT order_id FROM history WHERE user_id=? ORDER BY created DESC LIMIT 400",
+                                                 (str(user_id),)).fetchall()]
+        if not oids:
+            return []
+        keys = [pre + o for o in oids for pre in ("", "kuji:", "ticket:", "support:")]
+        out = []
+        for i in range(0, len(keys), 400):
+            part = keys[i:i + 400]
+            out += [r["code"] for r in db.execute(
+                f"SELECT code FROM coupons WHERE issued_order IN ({','.join('?' * len(part))})", part).fetchall()]
+    return out
 
 
 def coupon_list(limit: int = 100):

@@ -150,7 +150,7 @@ class Rewards(unittest.TestCase):
         self.assertIn("invite", C.PANEL_KINDS)
         self.assertIn("invite", B.SETUP_LABELS)
         self.assertEqual({c.custom_id for c in I.InvitePanel().children},
-                         {"invite:mine", "invite:status", "invite:toggle", "invite:list", "invite:manual"})
+                         {"invite:mine", "invite:status", "free:mypage", "invite:toggle", "invite:list", "invite:manual"})
         for name in ("invite_set", "invite_list", "invite_link"):
             self.assertIn(name, opsreg.REG)
         s = store(self.tmp.name, on=False)

@@ -3950,8 +3950,11 @@ def _place_order(job: dict, arguments: tuple, transfer_key, amount: int, breakdo
     if coupon:
         me_own = _owner()
         with _orders_lock:
+            # 無料クーポン（0円の注文）だけ。割引クーポンで安く払った注文にもこれを認めると、同じコードを入れ直すだけで、
+            # 安い注文の支払いが高い注文に充てられてしまう（2026-12-04 修正）。割引クーポンの注文は、下のふつうの充て方（同じ部門・金額以下）で扱う。
             own_credit = next((k for k, o in _orders.items() if o["owner"] == me_own and o.get("coupon") == coupon and o.get("coupon_used")
-                               and o["state"] == "paid" and o.get("retry") and o.get("coupon_kind") != "period"), None)
+                               and o["state"] == "paid" and o.get("retry") and o.get("coupon_kind") != "period"
+                               and o.get("free_coupon")), None)
         if own_credit:
             coupon = ""   # コードはもう使用済み。もう一度入れた＝「あの無料を今回に使う」というお客さんの意思とみなす（下の credit）
     if coupon:
@@ -4028,7 +4031,8 @@ def _place_order(job: dict, arguments: tuple, transfer_key, amount: int, breakdo
         # ・無料クーポンの注文は、同じコードをもう一度入れたとき（own_credit）に、金額に関係なく充てる
         # 比べるのは「割引前の金額どうし」。今回のクーポンで安くなった金額と比べると、安い注文の支払いで
         # 高い注文が通ってしまう（しかもクーポンは使われずに残る）。
-        credit = next((k for k, o in sorted(_orders.items(), key=lambda kv: kv[1]["created"])
+        # 同じコードを入れ直した注文（own_credit）があれば、それを先に見る（古い別の注文について聞いてしまわないように）
+        credit = next((k for k, o in sorted(_orders.items(), key=lambda kv: (kv[0] != own_credit, kv[1]["created"]))
                        if o["owner"] == me and o["state"] == "paid" and o.get("retry") and not o.get("product")
                        and coupon_kind != "period"   # 期間チケットなら0円になる。以前の支払いは使わずに残す
                        # 期間チケットで0円だった注文は、その内容をやり直せるだけ（期限が切れたあとの別の注文には充てない）

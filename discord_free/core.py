@@ -381,6 +381,8 @@ class Quote:
     order: str = ""          # 作られた未払い注文のID
     job: str = ""            # すでに実行に入った場合（ふつうは起きない）
     error: str = ""
+    prepaid: bool = False    # 前に払って実行できなかった注文の支払いを、今回に充てた（order はその注文。払い直しは不要）
+    credit: dict | None = None   # 充てるかどうかをお客さんに聞く必要がある（{"paid": 前に払った額, "amount": 今回の額}）
 
 
 class Free:
@@ -461,12 +463,15 @@ class Free:
     def quote(self, user_id: int, body: dict) -> Quote:
         self.remember(user_id)
         s, d, _ = self.shop._call(user_id, "post", "/run", body)
+        if s == 409 and d.get("code") == "credit_confirm":   # 前の支払いを充てるか、聞いてから（use_credit を付けて呼び直す）
+            return Quote(False, error=str(d.get("error") or ""),
+                         credit={"paid": int(d.get("paid_amount") or 0), "amount": int(d.get("amount") or 0)})
         if s != 200:
             return Quote(False, error=str(d.get("error") or "注文を受け付けられませんでした。"))
         if d.get("job"):                 # 何らかの理由ですでに実行に入った
             return Quote(True, job=str(d["job"]))
         if d.get("order") is not None:
-            return Quote(True, amount=int(d.get("amount") or 0), order=str(d["order"]))
+            return Quote(True, amount=int(d.get("amount") or 0), order=str(d["order"]), prepaid=bool(d.get("prepaid")))
         return Quote(False, error="金額を計算できませんでした。")
 
     def forget(self, user_id: int, order: str) -> None:
@@ -490,6 +495,18 @@ class Free:
                 self.store.give_back(user_id)
             return None, "無料クーポンを発行できませんでした。少し待ってからお試しください。"
         q = self.quote(user_id, with_coupon(body, code))
+        if q.credit:      # 払って実行できなかった注文がある（金額がちがう）→ 無料の実行には充てない（その注文はそのまま残す）
+            q = self.quote(user_id, {**with_coupon(body, code), "use_credit": False})
+        if q.ok and q.prepaid and not q.job:   # 同じ金額の、払って実行できなかった注文に充てられた（中身は今回の内容に入れ替え済み）→ それを始める
+            kind, job, _msg, _data = self.pay(user_id, q.order, "")
+            if kind == "done" and job:
+                if limited:
+                    self.store.give_back(user_id)   # 無料の1回は使っていない
+                try:
+                    paypay_gateway.coupon_revoke(code)
+                except Exception:  # noqa: BLE001
+                    pass
+                return job, ""
         if q.ok and q.job:
             self._track(q.job)
             return q.job, ""
@@ -590,6 +607,7 @@ class Free:
 
 
 # ---------------------------------------------------------------- 結果の文章
+COUPON_HOWTO = "使い方：注文の支払い画面で「🎟 クーポンを使う」を押すと、持っているクーポンから選べます（「👤 マイページ」でも見られます）。"
 PRODUCT_LABELS = {"ticket_once": "1回チケット", "ticket_period": "期間チケット", "support": "支援BOXのお礼（30%引き）"}
 
 
@@ -605,7 +623,7 @@ def result_text(st: dict) -> str:
         else:
             until = datetime.datetime.fromtimestamp(int(res.get("expires") or 0), JST).strftime("%Y-%m-%d") + " まで"
         parts.append(f"**{PRODUCT_LABELS.get(res.get('product'), 'クーポン')}**\nコード：`{res['coupon']}`（{until}）\n"
-                     "使い方：注文の支払い画面で「🎟 クーポンを使う」を押して、このコードを入れてください。")
+                     + COUPON_HOWTO)
     if isinstance(res, dict) and res.get("product") == "ai":
         from . import aichat
         parts.append(aichat.result_line(res))
@@ -639,7 +657,7 @@ def coupon_line(o: dict | None) -> str:
     if not code:
         return ""
     return (f"\n\n🎟 **次回使える10%引きクーポン**：`{code}`\n"
-            "（200円以上の注文で1回・30日。支払い画面の「🎟 クーポンを使う」で使えます）")
+            "（200円以上の注文で1回・30日。支払い画面の「🎟 クーポンを使う」で選べます）")
 
 
 def has_delivery(st: dict) -> bool:

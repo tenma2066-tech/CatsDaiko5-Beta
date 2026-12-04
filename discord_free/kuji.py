@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import secrets
 
+from discord_free.core import COUPON_HOWTO
+
 PRICE = 200
 DAY_MAX = 10        # 1人1日（日本時間）に引ける回数（使いすぎを防ぐ）
 SCALE = 1_000_000   # 確率の分母（100万分のいくつ）
@@ -49,7 +51,7 @@ def panel_text() -> str:
             f"1回 **{PRICE}円**（1日{DAY_MAX}回まで）。はずれなし！必ずどれかが当たります。\n"
             f"{rows}\n"
             "-# 賞品は、このお店の代行で使えるチケット・割引クーポンです（現金・残高への交換や、人に譲ることはできません）。\n"
-            f"-# クーポンの有効期限は{COUPON_DAYS}日（期間チケットは、当たった日から数えます）。各ゲームの支払い画面の「🎟 クーポンを使う」で使えます。")
+            f"-# クーポンの有効期限は{COUPON_DAYS}日（期間チケットは、当たった日から数えます）。各ゲームの支払い画面の「🎟 クーポンを使う」で選べます。")
 
 
 def _until(res: dict) -> str:
@@ -64,4 +66,4 @@ def result_line(res: dict) -> str:
     head = {1: "🎉🎉🎉 **大当たり！！**", 2: "🎉🎉 **大当たり！**", 3: "🎉 **当たり！**", 4: "🎊 **当たり！**"}.get(rank, "🎰 **結果**")
     return (f"{head}\n{RANK_ICON.get(rank, '🎟')} **{rank}等**：{res.get('prize', '')}\n"
             f"コード：`{res.get('coupon', '')}`（{_until(res)}）\n"
-            "使い方：注文の支払い画面で「🎟 クーポンを使う」を押して、このコードを入れてください。")
+            + COUPON_HOWTO)

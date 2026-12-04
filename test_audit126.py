@@ -136,6 +136,24 @@ class Credit(Base):
         self.assertNotEqual(r["order"], old)
         self.assertNotIn("prepaid", r)
 
+    def test_discount_coupon_reentry_does_not_cover_a_bigger_order(self):
+        """割引クーポンで安く払って失敗した注文：同じコードを入れ直しても、高い注文には充てない（2026-12-04 の抜け穴）。"""
+        old = self.failed_paid({"items": ["XP"]}, coupon="NK-AAAA1111", coupon_used=True)
+        r = self.c.post("/run", json={"items": ["XP", "NP", "catfood"], "coupon": "NK-AAAA1111"})
+        self.assertFalse((r.get_json() or {}).get("prepaid"))
+        self.assertEqual(A._orders[old]["state"], "paid")                          # 前の注文はそのまま（やり直せる）
+        same = self.order({"items": ["XP"]}).get_json()                            # 同じ内容の入れ直しは、今までどおり充てる
+        self.assertEqual((same["order"], same.get("prepaid")), (old, True))
+
+    def test_reentered_free_coupon_order_is_preferred_over_an_older_paid_one(self):
+        free = self.failed_paid({"items": ["XP"]}, free_coupon=True, coupon="FR-AAAA2222", coupon_used=True)
+        A._orders[free]["amount"] = 0
+        cash = self.failed_paid({"items": ["XP", "NP"]})                           # 現金で払った注文（50円）。こちらのほうが古い
+        A._orders[cash]["created"] -= 100
+        back = self.c.post("/run", json={"items": ["XP"], "coupon": "FR-AAAA2222"}).get_json()
+        self.assertEqual((back.get("order"), back.get("prepaid")), (free, True))   # 古い注文について聞かずに、同じコードの注文に充てる
+        self.assertEqual(A._orders[cash]["state"], "paid")
+
     def test_free_coupon_order_needs_the_code_again(self):
         old = self.failed_paid({"items": ["XP"]}, free_coupon=True, coupon="FR-AAAA2222", coupon_used=True)
         A._orders[old]["amount"] = 0

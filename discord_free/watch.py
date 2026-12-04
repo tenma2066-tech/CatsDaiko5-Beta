@@ -89,7 +89,7 @@ def failed_text(r: dict) -> str:
     diag = str(r.get("diag") or "").replace("失敗→再実行可:", "").strip()
     return (f"⚠️ **代行が途中で止まりました**（{r.get('summary', '')[:80]}）\n"
             f"理由：{diag[:300] or '不明'}\n"
-            "お支払いはそのままです（払い直しは不要）。下の「🔁 もう一度実行する」で、あとからやり直せます。")
+            "お支払いはそのままです（払い直しは不要）。")
 
 
 def restart_text(r: dict) -> str:

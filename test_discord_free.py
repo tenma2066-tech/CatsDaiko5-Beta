@@ -633,12 +633,12 @@ class BuyPanelButtons(unittest.TestCase):
         from discord_free import bot as B
 
         async def run():
-            client = SimpleNamespace(buy=AsyncMock(), show_history=AsyncMock())
+            client = SimpleNamespace(buy=AsyncMock(), show_mypage=AsyncMock())
             v = B.BuyPanel()
             for c in v.children:
                 await c.callback(SimpleNamespace(client=client))
             self.assertEqual([a.args[1] for a in client.buy.await_args_list], ["once", "period", "support", "source"])
-            client.show_history.assert_awaited_once()                            # 🧾 購入履歴
+            client.show_mypage.assert_awaited_once()                             # 👤 マイページ（購入履歴はこの中）
             self.assertIn("1回チケット", B.buy_text(A))
         asyncio.run(run())
         with _t.TemporaryDirectory() as d:
@@ -4205,7 +4205,7 @@ class Psp(unittest.TestCase):
         self.assertEqual(len(sel.options), len(psp.MENU_ORDER))
         ids = [getattr(c, "custom_id", "") for c in panel.children]
         self.assertIn("psp:acct", ids)
-        self.assertIn("free:history", ids)                     # 🧾 購入履歴も付く
+        self.assertIn("free:mypage", ids)                      # 👤 マイページも付く（購入履歴はこの中）
         m = B.PspModal(None, "mcustom")
         self.assertEqual(len(m.children), 3)                   # コード・パスワード・周回数
         self.assertEqual(len(B.PspModal(None, "m10").children), 2)
