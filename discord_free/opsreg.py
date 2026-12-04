@@ -756,6 +756,12 @@ async def _pp_notices(bot, a):
     return ppops.notices_text(rows)
 
 
+@op("opa_diag", "🧪 連携の診断", "paypay")
+async def _opa_diag(bot, a):
+    import paypay_gateway
+    return paypay_gateway.opa_diag_text()
+
+
 @op("opa_web_check", "🔗 連携ログインの状態", "paypay")
 async def _opa_web_check(bot, a):
     import paypay_gateway
@@ -795,8 +801,9 @@ async def _opa_link(bot, a):
                        f"いまの状態：{web}。管理パネル「🟥 PayPay」→「🔑 PayPayに接続（ログイン）」で、"
                        "PayPay の**ウェブにログイン**し直してから、もう一度お試しください。\n"
                        "-# ログインには電話番号・パスワードと、SMS に届くリンクが要ります。"
-                       + ("\n-# PayPay 側の権限は付いています。" if r.get("granted") else ""))
-        raise Fail(r.get("reason") or "連携できませんでした。")
+                       + ("\n-# PayPay 側の権限は付いています。" if r.get("granted") else "")
+                       + "\n\n" + paypay_gateway.opa_diag_text())
+        raise Fail((r.get("reason") or "連携できませんでした。") + "\n\n" + paypay_gateway.opa_diag_text())
     granted = (r.get("data") or {}).get("scopeList") or scopes
     who = str(a.get("iss") or a["api_key"])
     if not r.get("decided"):   # 権限は付いたが、相手に戻す承認（decision）まで行けていない（リンクが古い・セッション未確立）
@@ -1123,6 +1130,23 @@ async def _pp_login_cancel(bot, a):
 
 
 # ---- 連携用のウェブログイン（別クライアント・SMS は数字コード・decision を本人として通すため）
+def web_diag_text() -> str:
+    """直近のウェブログインの足あと（HTTP 状態・結果コード・メッセージだけ。秘密は含まない）。"""
+    from discord_free import paypay_login
+    try:
+        diag = list(paypay_login._mint_module().LAST_WEB_DIAG)
+    except Exception:  # noqa: BLE001
+        diag = []
+    if not diag:
+        return "（診断の記録はまだありません。連携ログインを試すと、ここに各ステップの状態が残ります。）"
+    lines = []
+    for d in diag[-8:]:
+        bits = [f"HTTP {d['http']}" if d.get("http") != "" else "", d.get("code") or "", d.get("msg") or ""]
+        extra = ("・トークン取得" if d.get("token") else "") + ("・コード要求" if d.get("otp") else "")
+        lines.append(f"・**{d['step']}**：" + " / ".join(b for b in bits if b) + extra)
+    return "🧪 **連携ログインの足あと**（秘密は含みません）\n" + "\n".join(lines)
+
+
 def web_login_text(state: str) -> str:
     from discord_free import paypay_login
     if state == "sms":
@@ -1131,7 +1155,7 @@ def web_login_text(state: str) -> str:
     if state == "done":
         return "✅ 連携用のウェブログインができました。これで「🔗 外部サービスと連携」の承認が本人として通ります。"
     if state == "failed":
-        return f"⚠️ {paypay_login.WEBFLOW.message}\nもう一度やり直せます（お金は動きません）。"
+        return f"⚠️ {paypay_login.WEBFLOW.message}\nもう一度やり直せます（お金は動きません）。\n\n" + web_diag_text()
     return "⏳ まだ処理中です。少し待って、もう一度「連携ログインの状態」を見てください。"
 
 
@@ -1175,6 +1199,11 @@ async def _pp_weblogin_state(bot, a):
     if flow.state == "starting":
         return web_login_text(await flow.wait(120)), {"state": flow.state}
     return (web_login_text(flow.state) if flow.state in ("sms", "done", "failed") else "連携ログインは始まっていません。"), {"state": flow.state}
+
+
+@op("pp_weblogin_diag", "🧪 連携ログインの診断", "paypay")
+async def _pp_weblogin_diag(bot, a):
+    return web_diag_text()
 
 
 @op("pp_try_link", "🧪 請求リンクを作ってみる（お金は動かない）", "paypay", "change",

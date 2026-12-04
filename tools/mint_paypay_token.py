@@ -404,12 +404,41 @@ def _web_headers() -> dict:
             "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile Safari/604.1"}
 
 
+# デバッグ用の足あと：各ステップの HTTP 状態・結果コード・メッセージ**だけ**を残す（トークン・Cookie・電話番号・パスワードは残さない）。
+LAST_WEB_DIAG: list = []
+
+
+def _diag_reset() -> None:
+    LAST_WEB_DIAG.clear()
+
+
+def _safe_codes(data) -> tuple:
+    """応答から、秘密でない (resultCode, resultMessage) を取り出す（header / result_info の両対応）。"""
+    if not isinstance(data, dict):
+        return "", ""
+    h = data.get("header") if isinstance(data.get("header"), dict) else {}
+    ri = data.get("result_info") if isinstance(data.get("result_info"), dict) else {}
+    code = h.get("resultCode") or ri.get("result_code") or ri.get("result_status") or ""
+    msg = h.get("resultMessage") or ri.get("result_message") or ""
+    return str(code)[:40], str(msg)[:120]
+
+
+def _diag_add(step: str, status, data) -> None:
+    code, msg = _safe_codes(data)
+    has = bool(_deep_find(data, "access_token")) if isinstance(data, dict) else False
+    needs_otp = bool(_deep_find(data, "otp_reference_id", "otpReferenceId", "referenceId")) if isinstance(data, dict) else False
+    LAST_WEB_DIAG.append({"step": step, "http": status, "code": code, "msg": msg,
+                          "token": has, "otp": needs_otp})
+
+
 def _web_token_post(session, cookies, body: dict):
+    step = str(body.get("grant_type") or "web")
     r = session.post(WEB_TOKEN_URL, params={"payPayLang": "ja"}, json=body,
                      headers={**_web_headers(), "Cookie": _cookie_str(cookies)}, timeout=HTTP_TIMEOUT)
     _update_cookies(cookies, r)
     _dbg("web-token", r)
     data = _json(r)
+    _diag_add(step, r.status_code, data)
     if not isinstance(data, dict):   # JSON でない＝WAF などに弾かれた。パスワード違いと誤表示しないよう分けて知らせる
         raise LoginError("web_blocked", f"PayPay のウェブログインに接続できませんでした（HTTP {r.status_code}）。"
                          "時間をおくか、自宅のネットから試してください。" + (f" 応答: {_snippet(r)}" if os.environ.get("PP_DEBUG") else ""))
@@ -433,9 +462,11 @@ def mint_web(phone: str, password: str, ask_otp) -> dict:
         raise LoginError("bad_phone", "電話番号は 0 から始まる10〜11桁で入れてください。")
     if not password:
         raise LoginError("bad_password", "パスワードを入れてください。")
+    _diag_reset()
     proxy = os.environ.get("PAYPAY_PROXY", "").strip() or None
     client_uuid = str(uuid.uuid4())
     cookies = _waf_cookies(proxy)
+    LAST_WEB_DIAG.append({"step": "waf", "http": "", "code": "ok" if cookies.get("aws-waf-token") else "no-waf", "msg": "", "token": False, "otp": False})
     session = requests.Session()
     if proxy:
         session.proxies.update({"http": proxy, "https": proxy})

@@ -286,6 +286,12 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-12-04（デバッグしやすく：連携ログイン／連携の足あとを Discord から見られる）
+- 秘密（トークン・Cookie・電話番号・パスワード）は一切残さず、**各ステップの HTTP 状態・結果コード・メッセージだけ**を記録。
+- ウェブログイン：`mint_paypay_token.LAST_WEB_DIAG` に password/otp/waf の足あと。失敗時は自動で表示＋台帳 `pp_weblogin_diag`・ボタン「🧪 連携ログインの診断」。
+- 連携(OPA)：`paypay_gateway._OPA_LAST_DIAG`（session/grant/decision＋ウェブログイン有無）。失敗時のメッセージに自動添付＋台帳 `opa_diag`・ボタン「🧪 連携診断」。
+- これで、実機で一発目につまずいても、どの段で何のコードが返ったかがその場で分かる（SSH 不要・PP_DEBUG 不要）。テスト 36 件。全体のテスト成功。
+
 ### 2026-12-04（ウェブログインの調整：一発で通る確率を上げる）
 - bundle の本物の呼び方に合わせて `mint_web` を調整：**本文に client_id を入れない**（consumer-web は Origin/Cookie で判定・client_uuid だけ）、
   OTP 側に `otp_reference_id` と `otp_prefix` を渡す、access_token / otp_reference_id は入れ子でも拾う（`_deep_find`）。

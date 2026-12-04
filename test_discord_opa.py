@@ -551,3 +551,44 @@ class WebLogin(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(res2["ok"])
         setter2.assert_not_called()                                      # ダメなら保存しない
         self.assertFalse(L.store_web({})["ok"])
+
+
+class Diag(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.acc = {"access_token": "tok", "device_uuid": "duid", "refreshed_at": 0}
+
+    async def test_opa_diag_records_steps_without_secrets(self):
+        dec = G.OPA_SESSIONS + "/SID1/decision"
+        fake = _FakeSession({G.OPA_SESSIONS: (200, {"resultInfo": {"code": "SUCCESS"}}),
+                             G.OPA_AUTHORIZATIONS: (201, {"resultInfo": {"code": "SUCCESS"}, "data": {"accessToken": "SECRET"}}),
+                             dec: (404, {"resultInfo": {"code": "USER_NOT_FOUND", "message": "User not found"}})}, sid="SID1")
+        with patch.object(G, "web_session", return_value=None), \
+             patch.object(G, "_fresh_mobile", AsyncMock(return_value=self.acc)), patch.object(G, "_session", fake):
+            await G.opa_authorize(APIKEY, ["get_balance"], request_token="rt")
+        t = G.opa_diag_text()
+        for word in ("session", "grant", "decision", "USER_NOT_FOUND", "ウェブログインなし"):
+            self.assertIn(word, t)
+        self.assertNotIn("SECRET", t)                                   # トークンは出さない
+        self.assertIn("opa_diag", opsreg.REG)
+
+    def test_web_diag_text_and_op(self):
+        from discord_free import paypay_login
+        M = paypay_login._mint_module()                                 # web_diag_text が読むのと同じモジュール
+        M.LAST_WEB_DIAG.clear()
+        M.LAST_WEB_DIAG.append({"step": "password", "http": 200, "code": "S0001", "msg": "NG", "token": False, "otp": True})
+        M.LAST_WEB_DIAG.append({"step": "otp", "http": 200, "code": "", "msg": "", "token": True, "otp": False})
+        t = opsreg.web_diag_text()
+        self.assertIn("password", t)
+        self.assertIn("S0001", t)
+        self.assertIn("コード要求", t)
+        self.assertIn("トークン取得", t)
+        self.assertIn("pp_weblogin_diag", opsreg.REG)
+
+    def test_diag_buttons_present(self):
+        from discord_free import admin
+        cids = [getattr(c, "custom_id", "") for c in admin.PayPayView().children]
+        self.assertIn("free:adm:pp:webdiag", cids)
+        with patch("discord_free.ppops.limits", return_value={"once": 1, "day": 1}), \
+             patch("discord_free.ppops.scan", return_value={"on": False, "dry": True}):
+            labels = [c.label for c in admin.PPOpsView(SimpleNamespace(get=lambda k, d=None: d)).children]
+        self.assertIn("🧪 連携診断", labels)

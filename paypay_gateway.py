@@ -864,6 +864,27 @@ async def _opa_post(session, url: str, json_body: dict):
     return status, (body if isinstance(body, dict) else {})
 
 
+# デバッグ用：直近の連携（OPA）の足あと。各段の HTTP 状態・結果コードだけ（秘密は残さない）。
+_OPA_LAST_DIAG: list = []
+
+
+def _opa_diag(step: str, status, body) -> None:
+    ri = body.get("resultInfo") if isinstance(body, dict) else None
+    code = (ri.get("code") if isinstance(ri, dict) else "") or ""
+    msg = (ri.get("message") if isinstance(ri, dict) else "") or ""
+    _OPA_LAST_DIAG.append({"step": step, "http": status, "code": str(code)[:40], "info": str(msg)[:100]})
+
+
+def opa_diag_text() -> str:
+    if not _OPA_LAST_DIAG:
+        return "（連携の記録はまだありません。連携を試すと、ここに各段の状態が残ります。）"
+    out = ["🧪 **連携の足あと**（秘密は含みません）"]
+    for d in _OPA_LAST_DIAG[-8:]:
+        bits = [f"HTTP {d['http']}" if d.get("http") not in ("", None) else "", d.get("code") or "", d.get("info") or ""]
+        out.append(f"・**{d['step']}**：" + (" / ".join(b for b in bits if b) or "—"))
+    return "\n".join(out)
+
+
 async def opa_authorize(api_key: str, scopes, request_token: str = "") -> dict:
     """連携を承認する（相手がお店の PayPay で決済できるようになる・取り消すまで続く）。SMS/Web ログインは要らない。
     流れ（アプリと同じ・1つの Cookie セッションで通す）：
@@ -885,18 +906,23 @@ async def opa_authorize(api_key: str, scopes, request_token: str = "") -> dict:
         jar = _web_cookie_jar(web)
         if web.get("access_token"):         # X-USER-TOKEN / Authorization を本人（Web）の token に差し替える
             headers = dict(headers, **{"X-USER-TOKEN": web["access_token"], "Authorization": "Bearer " + web["access_token"]})
+    _OPA_LAST_DIAG.clear()
+    _OPA_LAST_DIAG.append({"step": "web", "info": "ウェブログインあり" if web else "ウェブログインなし（decision が本人判定で止まる可能性）"})
     try:
         async with _session(timeout=aiohttp.ClientTimeout(total=25), headers=headers, cookie_jar=jar) as session:
             sid = ""
             if request_token:   # ① セッション
                 try:
-                    await _opa_post(session, OPA_SESSIONS, {"action": "user_authorization",
-                                                            "request": {"apiKey": raw_key, "requestToken": request_token}})
+                    s_status, s_body = await _opa_post(session, OPA_SESSIONS, {"action": "user_authorization",
+                                                                              "request": {"apiKey": raw_key, "requestToken": request_token}})
+                    _opa_diag("session", s_status, s_body)
                 except (aiohttp.ClientError, asyncio.TimeoutError):
-                    pass
+                    _OPA_LAST_DIAG.append({"step": "session", "info": "通信エラー"})
                 sid = next((c.value for c in jar if c.key == "openApiSessionId"), "")
+                _OPA_LAST_DIAG.append({"step": "session-id", "info": "取得" if sid else "取得できず"})
             # ② 権限を記録（成功は 201・hasScope）
             g_status, g_body = await _opa_post(session, OPA_AUTHORIZATIONS, {"apiKey": key, "scope": scopes})
+            _opa_diag("grant", g_status, g_body)
             grant_ok = 200 <= g_status < 300 and (g_body.get("resultInfo") or {}).get("code") == "SUCCESS"
             data = dict(g_body.get("data") or {})
             # ③ 承認（decision）→ 相手に戻すコード。これが「連携完了」を相手に伝える本体
@@ -904,6 +930,7 @@ async def opa_authorize(api_key: str, scopes, request_token: str = "") -> dict:
             dec_code = None
             if sid:
                 d_status, d_body = await _opa_post(session, OPA_SESSIONS + f"/{sid}/decision", {"decision": "accepted"})
+                _opa_diag("decision", d_status, d_body)
                 dec_code = (d_body.get("resultInfo") or {}).get("code")
                 d_data = d_body.get("data") or {}
                 if isinstance(d_data, dict):

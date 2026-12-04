@@ -871,6 +871,7 @@ class PayPayView(discord.ui.View):
         _btn(self, "✅ 受付をオン", "free:adm:pp:on", "pp_on", discord.ButtonStyle.success, row=2)
         _btn(self, "⛔ 受付をオフ", "free:adm:pp:off", "pp_off", discord.ButtonStyle.danger, row=2)
         _btn(self, "🔗 連携用にウェブもログイン", "free:adm:pp:weblogin", "pp_weblogin", discord.ButtonStyle.secondary, row=1)
+        _btn(self, "🧪 連携ログインの診断", "free:adm:pp:webdiag", "pp_webdiag", discord.ButtonStyle.secondary, row=2)
 
 
 async def _pp_bal(ia):
@@ -1067,6 +1068,13 @@ async def _pp_weblogin(ia):
 
 
 ACTIONS["pp_weblogin"] = _pp_weblogin
+
+
+async def _pp_webdiag(ia):
+    await _run_op(ia, "pp_weblogin_diag")
+
+
+ACTIONS["pp_webdiag"] = _pp_webdiag
 TITLES["admin_paypay"] = "🟥 PayPay"
 VIEWS["admin_paypay"] = PayPayView
 ACTIONS.update({"pp_bal": _pp_bal, "pp_hist": _pp_hist, "pp_check": _pp_check, "pp_on": _pp_on, "pp_off": _pp_off,
@@ -1811,7 +1819,8 @@ class PPOpsView(discord.ui.View):
                                       (scan_lbl, self._scan, discord.ButtonStyle.danger, 4),
                                       ("🔗 外部サービスと連携", self._opa, discord.ButtonStyle.danger, 4),
                                       ("🔗 連携中", self._opa_list, discord.ButtonStyle.secondary, 4),
-                                      ("🔗 連携ログイン", self._opa_web, discord.ButtonStyle.secondary, 4)):
+                                      ("🔗 連携ログイン", self._opa_web, discord.ButtonStyle.secondary, 4),
+                                      ("🧪 連携診断", self._opa_diag, discord.ButtonStyle.secondary, 4)):
             b = discord.ui.Button(label=label, style=style, row=row)
             b.callback = self._wrap(fn)
             self.add_item(b)
@@ -1877,6 +1886,9 @@ class PPOpsView(discord.ui.View):
 
     async def _notices(self, ia):
         await _run_op(ia, "pp_notices")
+
+    async def _opa_diag(self, ia):
+        await _run_op(ia, "opa_diag")
 
     async def _scan_cfg(self, ia):
         await _send(ia, scan_cfg_text(self.settings), title="🔀 支払いリンクの設定", view=ScanCfgView(self.settings))
