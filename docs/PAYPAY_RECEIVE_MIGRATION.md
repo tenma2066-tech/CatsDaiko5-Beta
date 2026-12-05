@@ -286,6 +286,13 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-12-05（VPS：🤝 取引ページ　相手がコード・価格を入れ、自分が払ったらコードが出る）
+- 入金は相手の PayPay へ直接（お店は受け取らない＝自動照合なし・支払いは手動確認）。相手は取引ごとの鍵つきリンクで入力。
+- `deals.py`（保存・状態機械・コードは Fernet 暗号化・60日で掃除）＋`deals_web.py`（blueprint）。`app.py` で登録、管理画面に「🤝 取引」リンク。
+  自分：`/admin/deals`（管理者＋CSRF）で 作成→相手リンク表示 / 一覧 / 「✅ 払った→コード表示」/ 取消。相手：`/deal/<id>?k=<鍵>`（公開・鍵）で 価格・受け取り先PayPay・コード を1回入力。
+- Discord の「🛟 緊急用」からも見られる：`POST /api/mac/deals`（X-Mac-Token）で Mac が取得・reveal。VPS 緊急ボット（emergency_bot.py）も `emg:deals`/`emg:deal:paid:<id>` を受けてローカルの deals を読む（Mac が止まっても同じボタンが動く）。
+- お金は動かさない（支払いは自分が PayPay で相手へ直接）。コードは done のときだけ・自分にだけ表示。テスト `test_deals.py`（8件）。全体のテスト成功。
+
 ### 2026-12-03（VPS：管理画面に本物に近いターミナル /admin/term）
 - 依頼「VPS でもっと忠実なコンソールを」（Chrome Remote Desktop は Mac の画面での許可が要るため見送り）。
 - Mac 側（discord-free の `discord_free/webterm.py`）が本物の端末（pty・xterm-256color・画面の大きさ）でログインシェルを動かし、
