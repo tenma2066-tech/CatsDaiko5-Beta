@@ -101,17 +101,31 @@ def receive(payload: dict, now: float | None = None) -> dict:
                 x.update(status="done", ok=bool(r.get("ok")), result=_clean_text(r.get("text")),
                          title=_clean_text(r.get("title"), 80), done_at=now, pin="", code="")
             got.append(str(r.get("id")))
-        out = []
-        for x in cmds:
-            if x.get("status") == "queued":
-                if now - float(x.get("ts") or 0) > CMD_TTL:
-                    x.update(status="lost", pin="", code="", args={},
-                             result="Mac に届きませんでした（10分たっても受け取りがありません）。")
-                    continue
-                out.append({k: x[k] for k in ("id", "op", "args", "ts", "pin", "code", "sig")})
-        _expire_results(cmds, now)
+        _tidy_list(cmds, now)
+        out = [{k: x[k] for k in ("id", "op", "args", "ts", "pin", "code", "sig")} for x in cmds if x.get("status") == "queued"]
         _write("cmds.json", cmds[-KEEP:])
     return {"commands": out[:20], "results_ok": got}
+
+
+def _tidy_list(cmds: list, now: float) -> None:
+    """10分届かない操作は取り消して秘密を消す・届けたあとの引数を消す・30分過ぎた結果の本文を消す。"""
+    for x in cmds:
+        if x.get("status") == "queued" and now - float(x.get("ts") or 0) > CMD_TTL:
+            x.update(status="lost", pin="", code="", args={},
+                     result="Mac に届きませんでした（10分たっても受け取りがありません）。")
+    _expire_results(cmds, now)
+
+
+def _tidy(now: float | None = None) -> list:
+    """Mac がつながっていなくても期限を効かせる（画面を開いた・操作を頼んだときにも掃除する。2026-12-06 レビュー）。"""
+    now = time.time() if now is None else now
+    with _lock:
+        cmds = _read("cmds.json", [])
+        before = json.dumps(cmds, sort_keys=True, ensure_ascii=False)
+        _tidy_list(cmds, now)
+        if json.dumps(cmds, sort_keys=True, ensure_ascii=False) != before:
+            _write("cmds.json", cmds[-KEEP:])
+        return cmds
 
 
 def _expire_results(cmds: list, now: float) -> None:
@@ -163,6 +177,7 @@ def enqueue(op: str, args: dict, pin: str = "", code: str = "", now: float | Non
     cmd["sig"] = sign(tok, cmd)
     with _lock:
         cmds = _read("cmds.json", [])
+        _tidy_list(cmds, now)
         cmds.append({**cmd, "label": str(o.get("label") or op)[:80], "status": "queued", "shown": _shown(o, clean)})
         _write("cmds.json", cmds[-KEEP:])
     return cmd["id"], ""
@@ -179,12 +194,12 @@ def _shown(o: dict, args: dict) -> str:
 
 
 def command(cid: str) -> dict | None:
-    x = next((c for c in _read("cmds.json", []) if c.get("id") == cid), None)
+    x = next((c for c in _tidy() if c.get("id") == cid), None)
     return _public(x) if x else None
 
 
 def recent(limit: int = 30) -> list:
-    return [_public(x) for x in reversed(_read("cmds.json", [])[-limit:])]
+    return [_public(x) for x in reversed(_tidy()[-limit:])]
 
 
 def _public(x: dict) -> dict:

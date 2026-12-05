@@ -119,11 +119,23 @@ class Web(Base):
         # CSRF なしは不可
         self.assertEqual(c.post(f"/admin/deals/{did}/paid", data={}).status_code, 302)
         self.assertEqual(deals.owner_view(did)["state"], "ready")
-        # 払った → コード表示（セッションに乗る）
-        c.post(f"/admin/deals/{did}/paid", data={"csrf": csrf})
+        # 払った → コード表示（Cookie には入れず、?show= でサーバーから読む）
+        r = c.post(f"/admin/deals/{did}/paid", data={"csrf": csrf})
+        self.assertIn(f"/admin/deals?show={did}", r.headers["Location"])
         self.assertEqual(deals.owner_view(did)["state"], "done")
-        page = c.get("/admin/deals").get_data(as_text=True)
-        self.assertIn("REVEALME", page)                                             # 自分には出る
+        with c.session_transaction() as sess:
+            self.assertNotIn("REVEALME", str(dict(sess)))                            # コードは Cookie に入らない
+        page = c.get(f"/admin/deals?show={did}")
+        self.assertIn("REVEALME", page.get_data(as_text=True))                       # 自分には出る
+        self.assertEqual(page.headers.get("Cache-Control"), "no-store")
+        anon = A.app.test_client()
+        self.assertNotIn("REVEALME", anon.get(f"/admin/deals?show={did}").get_data(as_text=True))   # 未ログインは見えない
+        # 作成直後のリンクも、Cookie に鍵を入れずに表示できる
+        c.post("/admin/deals/new", data={"csrf": csrf, "note": "n2"})
+        with c.session_transaction() as sess:
+            new_id = sess.get("deal_new")
+        self.assertIsInstance(new_id, str)
+        self.assertIn(deals._load()[new_id]["key"], c.get("/admin/deals").get_data(as_text=True))
 
 
 class MacApi(Base):

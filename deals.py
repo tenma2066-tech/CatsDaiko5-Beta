@@ -148,6 +148,22 @@ def mark_paid(did: str, now: float | None = None) -> dict:
         return _public(did, v, code=True)
 
 
+def key_of(did: str) -> str:
+    """相手のリンクの鍵（管理者の画面でリンクを作り直すため）。無ければ ""。"""
+    with _LOCK:
+        v = _load().get(did)
+    return str(v.get("key") or "") if v and v.get("state") in ("open", "ready") else ""
+
+
+def revealed(did: str) -> dict | None:
+    """受け取り済み（done）の取引のコード。それ以外は None（払った扱いにしていないものは出さない）。"""
+    with _LOCK:
+        v = _load().get(did)
+    if not v or v.get("state") != "done":
+        return None
+    return _public(did, v, code=True)
+
+
 def void(did: str, now: float | None = None) -> bool:
     with _LOCK:
         d = _load()

@@ -9,7 +9,7 @@ from __future__ import annotations
 import datetime
 import hmac
 
-from flask import Blueprint, redirect, render_template_string, request, session
+from flask import Blueprint, Response, redirect, render_template_string, request, session
 from zoneinfo import ZoneInfo
 
 import deals
@@ -50,11 +50,22 @@ def _link(did: str, key: str) -> str:
 def deals_home():
     if not _A()._is_admin():
         return redirect(BASE)
-    new = session.pop("deal_new", None)
-    revealed = session.pop("deal_code", None)
-    return render_template_string(ADMIN_HTML, base=BASE, shop=site_config.SHOP_NAME, csrf=_csrf(),
-                                  rows=deals.listing(), when=_when, msg=session.pop("deal_msg", ""),
-                                  new=new, revealed=revealed)
+    # コードや相手の鍵は Cookie（セッション）に入れない（署名だけで暗号化されず、長いと捨てられるため・2026-12-06 レビュー）。
+    # Cookie には取引の ID だけを入れ、中身はここでサーバーの保存から読む。
+    new = revealed = None
+    nid = session.pop("deal_new", None)
+    if isinstance(nid, str) and deals.key_of(nid):
+        new = {"id": nid, "link": _link(nid, deals.key_of(nid))}
+    sid = request.args.get("show", "")
+    if sid:
+        r = deals.revealed(sid)
+        if r:
+            revealed = {"id": sid, "code": r["code"], "price": r["price"]}
+    resp = Response(render_template_string(ADMIN_HTML, base=BASE, shop=site_config.SHOP_NAME, csrf=_csrf(),
+                                           rows=deals.listing(), when=_when, msg=session.pop("deal_msg", ""),
+                                           new=new, revealed=revealed))
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
 
 
 @bp.post(BASE + "/deals/new")
@@ -62,7 +73,7 @@ def deals_new():
     if not _A()._is_admin() or not _csrf_ok():
         return redirect(BASE + "/deals")
     d = deals.create(note=request.form.get("note", ""))
-    session["deal_new"] = {"id": d["id"], "link": _link(d["id"], d["key"])}
+    session["deal_new"] = d["id"]
     return redirect(BASE + "/deals")
 
 
@@ -71,11 +82,11 @@ def deals_paid(did):
     if not _A()._is_admin() or not _csrf_ok():
         return redirect(BASE + "/deals")
     try:
-        r = deals.mark_paid(did)
-        session["deal_code"] = {"id": did, "code": r.get("code", ""), "price": r.get("price")}
+        deals.mark_paid(did)
     except ValueError as exc:
         session["deal_msg"] = "⚠️ " + str(exc)
-    return redirect(BASE + "/deals")
+        return redirect(BASE + "/deals")
+    return redirect(BASE + "/deals?show=" + did)
 
 
 @bp.post(BASE + "/deals/<did>/void")
@@ -120,6 +131,8 @@ input,textarea{width:100%;font:inherit;padding:8px;border:1px solid #d1d9e0;bord
 .btn{font:inherit;padding:8px 14px;border-radius:8px;border:1px solid #d1d9e0;background:#fff;cursor:pointer}
 .btn.pri{background:#1f6feb;color:#fff;border-color:#1f6feb}.btn.ng{background:#cf222e;color:#fff;border-color:#cf222e}
 .sub{color:#59636e;font-size:13px}.ok{color:#1a7f37}.warn{background:#fff8c5;border:1px solid #d4a72c;border-radius:8px;padding:8px 10px}
+.tag{display:inline-block;padding:2px 8px;border-radius:999px;font-size:13px;font-weight:600}
+.t-open{background:#eef1f5;color:#59636e}.t-ready{background:#fff4d6;color:#9a6700}.t-done{background:#dcfce7;color:#1a7f37}.t-void{background:#ffe4e4;color:#cf222e}
 code{background:#eef;padding:2px 6px;border-radius:5px;word-break:break-all}.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 </style></head><body>
 <header><b>🤝 取引</b><a href="{{ base }}">← 管理画面</a></header><div class=wrap>
@@ -134,13 +147,13 @@ code{background:#eef;padding:2px 6px;border-radius:5px;word-break:break-all}.row
 <p><button class="btn pri">作る → 相手リンクを出す</button></p></form></div>
 <div class=card><b>取引の一覧</b>
 {% for r in rows %}<div style="border-top:1px solid #eee;padding:8px 0">
-<div class=row><b>{{ r.state_ja }}</b><span class=sub>{{ when(r.created) }}</span>
+<div class=row><span class="tag t-{{ r.state }}">{{ r.state_ja }}</span><span class=sub>{{ when(r.created) }}</span>
 {% if r.price %}<span>・{{ "{:,}".format(r.price) }}円</span>{% endif %}
 {% if r.note %}<span class=sub>・{{ r.note }}</span>{% endif %}</div>
 {% if r.pay_to %}<div class=sub>相手の受け取り先：{{ r.pay_to }}</div>{% endif %}
 <form method=post action="{{ base }}/deals/{{ r.id }}/paid" class=row style="margin-top:6px">
 <input type=hidden name=csrf value="{{ csrf }}">
-{% if r.state == 'ready' %}<button class="btn pri">✅ 相手に払った → コードを受け取る</button>{% endif %}
+{% if r.state == 'ready' %}<button class="btn pri" onclick="return confirm('相手に {{ "{:,}".format(r.price) }}円 を払いましたか？\n払っていないのに押すと、払った扱いになります。')">✅ 相手に払った → コードを受け取る</button>{% endif %}
 {% if r.state == 'done' %}<button class="btn">🔑 コードをもう一度見る</button>{% endif %}
 </form>
 {% if r.state in ('open','ready') %}<form method=post action="{{ base }}/deals/{{ r.id }}/void" style="margin-top:4px">

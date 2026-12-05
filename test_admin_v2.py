@@ -109,6 +109,13 @@ class Link(Base):
         L.receive({})
         self.assertNotIn("oldpw", json.dumps(L._read("cmds.json", []), ensure_ascii=False))
 
+    def test_secrets_expire_even_when_mac_is_offline(self):
+        """Mac が heartbeat を送ってこなくても、画面を開けば 10分で取り消し・秘密を消す（2026-12-06 レビュー）。"""
+        self._mac_sends()
+        cid, _ = L.enqueue("pp_login_start", {"password": "offlinepw"}, pin="1", code="2", now=time.time() - L.CMD_TTL - 5)
+        self.assertEqual(L.command(cid)["status"], "lost")                       # receive を呼ばずに、見るだけで期限切れに
+        self.assertNotIn("offlinepw", json.dumps(L._read("cmds.json", []), ensure_ascii=False))
+
     def test_shown_masks_new_secret_args(self):
         o = {"args": [{"name": "request_token", "label": "連携トークン"}, {"name": "email", "label": "メール"},
                       {"name": "code", "label": "数字コード"}, {"name": "yen", "label": "金額"}]}

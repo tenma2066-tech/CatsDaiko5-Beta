@@ -188,7 +188,7 @@ class EmergencyBot(discord.Client):
         await self.tell_owners(f"🧰 緊急用ボットで操作：{what}（<@{ia.user.id}>）")
 
     async def admin_action(self, ia: discord.Interaction, cid: str):
-        if cid == "emg:deals" or cid.startswith("emg:deal:paid:"):   # 🤝 取引（相手の入力。VPS ローカルで読める）
+        if cid == "emg:deals" or cid.startswith("emg:deal:"):   # 🤝 取引（相手の入力。VPS ローカルで読める）
             return await self.deals_action(ia, cid)
         if cid == "emg:menu":   # 🛟 パネルの「🧰 操作メニュー」
             return await ia.response.send_message(self.admin_text(), view=self.admin_view(), ephemeral=True)
@@ -228,7 +228,18 @@ class EmergencyBot(discord.Client):
     async def deals_action(self, ia: discord.Interaction, cid: str):
         """🤝 取引（相手の入力）。一覧 → 「払った」でコード表示（VPS のローカルの deals を読む）。"""
         import deals
-        if cid.startswith("emg:deal:paid:"):
+        if cid.startswith("emg:deal:paid:"):   # 押し間違い防止：支払い待ちなら、まず「払いましたか？」
+            did = cid.split(":", 3)[3]
+            v = deals.owner_view(did) or {}
+            if v.get("state") == "ready":
+                view = discord.ui.View(timeout=300)
+                view.add_item(discord.ui.Button(label="✅ 払った（コードを受け取る）", style=discord.ButtonStyle.success,
+                                                custom_id=f"emg:deal:ok:{did}"))
+                return await ia.response.send_message(
+                    f"⚠️ 相手に **{int(v.get('price') or 0):,}円** を払いましたか？\n払っていないのに進むと、払った扱いになってコードが出ます。",
+                    view=view, ephemeral=True)
+            cid = f"emg:deal:ok:{did}"
+        if cid.startswith("emg:deal:ok:"):
             did = cid.split(":", 3)[3]
             try:
                 d = deals.mark_paid(did)

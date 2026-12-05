@@ -195,3 +195,46 @@ class EmergencyOps(EmergencyHandoff):
             await bot._route(x)                                                 # 数字が短い → 断る
             self.assertIn("ユーザーID", x.response.send_message.await_args.args[0])
         asyncio.run(run())
+
+
+class EmergencyDeals(EmergencyHandoff):
+    def test_deals_list_confirm_then_reveal(self):
+        """VPS 緊急ボットの 🤝 取引：支払い待ちは「払いましたか？」を挟んでからコードを出す（2026-12-06 レビュー）。"""
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from cryptography.fernet import Fernet
+
+        import deals
+        import emergency_bot as E
+        with patch.dict(os.environ, {"PAYPAY_ENCRYPTION_KEY": Fernet.generate_key().decode()}), \
+             patch.object(deals, "_FILE", os.path.join(self.dir, "deals.json")):
+            M.heartbeat({"snap": {"guild": 1, "owners": [9], "panels": [], "tickets": {}}}, now=1000)
+            bot = E.EmergencyBot(M)
+            bot.tell_owners = AsyncMock()
+            d = deals.create()
+            deals.seller_submit(d["id"], d["key"], 700, "pp", "EMGCODE")
+
+            def ia(cid):
+                return SimpleNamespace(user=SimpleNamespace(id=9), type=E.discord.InteractionType.component,
+                                       data={"custom_id": cid}, channel_id=0, channel=None, guild=None,
+                                       response=SimpleNamespace(send_message=AsyncMock(), send_modal=AsyncMock(), defer=AsyncMock()),
+                                       followup=SimpleNamespace(send=AsyncMock()))
+
+            async def run():
+                x = ia("emg:deals")
+                await bot._route(x)
+                self.assertIn("700円", x.response.send_message.await_args.args[0])
+                x = ia(f"emg:deal:paid:{d['id']}")
+                await bot._route(x)
+                self.assertIn("払いましたか", x.response.send_message.await_args.args[0])   # まず確認
+                self.assertEqual(deals.owner_view(d["id"])["state"], "ready")               # まだ払った扱いにしない
+                x = ia(f"emg:deal:ok:{d['id']}")
+                await bot._route(x)
+                self.assertIn("EMGCODE", x.response.send_message.await_args.args[0])
+                self.assertEqual(deals.owner_view(d["id"])["state"], "done")
+                x = ia(f"emg:deal:paid:{d['id']}")                                          # 受け取り済みは確認なしで再表示
+                await bot._route(x)
+                self.assertIn("EMGCODE", x.response.send_message.await_args.args[0])
+            asyncio.run(run())
