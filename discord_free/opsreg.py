@@ -17,7 +17,9 @@ from dataclasses import dataclass, field
 log = logging.getLogger("discord_free.opsreg")
 
 KINDS = ("view", "change", "money", "console")
-SECRET_ARGS = {"password", "trans_cd", "passcode", "phone", "link"}   # 秘密の引数（画面の履歴でも伏せる）
+SECRET_ARGS = {"password", "trans_cd", "passcode", "phone", "link",    # 秘密の引数（画面の履歴でも伏せる）
+               "request_token", "email", "url", "code", "otp", "token", "api_key"}   # 2026-12-06 追加（VPS の admin_link と揃える）
+PASSWORD_ARGS = {"password", "passcode", "trans_cd"}   # VPS の入力欄を伏せ字（type=password）にする引数
 # 監査ログに中身を残してよい引数（明示的に許可したものだけ。2026-12-03 セキュリティ修正3）。
 # ここに無いもの（決済のURL・PayPay ID・コマンドの本文・メモ・パスワード・引き継ぎ情報など）は、名前も中身も残さない。
 AUDIT_ARGS = frozenset({"game", "state", "key", "mode", "on", "action", "order", "ref", "user", "yen", "days", "pct", "hours",
@@ -197,7 +199,8 @@ def catalog() -> list[dict]:
         out.append({"name": o.name, "label": o.label, "group": o.group, "group_label": GROUPS[o.group], "kind": o.kind,
                     "auth": o.auth_for("vps"),
                     "args": [{"name": a.name, "label": a.label, "kind": a.kind, "required": a.required,
-                              "choices": [list(c) for c in a.choices], "lo": a.lo, "hi": a.hi} for a in o.args]})
+                              "choices": [list(c) for c in a.choices], "lo": a.lo, "hi": a.hi,
+                              "secret": a.name in PASSWORD_ARGS} for a in o.args]})
     return out
 
 

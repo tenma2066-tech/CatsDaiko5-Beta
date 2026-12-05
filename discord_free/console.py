@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import hashlib
 import hmac
 import secrets
@@ -171,10 +172,45 @@ def check_auth(settings, pin: str, code: str = "", now: float | None = None) -> 
 def audit(who: int, what: str) -> None:
     try:
         AUDIT_FILE.parent.mkdir(parents=True, exist_ok=True)
-        with open(AUDIT_FILE, "a", encoding="utf-8") as f:
+        fd = os.open(AUDIT_FILE, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)   # 新しく作るときから本人だけ読める
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
             f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}\t{who}\t{what}\n")
     except OSError:
         pass
+
+
+LOG_ROTATE_BYTES = 5 * 1024 * 1024   # これを超えたら古い分を .1 に退避（1世代だけ残す）
+
+
+def secure_logs() -> list[str]:
+    """起動時に1回：ログを本人だけ読める形にし（ファイル600・フォルダ700）、大きいものは .1 に退避して空にする。
+    退避は「写してから中身を空にする」（launchd が開いたままの app.log にも効く）。戻り値は行ったことの一覧（秘密は含まない）。"""
+    import shutil
+    done = []
+    logs = LOG_FILE.parent
+    try:
+        logs.mkdir(parents=True, exist_ok=True)
+        os.chmod(logs, 0o700)
+    except OSError:
+        pass
+    for f in sorted(logs.glob("*.log")):
+        try:
+            if f.stat().st_size > LOG_ROTATE_BYTES:
+                old = f.with_suffix(f.suffix + ".1")
+                shutil.copyfile(f, old)
+                os.chmod(old, 0o600)
+                with open(f, "r+b") as h:
+                    h.truncate(0)
+                done.append(f"rotate:{f.name}")
+            os.chmod(f, 0o600)
+        except OSError:
+            continue
+    for f in logs.glob("*.log.*"):
+        try:
+            os.chmod(f, 0o600)
+        except OSError:
+            pass
+    return done
 
 
 async def run_shell(cmd: str, timeout: int = CMD_TIMEOUT) -> tuple[int | None, str]:

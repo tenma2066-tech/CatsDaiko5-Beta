@@ -3626,6 +3626,13 @@ def start(app_module) -> threading.Thread | None:
     cfg = load_config()
     if not cfg:
         return None
+    try:   # ログを本人だけ読める形にし、大きいものは退避（2026-12-06 セキュリティ）
+        from discord_free import console as _console
+        did = _console.secure_logs()
+        if did:
+            log.warning("free: ログを整理しました（%s）", "・".join(did))
+    except Exception:  # noqa: BLE001
+        log.exception("free: secure logs failed")
     base = os.environ.get("PAYPAY_DATA_DIR", "instance/paypay")
     free = core.Free(app_module, core.DailyStore(os.path.join(base, "discord_free.json")), cfg.owners,
                      core.UserIndex(os.path.join(base, "discord_free_users.json")))

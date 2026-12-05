@@ -748,3 +748,35 @@ class EmergencyDeals(unittest.IsolatedAsyncioTestCase):
              patch.object(admin, "_send", fake_send), patch.object(admin, "_thinking", AsyncMock()):
             await admin._emg_deals(self._ia())
         self.assertIn("届きませんでした", sent["text"])
+
+
+class SecureLogs(unittest.TestCase):
+    def test_secure_logs_rotates_and_locks(self):
+        import stat as _st
+        from discord_free import console as C
+        with tempfile.TemporaryDirectory() as d:
+            logs = Path(d) / "logs"
+            logs.mkdir()
+            big = logs / "app.log"
+            big.write_bytes(b"x" * (C.LOG_ROTATE_BYTES + 10))
+            small = logs / "console_audit.log"
+            small.write_text("a\n")
+            os.chmod(big, 0o644)
+            os.chmod(small, 0o644)
+            with patch.object(C, "LOG_FILE", big), patch.object(C, "AUDIT_FILE", small):
+                did = C.secure_logs()
+                self.assertIn("rotate:app.log", did)
+                self.assertEqual(big.stat().st_size, 0)                                  # 中身を退避して空に
+                self.assertEqual((logs / "app.log.1").stat().st_size, C.LOG_ROTATE_BYTES + 10)
+                for f in (big, small, logs / "app.log.1"):
+                    self.assertEqual(_st.S_IMODE(f.stat().st_mode), 0o600)              # 本人だけ
+                self.assertEqual(_st.S_IMODE(logs.stat().st_mode), 0o700)
+                small.unlink()
+                C.audit(1, "テスト")
+                self.assertEqual(_st.S_IMODE(small.stat().st_mode), 0o600)              # 新しく作る監査ログも600
+
+    def test_catalog_marks_password_args(self):
+        cat = {o["name"]: o for o in opsreg.catalog()}
+        args = {a["name"]: a for a in cat["pp_login_start"]["args"]}
+        self.assertTrue(args["password"]["secret"])
+        self.assertFalse(args["phone"]["secret"])
