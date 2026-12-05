@@ -1407,6 +1407,7 @@ class EmergencyView(discord.ui.View):
         _btn(self, "🎫 チケット", "emg:tickets", "emg_tickets")
         _btn(self, "🖥 Mac の状態", "emg:health", "emg_health", discord.ButtonStyle.primary, row=1)
         _btn(self, "🧰 操作メニュー", "emg:menu", "emg_menu", discord.ButtonStyle.success, row=1)
+        _btn(self, "🤝 取引（相手の入力）", "emg:deals", "emg_deals", discord.ButtonStyle.primary, row=2)
 
 
 async def _emg_status(ia):
@@ -1428,6 +1429,82 @@ async def _emg_health(ia):
     await _run_op(ia, "mac_health", title="🖥 Mac の状態")
 
 
+# ---- 🤝 取引（相手の入力）：VPS の取引ページ（deals）を、Mac から認証付きで取ってくる
+def _vps_deals(action: str, **body) -> dict:
+    """VPS の /api/mac/deals を叩く（X-Mac-Token）。止まる処理なので別スレッドで呼ぶ。"""
+    import json
+    import os
+    import urllib.request
+    base = (os.environ.get("MAC_WATCH_URL") or "").rstrip("/")
+    if not base or not os.environ.get("MAC_LINK_TOKEN"):
+        raise RuntimeError("VPS との連携が設定されていません（MAC_WATCH_URL / MAC_LINK_TOKEN）。")
+    req = urllib.request.Request(base + "/api/mac/deals", data=json.dumps({"action": action, **body}).encode(),
+                                 headers={"X-Mac-Token": os.environ["MAC_LINK_TOKEN"], "Content-Type": "application/json",
+                                          "User-Agent": "tnshop-mac/1"})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        return json.loads(r.read() or b"{}")
+
+
+def _deals_text(rows: list) -> str:
+    if not rows:
+        return "🤝 いま取引はありません。VPS の「🤝 取引」で作れます。"
+    out = ["🤝 **取引（相手の入力）**（新しい順）"]
+    for r in rows[:12]:
+        when = time.strftime("%m/%d %H:%M", time.localtime(float(r.get("created") or 0)))
+        line = f"・{r.get('state_ja') or r.get('state')}｜{int(r.get('price') or 0):,}円｜`{when}`"
+        if r.get("note"):
+            line += f"｜{str(r['note'])[:30]}"
+        if r.get("pay_to"):
+            line += f"\n　受け取り先：{str(r['pay_to'])[:80]}"
+        out.append(line)
+    out.append("-# コードを受け取るには、下から取引を選んでください（「払った」扱いになり、コードが出ます）。")
+    return "\n".join(out)[:1900]
+
+
+class DealsRevealView(discord.ui.View):
+    """取引を選ぶ → 相手に払った扱いにして、コードを出す（自分にだけ）。"""
+
+    def __init__(self, rows: list):
+        super().__init__(timeout=900)
+        opts = []
+        for r in rows[:25]:
+            if r.get("state") in ("ready", "done"):
+                when = time.strftime("%m/%d %H:%M", time.localtime(float(r.get("created") or 0)))
+                label = f"{int(r.get('price') or 0):,}円｜{r.get('state_ja') or ''}｜{when}"
+                opts.append(discord.SelectOption(label=label[:100], value=str(r["id"]),
+                                                 description=(str(r.get("note") or "")[:100] or None)))
+        if not opts:
+            return
+        sel = discord.ui.Select(placeholder="コードを受け取る取引を選ぶ", options=opts)
+
+        async def pick(ia: discord.Interaction):
+            if not _guard(ia):
+                return await ia.response.send_message(DENIED, ephemeral=True)
+            await _thinking(ia)
+            try:
+                r = await asyncio.to_thread(_vps_deals, "reveal", id=sel.values[0])
+            except Exception as exc:  # noqa: BLE001
+                return await _send(ia, f"⚠️ VPS に届きませんでした（{type(exc).__name__}）。少し待ってお試しください。")
+            if not r.get("ok"):
+                return await _send(ia, f"⚠️ {r.get('error') or '受け取れませんでした。'}")
+            d = r.get("deal") or {}
+            await _send(ia, f"✅ **コードを受け取りました**（{int(d.get('price') or 0):,}円の取引）\n"
+                            f"```\n{d.get('code') or ''}\n```\n-# 相手に払った扱いにしました。控えてください。",
+                        title="🤝 取引のコード")
+        sel.callback = pick
+        self.add_item(sel)
+
+
+async def _emg_deals(ia):
+    await _thinking(ia)
+    try:
+        r = await asyncio.to_thread(_vps_deals, "list")
+    except Exception as exc:  # noqa: BLE001
+        return await _send(ia, f"⚠️ VPS に届きませんでした（{type(exc).__name__}）。VPS の「🤝 取引」から見てください。")
+    rows = r.get("deals") or []
+    await _send(ia, _deals_text(rows), title="🤝 取引", view=DealsRevealView(rows) if rows else None)
+
+
 class PspAdminView(discord.ui.View):
     """🎌 プロスピ（管理）：作業待ち・在庫（もとは 🧾 注文・売上 の中。ボタンの custom_id はそのまま）。"""
 
@@ -1443,7 +1520,7 @@ VIEWS["admin_psp"] = PspAdminView
 TITLES["admin_emergency"] = "🛟 緊急用"
 VIEWS["admin_emergency"] = EmergencyView
 ACTIONS.update({"emg_status": _emg_status, "emg_notice": _news_add, "emg_red": _status("closed"), "emg_tickets": _tickets,
-                "emg_health": _emg_health, "emg_menu": _emg_menu})
+                "emg_health": _emg_health, "emg_menu": _emg_menu, "emg_deals": _emg_deals})
 
 
 # ================================================================ 🖥 遠隔操作（8枚目）：Mac をボタンと自由なコマンドで操作する（console.py の決まりで守る）

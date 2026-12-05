@@ -1999,8 +1999,8 @@ class EmergencyPanel(unittest.TestCase):
         from discord_free import admin
         self.assertIn("admin_emergency", core.ADMIN_KINDS)
         ids = [b.custom_id for b in admin.EmergencyView().children]
-        self.assertEqual(ids, ["emg:status", "emg:notice", "emg:red", "emg:tickets", "emg:health", "emg:menu"])
-        for key in ("emg_status", "emg_notice", "emg_red", "emg_tickets", "emg_health", "emg_menu"):
+        self.assertEqual(ids, ["emg:status", "emg:notice", "emg:red", "emg:tickets", "emg:health", "emg:menu", "emg:deals"])
+        for key in ("emg_status", "emg_notice", "emg_red", "emg_tickets", "emg_health", "emg_menu", "emg_deals"):
             self.assertIn(key, admin.ACTIONS)
 
 

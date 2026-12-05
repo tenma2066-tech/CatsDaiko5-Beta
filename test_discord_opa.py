@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, PropertyMock, patch
 
 from cryptography.fernet import Fernet
 
@@ -685,3 +685,66 @@ class LinkStatus(unittest.IsolatedAsyncioTestCase):
              patch("discord_free.ppops.scan", return_value={"on": False, "dry": True}):
             labels = [c.label for c in admin.PPOpsView(SimpleNamespace(get=lambda k, d=None: d)).children]
         self.assertIn("🔎 送金リンクの状態", labels)
+
+
+class EmergencyDeals(unittest.IsolatedAsyncioTestCase):
+    def _ia(self):
+        return SimpleNamespace(user=SimpleNamespace(id=1), client=SimpleNamespace(cfg=SimpleNamespace(owners={1})),
+                               response=SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock(),
+                                                        is_done=lambda: True),
+                               followup=SimpleNamespace(send=AsyncMock()))
+
+    def test_button_and_registered(self):
+        from discord_free import admin
+        cids = [getattr(c, "custom_id", "") for c in admin.EmergencyView().children]
+        self.assertIn("emg:deals", cids)
+        self.assertIn("emg_deals", admin.ACTIONS)
+
+    def test_deals_text(self):
+        from discord_free import admin
+        self.assertIn("ありません", admin._deals_text([]))
+        t = admin._deals_text([{"state": "ready", "state_ja": "💴 支払い待ち", "price": 1500,
+                                "created": 1796400000, "note": "メモ", "pay_to": "pp-link"}])
+        self.assertIn("1,500円", t)
+        self.assertIn("pp-link", t)
+        self.assertNotIn("code", t.lower())
+
+    async def test_emg_deals_lists_and_reveals(self):
+        from discord_free import admin
+        rows = [{"id": "D1", "state": "ready", "state_ja": "💴 支払い待ち", "price": 1500,
+                 "created": 1796400000, "note": "n", "pay_to": "pp", "has_code": True}]
+        sent = {}
+
+        async def fake_send(ia, text, **kw):
+            sent["text"] = text
+            sent["view"] = kw.get("view")
+        with patch.object(admin, "_vps_deals", return_value={"ok": True, "deals": rows}), \
+             patch.object(admin, "_send", fake_send), patch.object(admin, "_thinking", AsyncMock()):
+            await admin._emg_deals(self._ia())
+        self.assertIn("取引", sent["text"])
+        self.assertIsInstance(sent["view"], admin.DealsRevealView)
+        sel = sent["view"].children[0]
+        self.assertEqual([o.value for o in sel.options], ["D1"])
+        # 選ぶ → reveal → コードが出る
+        revealed = {}
+
+        async def fake_send2(ia, text, **kw):
+            revealed["text"] = text
+        with patch.object(admin, "_vps_deals", return_value={"ok": True, "deal": {"price": 1500, "code": "GOTCODE"}}), \
+             patch.object(admin, "_send", fake_send2), patch.object(admin, "_thinking", AsyncMock()), \
+             patch.object(admin, "_guard", return_value=True):
+            ia = self._ia()
+            with patch.object(type(sel), "values", new_callable=PropertyMock, return_value=["D1"]):
+                await sel.callback(ia)
+        self.assertIn("GOTCODE", revealed["text"])
+
+    async def test_emg_deals_handles_vps_down(self):
+        from discord_free import admin
+        sent = {}
+
+        async def fake_send(ia, text, **kw):
+            sent["text"] = text
+        with patch.object(admin, "_vps_deals", side_effect=OSError("boom")), \
+             patch.object(admin, "_send", fake_send), patch.object(admin, "_thinking", AsyncMock()):
+            await admin._emg_deals(self._ia())
+        self.assertIn("届きませんでした", sent["text"])

@@ -294,6 +294,11 @@ python3 mint_paypay_token.py
 - テスト `test_discord_opa.py`（44件）。全体のテスト成功。
 - **次**：オーナーに保留中リンクを「🔎 送金リンクの状態」で見てもらい、その status / フィールドから解除エンドポイントを特定 → 二段構え＋確認つきで実装。
 
+### 2026-12-05（Discord：🛟 緊急用から 🤝 取引の「相手の入力」を見る）
+- VPS の取引ページ（deals）を、スマホの Discord からすぐ見れるように。「🛟 緊急用」パネルに「🤝 取引（相手の入力）」ボタン（emg:deals）を追加。
+- Mac が `MAC_WATCH_URL`/`MAC_LINK_TOKEN` で VPS の `POST /api/mac/deals` を叩き、一覧を表示→選ぶと「払った扱い」にしてコードを自分に表示（`admin._vps_deals`/`DealsRevealView`）。
+- 緊急ボタンの custom_id は VPS 緊急ボットと共通（Mac が止まっても同じボタンが動く）。テスト `test_discord_opa.py`（48件）・`test_discord_free.py` の緊急ID一致を更新。全体のテスト成功。
+
 ### 2026-12-05（Kyash も Discord からログイン操作できるように）
 - これまで Kyash のログイン（`kyash_gateway.begin_login`/`finish_login`）は Discord から呼ぶ入口が無かった（古い VPS 管理画面で呼んでいたが削除済み）。
 - 台帳に `ky_login_start`（メール＋パスワード）・`ky_login_verify`（確認リンク）・`ky_logout`・`ky_status` を追加（change・VPS からも可）。同期APIなので Flow は使わない。
