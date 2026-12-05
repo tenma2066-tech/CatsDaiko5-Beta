@@ -1206,6 +1206,55 @@ async def _pp_weblogin_diag(bot, a):
     return web_diag_text()
 
 
+# ---- 💳 Kyash のログイン（メール＋パスワード →（必要なら）確認リンク）。同期APIで速いので Flow は使わない
+@op("ky_login_start", "💳 Kyash に接続（ログイン）", "status", "change", vps_auth=True,
+    args=(Arg("email", "Kyash のメールアドレス", max_len=200), Arg("password", "Kyash のパスワード", max_len=256)))
+async def _ky_login_start(bot, a):
+    import kyash_gateway
+    try:
+        r = await asyncio.to_thread(kyash_gateway.begin_login, a["email"], a["password"])
+    except kyash_gateway.PayPayError as exc:
+        raise Fail(exc.message) from None
+    if r.get("verify_required"):
+        return ("📩 Kyash から確認のメール（または SMS）が届きます。その中の**確認リンク**を「📩 確認リンクを入れる」から、"
+                "まるごと貼ってください（30分以内）。", {"state": "verify"})
+    return ("✅ Kyash に接続しました。", {"state": "done"})
+
+
+@op("ky_login_verify", "📩 Kyash の確認リンクを入れる", "status", "change", vps_auth=True,
+    args=(Arg("link", "Kyash から届いた確認リンク", max_len=600),))
+async def _ky_login_verify(bot, a):
+    import kyash_gateway
+    try:
+        await asyncio.to_thread(kyash_gateway.finish_login, a["link"])
+    except kyash_gateway.PayPayError as exc:
+        raise Fail(exc.message, {"state": "verify"}) from None
+    return ("✅ Kyash に接続しました。", {"state": "done"})
+
+
+@op("ky_logout", "✖ Kyash の接続を切る", "status", "change")
+async def _ky_logout(bot, a):
+    import kyash_gateway
+    await asyncio.to_thread(kyash_gateway.logout)
+    return "💳 Kyash の接続を切りました（保存したトークンを消しました。端末とメールは残します）。"
+
+
+@op("ky_status", "💳 Kyash の接続状態", "status")
+async def _ky_status(bot, a):
+    import kyash_gateway
+    st = kyash_gateway.status()
+    if st.get("verify_waiting"):
+        return "💳 Kyash：確認リンク待ちです。「📩 確認リンクを入れる」から貼ってください。"
+    if not st.get("connected"):
+        return "💳 Kyash：未接続です。「💳 Kyash に接続（ログイン）」からログインしてください。"
+    exp = st.get("expires_at") or 0
+    import datetime
+    when = datetime.datetime.fromtimestamp(exp).strftime("%m/%d %H:%M") if exp else "—"
+    head = "✅ 接続あり" if st.get("ready") else "⚠️ 接続はあるが要確認"
+    return (f"💳 Kyash：{head}（{st.get('user_name') or st.get('email') or '名前なし'}・トークン期限 {when}）"
+            + (f"\n> {st['last_error']}" if st.get("last_error") else ""))
+
+
 @op("pp_try_link", "🧪 請求リンクを作ってみる（お金は動かない）", "paypay", "change",
     args=(Arg("yen", "金額（円）", "int", lo=1, hi=100000),))
 async def _pp_try_link(bot, a):

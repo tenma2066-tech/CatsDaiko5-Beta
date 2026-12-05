@@ -592,3 +592,67 @@ class Diag(unittest.IsolatedAsyncioTestCase):
              patch("discord_free.ppops.scan", return_value={"on": False, "dry": True}):
             labels = [c.label for c in admin.PPOpsView(SimpleNamespace(get=lambda k, d=None: d)).children]
         self.assertIn("🧪 連携診断", labels)
+
+
+class KyashLogin(unittest.IsolatedAsyncioTestCase):
+    def _bot(self):
+        return SimpleNamespace(settings=SimpleNamespace(get=lambda k, d=None: d))
+
+    async def test_login_start_verify_then_done(self):
+        import kyash_gateway as K
+        with patch.object(K, "begin_login", return_value={"verify_required": True}):
+            r = await opsreg.call(self._bot(), "ky_login_start", {"email": "a@b.co", "password": "pw"}, who=1)
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["data"]["state"], "verify")
+        self.assertIn("確認リンク", r["text"])
+        with patch.object(K, "finish_login", return_value={"connected": True}):
+            r2 = await opsreg.call(self._bot(), "ky_login_verify", {"link": "https://kyash/verify"}, who=1)
+        self.assertTrue(r2["ok"])
+        self.assertEqual(r2["data"]["state"], "done")
+
+    async def test_login_start_immediate_done(self):
+        import kyash_gateway as K
+        with patch.object(K, "begin_login", return_value={"verify_required": False}):
+            r = await opsreg.call(self._bot(), "ky_login_start", {"email": "a@b.co", "password": "pw"}, who=1)
+        self.assertEqual(r["data"]["state"], "done")
+        self.assertIn("接続しました", r["text"])
+
+    async def test_login_errors_surface(self):
+        import kyash_gateway as K
+        with patch.object(K, "begin_login", side_effect=K.PayPayError("ky_bad_login", "メールかパスワードが違います。")):
+            r = await opsreg.call(self._bot(), "ky_login_start", {"email": "a@b.co", "password": "x"}, who=1)
+        self.assertFalse(r["ok"])
+        self.assertIn("違います", r["text"])
+        with patch.object(K, "finish_login", side_effect=K.PayPayError("ky_bad_verify", "確認リンクを受け付けませんでした。")):
+            r2 = await opsreg.call(self._bot(), "ky_login_verify", {"link": "x"}, who=1)
+        self.assertFalse(r2["ok"])
+        self.assertEqual(r2["data"]["state"], "verify")                  # 失敗でも確認リンクの再入力に戻れる
+
+    async def test_logout_and_status(self):
+        import kyash_gateway as K
+        with patch.object(K, "logout") as lg:
+            r = await opsreg.call(self._bot(), "ky_logout", who=1)
+        lg.assert_called_once()
+        self.assertTrue(r["ok"])
+        with patch.object(K, "status", return_value={"connected": False}):
+            self.assertIn("未接続", (await opsreg.call(self._bot(), "ky_status", who=1))["text"])
+        with patch.object(K, "status", return_value={"connected": True, "ready": True, "user_name": "me", "expires_at": 0}):
+            self.assertIn("接続あり", (await opsreg.call(self._bot(), "ky_status", who=1))["text"])
+        with patch.object(K, "status", return_value={"verify_waiting": True}):
+            self.assertIn("確認リンク待ち", (await opsreg.call(self._bot(), "ky_status", who=1))["text"])
+
+    async def test_ops_and_button(self):
+        from discord_free import admin
+        for name in ("ky_login_start", "ky_login_verify", "ky_logout", "ky_status"):
+            self.assertIn(name, opsreg.REG)
+        cids = [getattr(c, "custom_id", "") for c in admin.InfoView().children]
+        self.assertIn("free:adm:ky:login", cids)
+        self.assertIn("free:adm:ky:status", cids)
+
+    async def test_admin_login_shows_modal_or_verify(self):
+        import kyash_gateway as K
+        from discord_free import admin
+        ia = SimpleNamespace(user=SimpleNamespace(id=1), response=SimpleNamespace(send_modal=AsyncMock()))
+        with patch.object(K, "status", return_value={"verify_waiting": False}):
+            await admin._ky_login(ia)
+        self.assertIsInstance(ia.response.send_modal.await_args.args[0], admin.KyLoginModal)

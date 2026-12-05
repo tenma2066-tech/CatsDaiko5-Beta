@@ -286,6 +286,13 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-12-05（Kyash も Discord からログイン操作できるように）
+- これまで Kyash のログイン（`kyash_gateway.begin_login`/`finish_login`）は Discord から呼ぶ入口が無かった（古い VPS 管理画面で呼んでいたが削除済み）。
+- 台帳に `ky_login_start`（メール＋パスワード）・`ky_login_verify`（確認リンク）・`ky_logout`・`ky_status` を追加（change・VPS からも可）。同期APIなので Flow は使わない。
+- 管理パネル「📡 対応状況・システム」に「💳 Kyash に接続（ログイン）」「💳 Kyash の接続状態」ボタン。メール＋パスワード→（必要なら）届いた確認リンクを貼る。
+- パスワードは SECRET_ARGS で監査・履歴に残さない。資格情報は暗号化保存（既存の `kyash_gateway`）。
+- テスト `test_discord_opa.py`（42件）。全体のテスト成功。
+
 ### 2026-12-04（デバッグしやすく：連携ログイン／連携の足あとを Discord から見られる）
 - 秘密（トークン・Cookie・電話番号・パスワード）は一切残さず、**各ステップの HTTP 状態・結果コード・メッセージだけ**を記録。
 - ウェブログイン：`mint_paypay_token.LAST_WEB_DIAG` に password/otp/waf の足あと。失敗時は自動で表示＋台帳 `pp_weblogin_diag`・ボタン「🧪 連携ログインの診断」。

@@ -132,6 +132,8 @@ class InfoView(discord.ui.View):
         _btn(self, "🔴 対応不可", "free:admin:st:closed", "st_closed", discord.ButtonStyle.danger, row=0)
         _btn(self, "🩺 Kyash・AI・Bot の状態", "free:adm:state", "state", discord.ButtonStyle.primary, row=1)
         _btn(self, "🎫 未読のチケット", "free:adm:tickets", "tickets", discord.ButtonStyle.primary, row=1)
+        _btn(self, "💳 Kyash に接続（ログイン）", "free:adm:ky:login", "ky_login", discord.ButtonStyle.secondary, row=3)
+        _btn(self, "💳 Kyash の接続状態", "free:adm:ky:status", "ky_status", discord.ButtonStyle.secondary, row=3)
         _btn(self, "📢 お知らせを書く", "free:adm:news:add", "news_add", discord.ButtonStyle.success, row=2)
         _btn(self, "🗑 お知らせを消す", "free:adm:news:del", "news_del", row=2)
 
@@ -1075,6 +1077,70 @@ async def _pp_webdiag(ia):
 
 
 ACTIONS["pp_webdiag"] = _pp_webdiag
+
+
+# ---- 💳 Kyash のログイン（メール＋パスワード →（必要なら）確認リンク）
+class KyLoginModal(discord.ui.Modal, title="Kyash に接続（ログイン）"):
+    email = discord.ui.TextInput(label="Kyash のメールアドレス", max_length=200)
+    password = discord.ui.TextInput(label="Kyash のパスワード", max_length=256)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await _ky_login_op(interaction, "ky_login_start",
+                           {"email": str(self.email.value).strip(), "password": str(self.password.value)})
+
+
+class KyVerifyModal(discord.ui.Modal, title="Kyash の確認リンク"):
+    link = discord.ui.TextInput(label="届いた確認リンク（まるごと貼る）", style=discord.TextStyle.paragraph, max_length=600)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await _ky_login_op(interaction, "ky_login_verify", {"link": str(self.link.value).strip()})
+
+
+class KyVerifyView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=1800)
+
+    @discord.ui.button(label="📩 確認リンクを入れる", style=discord.ButtonStyle.success)
+    async def enter(self, interaction: discord.Interaction, _b):
+        if not _guard(interaction):
+            return await interaction.response.send_message(DENIED, ephemeral=True)
+        await interaction.response.send_modal(KyVerifyModal())
+
+    @discord.ui.button(label="やめる", style=discord.ButtonStyle.secondary)
+    async def stop(self, interaction: discord.Interaction, _b):
+        if not _guard(interaction):
+            return await interaction.response.send_message(DENIED, ephemeral=True)
+        from discord_free import opsreg
+        await opsreg.call(interaction.client, "ky_logout", who=interaction.user.id)
+        await interaction.response.edit_message(content="Kyash のログインをやめました。", view=None)
+
+
+async def _ky_login_op(ia, name: str, args: dict) -> None:
+    from discord_free import opsreg
+    await ia.response.defer(ephemeral=True, thinking=True)
+    r = await opsreg.call(ia.client, name, args, who=ia.user.id, refresh_later=True)
+    state = (r.get("data") or {}).get("state")
+    kw = {"view": KyVerifyView()} if state == "verify" else {}
+    await _send(ia, r["text"] if r["ok"] else "⚠️ " + r["text"], **kw)
+    if r["refresh"] and state == "done":
+        await ia.client.refresh_panels(r["refresh"])
+
+
+async def _ky_login(ia):
+    import kyash_gateway
+    if kyash_gateway.status().get("verify_waiting"):
+        return await _send(ia, "📩 Kyash の確認リンク待ちです。下のボタンから貼ってください。", view=KyVerifyView())
+    await ia.response.send_modal(KyLoginModal())
+
+
+ACTIONS["ky_login"] = _ky_login
+
+
+async def _ky_status(ia):
+    await _run_op(ia, "ky_status")
+
+
+ACTIONS["ky_status"] = _ky_status
 TITLES["admin_paypay"] = "🟥 PayPay"
 VIEWS["admin_paypay"] = PayPayView
 ACTIONS.update({"pp_bal": _pp_bal, "pp_hist": _pp_hist, "pp_check": _pp_check, "pp_on": _pp_on, "pp_off": _pp_off,
