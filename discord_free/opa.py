@@ -29,7 +29,8 @@ def _scopes_lines(scopes) -> str:
 def preview_text(info: dict, header: str = "") -> str:
     iss = info.get("iss") or "（提供元不明）"
     out = [header or "🔗 **連携リンクの中身**（まだ連携していません）", "",
-           f"**連携先**：{iss}", f"**許可する権限**：\n{_scopes_lines(info.get('scopes'))}"]
+           f"**連携先**：{iss}\n-# ※ これはリンクの中に書かれた名前です（PayPay が確認した登録名とは限りません）。自分で申し込んだ連携か確かめてください。",
+           f"**許可する権限**：\n{_scopes_lines(info.get('scopes'))}"]
     if info.get("redirect"):
         out.append(f"**連携後に戻る先**：{info['redirect']}")
     out += ["", WARN]

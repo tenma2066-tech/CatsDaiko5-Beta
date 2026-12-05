@@ -43,6 +43,14 @@ def link_ok(text: str) -> bool:
     return text.startswith("http") and "paypay" in text.lower() and bool(_mint_module()._otl_id_from_input(text))
 
 
+def _saved_web_token(G) -> bool:
+    """連携用のウェブログイン（access_token つき）が保存済みか。モバイルのログインで、それを token 無しの Cookie で上書きしないため。"""
+    try:
+        return bool((G.web_session() or {}).get("access_token"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def store(out: dict) -> dict:
     """発行したトークンを取り込んで確かめる。戻り値 {ok, balance, reason}。
     PayPay の受付がオフのあいだは、お店の「PayPay」スイッチも切っておく（接続しただけで Kyash 払いの割引が止まらないように）。"""
@@ -64,7 +72,7 @@ def store(out: dict) -> dict:
             time.sleep(3)
     if not res.get("ok"):   # 新しいトークンが使えない → 前の接続に戻す（前も無ければ空にする）
         G._write_mobile(before) if before else G.clear_mobile_account()
-    elif out.get("web_cookies"):   # モバイルが使えたときだけ、Web ログイン（連携用）も確かめて保存する
+    elif out.get("web_cookies") and not (_saved_web_token(G)):   # モバイルが使えたときだけ（連携用ログインのトークンがあるときは上書きしない）
         try:
             wv = asyncio.run(G.web_verify(out["web_cookies"]))   # 保存の前に、その場で「本人ログイン」か検証（一発を無駄にしない）
             res["web"] = bool(wv.get("ok"))

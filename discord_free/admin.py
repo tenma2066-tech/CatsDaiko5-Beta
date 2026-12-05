@@ -1476,23 +1476,53 @@ class DealsRevealView(discord.ui.View):
         if not opts:
             return
         sel = discord.ui.Select(placeholder="コードを受け取る取引を選ぶ", options=opts)
+        by_id = {str(r["id"]): r for r in rows}
 
         async def pick(ia: discord.Interaction):
             if not _guard(ia):
                 return await ia.response.send_message(DENIED, ephemeral=True)
-            await _thinking(ia)
-            try:
-                r = await asyncio.to_thread(_vps_deals, "reveal", id=sel.values[0])
-            except Exception as exc:  # noqa: BLE001
-                return await _send(ia, f"⚠️ VPS に届きませんでした（{type(exc).__name__}）。少し待ってお試しください。")
-            if not r.get("ok"):
-                return await _send(ia, f"⚠️ {r.get('error') or '受け取れませんでした。'}")
-            d = r.get("deal") or {}
-            await _send(ia, f"✅ **コードを受け取りました**（{int(d.get('price') or 0):,}円の取引）\n"
-                            f"```\n{d.get('code') or ''}\n```\n-# 相手に払った扱いにしました。控えてください。",
-                        title="🤝 取引のコード")
+            r = by_id.get(sel.values[0]) or {}
+            if r.get("state") == "done":   # 受け取り済み：もう一度見るだけ（確認は要らない）
+                await _thinking(ia)
+                return await _deal_reveal(ia, sel.values[0])
+            await ia.response.send_message(   # 押し間違い防止：払ったかを確かめてから
+                f"⚠️ 相手に **{int(r.get('price') or 0):,}円** を払いましたか？\n"
+                "払っていないのに進むと、払った扱いになってコードが出ます。",
+                view=DealConfirmView(sel.values[0]), ephemeral=True)
         sel.callback = pick
         self.add_item(sel)
+
+
+class DealConfirmView(discord.ui.View):
+    def __init__(self, did: str):
+        super().__init__(timeout=300)
+        self.did = did
+
+    @discord.ui.button(label="✅ 払った（コードを受け取る）", style=discord.ButtonStyle.success)
+    async def yes(self, ia: discord.Interaction, _b):
+        if not _guard(ia):
+            return await ia.response.send_message(DENIED, ephemeral=True)
+        self.stop()
+        await ia.response.edit_message(content="▶️ 受け取っています…", view=None)
+        await _deal_reveal(ia, self.did)
+
+    @discord.ui.button(label="やめる", style=discord.ButtonStyle.secondary)
+    async def no(self, ia: discord.Interaction, _b):
+        self.stop()
+        await ia.response.edit_message(content="やめました（払った扱いにしていません）。", view=None)
+
+
+async def _deal_reveal(ia, did: str) -> None:
+    try:
+        r = await asyncio.to_thread(_vps_deals, "reveal", id=did)
+    except Exception as exc:  # noqa: BLE001
+        return await _send(ia, f"⚠️ VPS に届きませんでした（{type(exc).__name__}）。少し待ってお試しください。")
+    if not r.get("ok"):
+        return await _send(ia, f"⚠️ {r.get('error') or '受け取れませんでした。'}")
+    d = r.get("deal") or {}
+    await _send(ia, f"✅ **コードを受け取りました**（{int(d.get('price') or 0):,}円の取引）\n"
+                    f"```\n{d.get('code') or ''}\n```\n-# 相手に払った扱いにしました。控えてください。",
+                title="🤝 取引のコード")
 
 
 async def _emg_deals(ia):

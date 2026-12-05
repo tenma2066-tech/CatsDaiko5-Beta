@@ -143,6 +143,9 @@ class Authorize(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([c[0] for c in fake.calls], [G.OPA_SESSIONS, G.OPA_AUTHORIZATIONS, dec_url])
         self.assertEqual(fake.calls[2][1], {"decision": "accepted"})       # 承認を送る
         self.assertEqual(fake.gets, ["https://payments.uber.com/resolve/paypay?code=AC&state=S"])   # 相手に戻って知らせる
+        for k in ("Authorization", "X-USER-TOKEN", "Device-UUID"):                  # 相手への通信にお店のトークンを乗せない
+            self.assertNotIn(k, fake.headers)
+        self.assertIsNone(fake.jar)                                                # PayPay の Cookie も持っていかない
 
     async def test_decision_user_not_found_asks_to_use_the_app(self):
         dec_url = G.OPA_SESSIONS + "/SID1/decision"
@@ -725,17 +728,26 @@ class EmergencyDeals(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(sent["view"], admin.DealsRevealView)
         sel = sent["view"].children[0]
         self.assertEqual([o.value for o in sel.options], ["D1"])
-        # 選ぶ → reveal → コードが出る
+        # 支払い待ちを選ぶ → まず「払いましたか？」の確認（押し間違い防止）
+        ia = self._ia()
+        ia.response.send_message = AsyncMock()
+        with patch.object(admin, "_guard", return_value=True), \
+             patch.object(type(sel), "values", new_callable=PropertyMock, return_value=["D1"]):
+            await sel.callback(ia)
+        conf = ia.response.send_message.await_args.kwargs["view"]
+        self.assertIsInstance(conf, admin.DealConfirmView)
+        self.assertIn("1,500円", ia.response.send_message.await_args.args[0])
+        # 「払った」→ コードが出る
         revealed = {}
 
         async def fake_send2(ia, text, **kw):
             revealed["text"] = text
+        yes = next(c for c in conf.children if c.label.startswith("✅"))
+        ia2 = self._ia()
+        ia2.response.edit_message = AsyncMock()
         with patch.object(admin, "_vps_deals", return_value={"ok": True, "deal": {"price": 1500, "code": "GOTCODE"}}), \
-             patch.object(admin, "_send", fake_send2), patch.object(admin, "_thinking", AsyncMock()), \
-             patch.object(admin, "_guard", return_value=True):
-            ia = self._ia()
-            with patch.object(type(sel), "values", new_callable=PropertyMock, return_value=["D1"]):
-                await sel.callback(ia)
+             patch.object(admin, "_send", fake_send2), patch.object(admin, "_guard", return_value=True):
+            await yes.callback(ia2)
         self.assertIn("GOTCODE", revealed["text"])
 
     async def test_emg_deals_handles_vps_down(self):

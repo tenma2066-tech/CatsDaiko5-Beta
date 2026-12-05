@@ -1968,7 +1968,15 @@ class FreeBot(discord.Client):
                 await self.invite_reward_tick()
 
     async def invite_reward_tick(self) -> int:
-        """購入待ちの人のうち、合計が条件に届いた人に、2人分のクーポンを渡す。戻り値は渡した人数。"""
+        """購入待ちの人のうち、合計が条件に届いた人に、2人分のクーポンを渡す。戻り値は渡した人数。
+        1分ごとの見張り・新しく入った人のクリック・手動の紐づけから同時に呼ばれうるので、鍵を掛けて1本ずつ（DM・通知の二重を防ぐ）。"""
+        lock = getattr(self, "_invite_lock", None)
+        if lock is None:
+            lock = self._invite_lock = asyncio.Lock()
+        async with lock:
+            return await self._invite_reward_tick()
+
+    async def _invite_reward_tick(self) -> int:
         G = self.free.A.paypay_gateway
         n = 0
         for uid, rec in self.invites.waiting():

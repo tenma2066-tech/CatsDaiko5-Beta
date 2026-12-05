@@ -1171,7 +1171,7 @@ def web_login_text(state: str) -> str:
     return "⏳ まだ処理中です。少し待って、もう一度「連携ログインの状態」を見てください。"
 
 
-@op("pp_weblogin_start", "🔑 連携用にウェブもログイン", "paypay", "change",
+@op("pp_weblogin_start", "🔑 連携用にウェブもログイン", "paypay", "change", vps_auth=True,
     args=(Arg("phone", "PayPay の電話番号", max_len=13), Arg("password", "PayPay のパスワード（保存しません）", max_len=256)))
 async def _pp_weblogin_start(bot, a):
     from discord_free import paypay_login
@@ -1185,7 +1185,7 @@ async def _pp_weblogin_start(bot, a):
     return web_login_text(state), {"state": state}
 
 
-@op("pp_weblogin_otp", "📩 数字コードを入れる", "paypay", "change",
+@op("pp_weblogin_otp", "📩 数字コードを入れる", "paypay", "change", vps_auth=True,
     args=(Arg("code", "SMS に届いた数字コード", max_len=10),))
 async def _pp_weblogin_otp(bot, a):
     from discord_free import paypay_login

@@ -940,15 +940,19 @@ async def opa_authorize(api_key: str, scopes, request_token: str = "") -> dict:
                     if base:
                         from urllib.parse import urlencode
                         redirect = base + (("?" + urlencode(params)) if params else "")
-                # ④ 戻り先をたどって、相手に知らせる（本文は読まない・失敗してもよい）
-                if redirect:
-                    try:
-                        async with session.get(redirect, allow_redirects=True) as rr:
-                            await rr.read()
-                    except (aiohttp.ClientError, asyncio.TimeoutError):
-                        pass
     except (aiohttp.ClientError, asyncio.TimeoutError):
         raise PayPayError("opa_network", "PayPay との通信でエラーが発生しました。少し待ってからお試しください。") from None
+    # ④ 戻り先をたどって、相手に知らせる（本文は読まない・失敗してもよい）。
+    # **必ず別の、認証ヘッダーも Cookie も無いセッションで**行う。お店のセッションのまま行くと、Authorization・X-USER-TOKEN
+    # （お店の PayPay を動かせるトークン）や PayPay の Cookie を、相手（連携先）のサーバーに渡してしまう（2026-12-06 レビューで発見・修正）。
+    if redirect:
+        try:
+            async with _session(timeout=aiohttp.ClientTimeout(total=20),
+                                headers={"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)"}) as plain:
+                async with plain.get(redirect, allow_redirects=True) as rr:
+                    await rr.read()
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            pass
     if (dec_code == "SUCCESS") or (dec_code is None and grant_ok):
         return {"ok": True, "code": dec_code or "SUCCESS", "data": data, "redirect": redirect,
                 "notified": bool(redirect), "decided": dec_code == "SUCCESS", "granted": grant_ok}
@@ -2487,7 +2491,15 @@ PCT_LABEL = {"kuji10": "くじのクーポン", "kuji5": "くじのクーポン"
 UNLIMITED_DAYS = 36500                                          # 「無制限」の期間チケット（100年）
 
 
+_COUPON_ISSUE_LOCK = threading.Lock()   # 同じ発行元から同時に2回呼ばれても、確認と追加の間に割り込ませない（二重発行を防ぐ）
+
+
 def coupon_issue_kind(kind: str, days: int, issued_order: str, note: str = "") -> tuple[str, float]:
+    with _COUPON_ISSUE_LOCK:
+        return _coupon_issue_kind(kind, days, issued_order, note)
+
+
+def _coupon_issue_kind(kind: str, days: int, issued_order: str, note: str = "") -> tuple[str, float]:
     """購入（チケット・支援BOX）で発行するクーポン。同じ注文からは同じコードを返す（二重発行しない）。
     戻り値は (コード, 有効期限のUNIX時刻)。"""
     if kind not in COUPON_PREFIX:

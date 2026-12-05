@@ -116,6 +116,7 @@ class Rewards(unittest.TestCase):
                             free=SimpleNamespace(recent_orders=lambda uid, n: orders.get(uid, []),
                                                  A=SimpleNamespace(paypay_gateway=G)))
         b.invite_reward_tick = lambda: B.FreeBot.invite_reward_tick(b)
+        b._invite_reward_tick = lambda: B.FreeBot._invite_reward_tick(b)
         return b
 
     def test_coupon_kind_is_10pct_without_minimum(self):
@@ -142,6 +143,18 @@ class Rewards(unittest.TestCase):
             self.assertEqual(asyncio.run(b.invite_reward_tick()), 1)
         self.assertIsNone(b.invites.link_of(OTHER)["coupons"].get("by"))
         self.assertTrue(b.invites.link_of(OTHER)["coupons"]["new"])
+
+    def test_concurrent_ticks_reward_once(self):
+        """見張り・クリック・手動から同時に呼ばれても、報酬（DM・クーポン）は1回だけ（2026-12-06 レビュー）。"""
+        orders = {NEW: [{"state": "done", "amount": 300, "created": time.time()}]}
+        b = self._bot(orders)
+        b.invites.link_manual(NEW, INVITER)
+
+        async def both():
+            return await asyncio.gather(b.invite_reward_tick(), b.invite_reward_tick(), b.invite_reward_tick())
+        got = asyncio.run(both())
+        self.assertEqual(sum(got), 1)                                          # 渡したのは1回
+        self.assertEqual(b.dm.await_count, 2)                                  # 入った人と招待した人に1通ずつ
 
     def test_panel_and_registry(self):
         from discord_free import bot as B
