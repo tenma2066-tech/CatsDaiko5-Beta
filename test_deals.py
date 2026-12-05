@@ -16,7 +16,7 @@ class Base(unittest.TestCase):
         self.p = [patch.dict(os.environ, {"PAYPAY_DATA_DIR": self.tmp.name, "MAC_LINK_TOKEN": "m" * 40,
                                           "PAYPAY_ENCRYPTION_KEY": Fernet.generate_key().decode()}),
                   patch.object(deals, "_FILE", os.path.join(self.tmp.name, "deals.json")),
-                  patch.object(A, "ADMIN_PASSWORD", "pass-1234")]
+                  patch.object(A, "ADMIN_PASSWORD", "pass-1234"), patch.dict(A._hits, {}, clear=True)]
         for x in self.p:
             x.start()
 
@@ -101,6 +101,13 @@ class Web(Base):
         self.assertIn("送信しました", r.get_data(as_text=True))
         self.assertNotIn("SELLERCODE", r.get_data(as_text=True))                    # 相手にコードは返さない
         self.assertEqual(deals.owner_view(d["id"])["state"], "ready")
+
+    def test_seller_page_rate_limited(self):
+        d = deals.create()
+        c = A.app.test_client()
+        codes = [c.get(f"/deal/{d['id']}?k=wrong").status_code for _ in range(31)]
+        self.assertEqual(codes[:30], [404] * 30)                                  # 鍵まちがいは 404
+        self.assertEqual(codes[30], 429)                                          # 30回を超えたら止める
 
     def test_admin_create_and_reveal(self):
         c, csrf = self._login()

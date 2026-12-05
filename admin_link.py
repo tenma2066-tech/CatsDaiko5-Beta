@@ -23,6 +23,7 @@ CMD_TTL = 600          # これだけ ack が無ければ「届かなかった�
 KEEP = 100             # 覚えておく操作の数（古いものから消す）
 MAC_ALIVE = 180        # これより heartbeat が来なければ「Mac とつながっていない」
 TEXT_MAX = 6000
+RESULT_TTL = 1800      # 結果の本文を画面に出しておく長さ（30分）。過ぎたら本文を消す（秘密を長く残さない・2026-12-06）
 _lock = threading.RLock()
 
 
@@ -90,7 +91,7 @@ def receive(payload: dict, now: float | None = None) -> dict:
         for cid in payload.get("ack") or []:
             x = by_id.get(str(cid))
             if x and x.get("status") == "queued":
-                x.update(status="running", acked=now, pin="", code="")   # 秘密はここで消す
+                x.update(status="running", acked=now, pin="", code="", args={})   # 秘密（暗証番号・6桁・引数）はここで消す
         got = []
         for r in payload.get("results") or []:
             if not isinstance(r, dict):
@@ -104,11 +105,24 @@ def receive(payload: dict, now: float | None = None) -> dict:
         for x in cmds:
             if x.get("status") == "queued":
                 if now - float(x.get("ts") or 0) > CMD_TTL:
-                    x.update(status="lost", pin="", code="", result="Mac に届きませんでした（10分たっても受け取りがありません）。")
+                    x.update(status="lost", pin="", code="", args={},
+                             result="Mac に届きませんでした（10分たっても受け取りがありません）。")
                     continue
                 out.append({k: x[k] for k in ("id", "op", "args", "ts", "pin", "code", "sig")})
+        _expire_results(cmds, now)
         _write("cmds.json", cmds[-KEEP:])
     return {"commands": out[:20], "results_ok": got}
+
+
+def _expire_results(cmds: list, now: float) -> None:
+    """届けたあとの操作は引数（秘密を含みうる）を必ず消す。終わってから RESULT_TTL を過ぎたら結果の本文も消す（題名・成否は残す）。
+    以前の版で残っていた古い記録も、次の heartbeat でここを通って消える。"""
+    for x in cmds:
+        if x.get("status") != "queued" and (x.get("args") or x.get("pin") or x.get("code")):
+            x.update(args={}, pin="", code="")
+        if x.get("status") in ("done", "lost") and now - float(x.get("done_at") or x.get("ts") or 0) > RESULT_TTL \
+                and x.get("result") not in ("", None, "（表示期限切れ）"):
+            x["result"] = "（表示期限切れ）"
 
 
 # ---------------------------------------------------------------- 画面から
@@ -154,7 +168,8 @@ def enqueue(op: str, args: dict, pin: str = "", code: str = "", now: float | Non
     return cmd["id"], ""
 
 
-SECRET_ARGS = {"password", "trans_cd", "passcode", "phone", "link"}
+SECRET_ARGS = {"password", "trans_cd", "passcode", "phone", "link",
+               "request_token", "email", "url", "code", "otp", "token", "api_key"}   # 画面の履歴で伏せる（2026-12-06 追加）
 
 
 def _shown(o: dict, args: dict) -> str:

@@ -80,7 +80,7 @@ details .in{padding:0 10px 10px}
 {% for a in o.args %}<label>{{ a.label }}{% if not a.required %}（任意）{% endif %}</label>
 {% if a.kind == "choice" %}<select name="arg_{{ a.name }}">{% if not a.required %}<option value="">（変えない）</option>{% endif %}{% for c in a.choices %}<option value="{{ c[0] }}">{{ c[1] }}</option>{% endfor %}</select>
 {% elif a.kind == "int" %}<input name="arg_{{ a.name }}" inputmode="numeric" {% if a.required %}required{% endif %}>
-{% elif a.name in ("password",) %}<input name="arg_{{ a.name }}" type="password" autocomplete="off" {% if a.required %}required{% endif %}>
+{% elif a.secret or a.name in ("password", "passcode", "trans_cd") %}<input name="arg_{{ a.name }}" type="password" autocomplete="off" {% if a.required %}required{% endif %}>
 {% else %}<input name="arg_{{ a.name }}" autocomplete="off" {% if a.required %}required{% endif %}>{% endif %}{% endfor %}
 {% if o.auth %}<label>遠隔操作の暗証番号</label><input name="pin" type="password" autocomplete="off" required>
 <label>iPhone の6桁</label><input name="code" inputmode="numeric" maxlength="7" autocomplete="one-time-code" required>{% endif %}

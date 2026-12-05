@@ -89,6 +89,11 @@ def deals_void(did):
 # ---------------------------------------------------------------- 相手（公開・鍵つき）
 @bp.route("/deal/<did>", methods=["GET", "POST"])
 def deal_seller(did):
+    A = _A()
+    ip = A._client_ip()
+    if not A._rate_ok("deal:" + ip, 30, 600):   # 総当たり対策：同じIPから10分に30回まで（鍵は128bitで推測不能だが念のため）
+        return render_template_string(SELLER_HTML, shop=site_config.SHOP_NAME, bad=True, v=None, did=did, key="",
+                                      msg=""), 429
     key = request.values.get("k", "")
     v = deals.seller_view(did, key)
     if not v:

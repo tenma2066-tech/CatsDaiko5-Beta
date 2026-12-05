@@ -1,4 +1,5 @@
 """VPS の新しい管理画面（admin_v2.py）と、Mac とのやり取り（admin_link.py）のテスト。"""
+import json
 import os
 import re
 import tempfile
@@ -84,6 +85,37 @@ class Link(Base):
         old, _ = L.enqueue("sales", {}, now=time.time() - L.CMD_TTL - 5)
         L.receive({})
         self.assertEqual(L.command(old)["status"], "lost")                        # 10分届かなければ取り消し
+
+    def test_secret_args_cleared_and_results_expire(self):
+        """届けたあとは引数（パスワード等）を消す。結果の本文は30分で消す。以前の版の古い記録も消える（2026-12-06）。"""
+        self._mac_sends()
+        cid, _ = L.enqueue("pp_login_start", {"password": "himitsu"}, pin="1", code="2")
+        out = L.receive({})["commands"]
+        self.assertEqual(out[0]["args"], {"password": "himitsu"})               # 届けるまでは送る
+        L.receive({"ack": [cid]})
+        raw = [x for x in L._read("cmds.json", []) if x["id"] == cid][0]
+        self.assertEqual(raw["args"], {})                                        # 受け取られたら引数も消す
+        self.assertNotIn("himitsu", json.dumps(L._read("cmds.json", []), ensure_ascii=False))
+        L.receive({"results": [{"id": cid, "ok": True, "title": "ログイン", "text": "秘密っぽい結果"}]})
+        self.assertEqual(L.command(cid)["result"], "秘密っぽい結果")
+        L.receive({}, now=time.time() + L.RESULT_TTL + 5)
+        self.assertEqual(L.command(cid)["result"], "（表示期限切れ）")            # 30分で本文を消す
+        self.assertEqual(L.command(cid)["ok"], True)                              # 成否は残す
+        # 以前の版で残っていた古い記録（running なのに args が残っている）も消える
+        cmds = L._read("cmds.json", [])
+        cmds.append({"id": "old1", "op": "pp_login_start", "args": {"password": "oldpw"}, "status": "running", "ts": 1.0,
+                     "pin": "9", "code": "9", "label": "x", "shown": ""})
+        L._write("cmds.json", cmds)
+        L.receive({})
+        self.assertNotIn("oldpw", json.dumps(L._read("cmds.json", []), ensure_ascii=False))
+
+    def test_shown_masks_new_secret_args(self):
+        o = {"args": [{"name": "request_token", "label": "連携トークン"}, {"name": "email", "label": "メール"},
+                      {"name": "code", "label": "数字コード"}, {"name": "yen", "label": "金額"}]}
+        shown = L._shown(o, {"request_token": "eyJSECRET", "email": "a@b.co", "code": "1234", "yen": "300"})
+        for secret in ("eyJSECRET", "a@b.co", "1234"):
+            self.assertNotIn(secret, shown)
+        self.assertIn("300", shown)
 
     def test_mac_watch_passes_admin_through(self):
         self._mac_sends()
