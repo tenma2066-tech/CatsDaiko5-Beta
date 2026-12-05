@@ -51,7 +51,7 @@ details .in{padding:0 10px 10px}
 {% else %}<span class="ng">🔴 Mac のボットから連絡がありません</span><div class="sub">最後の連絡：{{ when(mac.seen) }}。Mac が止まっている間は、操作は届きません（10分で取り消し）。</div>{% endif %}
 <div class="sub">売上の更新：{{ when(sales.at) }}（5分ごと）</div>
 </div>
-<nav class="tabs">{% for k, v in tabs %}<a href="{{ base }}?tab={{ k }}" class="{{ 'on' if tab == k }}">{{ v }}</a>{% endfor %}<a href="{{ base }}/term">🖥 ターミナル</a></nav>
+<nav class="tabs">{% for k, v in tabs %}<a href="{{ base }}?tab={{ k }}" class="{{ 'on' if tab == k }}">{{ v }}</a>{% endfor %}<a href="{{ base }}/term">🖥 ターミナル</a><a href="{{ base }}/deals">🤝 取引</a></nav>
 
 {% if tab == "sales" %}
 <div class="card"><h2>💰 売上</h2>

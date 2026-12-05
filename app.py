@@ -2044,6 +2044,24 @@ def mac_term():
     return jsonify(term_link.mac_exchange(data if isinstance(data, dict) else {}))
 
 
+@app.post("/api/mac/deals")
+def mac_deals():
+    """Discord の「🛟 緊急用」から、取引（相手の入力）を見る・コードを受け取る（deals.py）。X-Mac-Token 認証。
+    body: {"action":"list"} → 最近の取引（コードは含めない）／{"action":"reveal","id":...} → 払った扱いにしてコードを返す。"""
+    bad = _mac_auth()
+    if bad:
+        return bad
+    import deals
+    data = request.get_json(silent=True) or {}
+    act = str(data.get("action") or "list")
+    if act == "reveal":
+        try:
+            return jsonify(ok=True, deal=deals.mark_paid(str(data.get("id") or "")))
+        except ValueError as exc:
+            return jsonify(ok=False, error=str(exc)), 400
+    return jsonify(ok=True, deals=deals.listing(int(data.get("limit") or 20)))
+
+
 @app.post("/api/mac/backup")
 def mac_backup():
     bad = _mac_auth()
@@ -4799,6 +4817,10 @@ BOX_HTML = _template("box.html")           # 意見・質問箱
 # 管理画面（/admin。売上表と、Discord と同じ操作。Mac のボットに heartbeat で頼む）。
 from admin_v2 import bp as _admin_v2_bp  # noqa: E402
 app.register_blueprint(_admin_v2_bp)
+
+# 🤝 取引ページ（相手がコードと価格を専用リンクで入れ、自分が相手の PayPay に払ったらコードが出る。deals.py / deals_web.py）
+from deals_web import bp as _deals_bp  # noqa: E402
+app.register_blueprint(_deals_bp)
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", "10000")))

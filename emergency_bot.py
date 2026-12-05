@@ -173,6 +173,7 @@ class EmergencyBot(discord.Client):
         ("🔓 書き込みを戻す", "emg:unlock", discord.ButtonStyle.secondary, 2),
         ("🔇 タイムアウト", "emg:timeout", discord.ButtonStyle.danger, 3),
         ("🚫 BAN", "emg:ban", discord.ButtonStyle.danger, 3),
+        ("🤝 取引（相手の入力）", "emg:deals", discord.ButtonStyle.primary, 4),
     )
 
     def admin_view(self) -> discord.ui.View:
@@ -187,6 +188,8 @@ class EmergencyBot(discord.Client):
         await self.tell_owners(f"🧰 緊急用ボットで操作：{what}（<@{ia.user.id}>）")
 
     async def admin_action(self, ia: discord.Interaction, cid: str):
+        if cid == "emg:deals" or cid.startswith("emg:deal:paid:"):   # 🤝 取引（相手の入力。VPS ローカルで読める）
+            return await self.deals_action(ia, cid)
         if cid == "emg:menu":   # 🛟 パネルの「🧰 操作メニュー」
             return await ia.response.send_message(self.admin_text(), view=self.admin_view(), ephemeral=True)
         if cid in MODALS:
@@ -221,6 +224,33 @@ class EmergencyBot(discord.Client):
                 except discord.HTTPException:
                     pass
             return await ia.followup.send(f"🔴 対応状況の表示 {n}件を「対応できません」にしました（Mac が戻ると元に戻ります）。", ephemeral=True)
+
+    async def deals_action(self, ia: discord.Interaction, cid: str):
+        """🤝 取引（相手の入力）。一覧 → 「払った」でコード表示（VPS のローカルの deals を読む）。"""
+        import deals
+        if cid.startswith("emg:deal:paid:"):
+            did = cid.split(":", 3)[3]
+            try:
+                d = deals.mark_paid(did)
+            except ValueError as exc:
+                return await ia.response.send_message(f"⚠️ {exc}", ephemeral=True)
+            return await ia.response.send_message(
+                f"✅ **コードを受け取りました**（{int(d.get('price') or 0):,}円）\n```\n{d.get('code') or ''}\n```\n-# 相手に払った扱いにしました。",
+                ephemeral=True)
+        rows = deals.listing(12)
+        if not rows:
+            return await ia.response.send_message("🤝 いま取引はありません。", ephemeral=True)
+        lines, view = ["🤝 **取引（相手の入力）**（新しい順）"], discord.ui.View(timeout=900)
+        for r in rows:
+            when = time.strftime("%m/%d %H:%M", time.localtime(float(r.get("created") or 0)))
+            lines.append(f"・{r.get('state_ja') or r.get('state')}｜{int(r.get('price') or 0):,}円｜`{when}`"
+                         + (f"｜{str(r.get('note'))[:30]}" if r.get("note") else "")
+                         + (f"\n　受け取り先：{str(r.get('pay_to'))[:80]}" if r.get("pay_to") else ""))
+            if r.get("state") in ("ready", "done") and len(view.children) < 5:
+                view.add_item(discord.ui.Button(label=f"🔑 {int(r.get('price') or 0):,}円のコード", custom_id=f"emg:deal:paid:{r['id']}"))
+        await ia.response.send_message("\n".join(lines)[:1900], ephemeral=True,
+                                       view=view if view.children else None,
+                                       allowed_mentions=discord.AllowedMentions.none())
 
     # ---- 管理者の基本操作
     async def admin_modal(self, ia: discord.Interaction, cid: str, vals: dict):
