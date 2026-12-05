@@ -1877,6 +1877,7 @@ class PPOpsView(discord.ui.View):
                                       ("👤 PayPay ID に送金", self._send, discord.ButtonStyle.primary, 0),
                                       ("🏦 出金（PayPay銀行）", self._payout, discord.ButtonStyle.primary, 1),
                                       ("↩️ 送金リンクの取消・保留解除", self._cancel, discord.ButtonStyle.secondary, 1),
+                                      ("🔎 送金リンクの状態", self._link_status, discord.ButtonStyle.secondary, 1),
                                       ("📥 もらったリンクを受け取る", self._accept, discord.ButtonStyle.success, 2),
                                       ("🧾 明細", self._history, discord.ButtonStyle.secondary, 2),
                                       ("📢 お知らせ", self._notices, discord.ButtonStyle.secondary, 2),
@@ -1915,6 +1916,9 @@ class PPOpsView(discord.ui.View):
 
     async def _cancel(self, ia):
         await ia.response.send_modal(LinkModal("cancel"))
+
+    async def _link_status(self, ia):
+        await ia.response.send_modal(LinkStatusModal())
 
     async def _accept(self, ia):
         await ia.response.send_modal(LinkModal("accept"))
@@ -2044,6 +2048,13 @@ class MoneyConfirm(discord.ui.View):
     async def no(self, ia: discord.Interaction, _b):
         self.stop()
         await ia.response.edit_message(content="やめました。", view=None)
+
+
+class LinkStatusModal(discord.ui.Modal, title="送金リンクの状態を見る"):
+    url = discord.ui.TextInput(label="送金リンク（https://pay.paypay.ne.jp/…）", max_length=200)
+
+    async def on_submit(self, ia: discord.Interaction):
+        await _run_op(ia, "pp_link_status", {"url": str(self.url.value).strip()})
 
 
 class LinkModal(discord.ui.Modal):

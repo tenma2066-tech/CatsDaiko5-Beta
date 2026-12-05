@@ -656,3 +656,32 @@ class KyashLogin(unittest.IsolatedAsyncioTestCase):
         with patch.object(K, "status", return_value={"verify_waiting": False}):
             await admin._ky_login(ia)
         self.assertIsInstance(ia.response.send_modal.await_args.args[0], admin.KyLoginModal)
+
+
+class LinkStatus(unittest.IsolatedAsyncioTestCase):
+    async def test_status_detail_redacts_secrets(self):
+        from discord_free import ppops as O
+        raw = {"payload": {"pendingP2PInfo": {"orderId": "O9", "amount": 500, "isSetPasscode": True},
+                           "message": {"data": {"status": "ON_HOLD"}},
+                           "sender": {"displayName": "me"},
+                           "verificationCode": "SECRETVC", "chatId": "CHAT1",
+                           "receiver": {"externalId": "EXTSECRET", "displayName": "aimei"}}}
+        async def mget(u, p):
+            return 200, {"header": {"resultCode": "S0000"}, **raw}
+        with patch.object(O, "link_code", return_value="VC"), patch.object(O.G, "_mobile_get", side_effect=mget):
+            text = await O.link_status_detail("https://pay.paypay.ne.jp/x")
+        self.assertIn("ON_HOLD", text)
+        self.assertIn("O9", text)
+        self.assertIn("aimei", text)                       # 相手の表示名は出る
+        self.assertNotIn("SECRETVC", text)                 # 確認コードは伏せる
+        self.assertNotIn("EXTSECRET", text)                # 相手IDは伏せる
+        self.assertNotIn("CHAT1", text)                    # chatId は伏せる
+        self.assertIn("pp_link_status", opsreg.REG)
+
+    async def test_status_op_registered_and_view_button(self):
+        from discord_free import admin
+        self.assertEqual(opsreg.REG["pp_link_status"].kind, "view")
+        with patch("discord_free.ppops.limits", return_value={"once": 1, "day": 1}), \
+             patch("discord_free.ppops.scan", return_value={"on": False, "dry": True}):
+            labels = [c.label for c in admin.PPOpsView(SimpleNamespace(get=lambda k, d=None: d)).children]
+        self.assertIn("🔎 送金リンクの状態", labels)

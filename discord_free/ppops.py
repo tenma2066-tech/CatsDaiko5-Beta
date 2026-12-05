@@ -256,6 +256,46 @@ async def link_info(url: str) -> dict:
 LINK_DONE = {"COMPLETED", "COMPLETE", "RECEIVED", "CANCELED", "CANCELLED", "EXPIRED", "REJECTED", "FAILED"}
 
 
+_LINK_SECRET_KEYS = frozenset({"verificationcode", "passcode", "token", "accesstoken", "refreshtoken",
+                               "chatid", "channelurl", "senderchannelurl", "messageid", "sendermessageid",
+                               "phone", "phonenumber", "externalid", "externaluserid", "image", "profileimg"})
+
+
+def _redact(obj, prefix="", out=None, depth=0):
+    """応答を「鍵の道＝値」の行にする。秘密っぽい鍵は値を伏せる（有無だけ）。深すぎる・長い値は省く。"""
+    out = [] if out is None else out
+    if depth > 5 or len(out) > 120:
+        return out
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            key = f"{prefix}.{k}" if prefix else str(k)
+            if str(k).lower() in _LINK_SECRET_KEYS:
+                out.append(f"{key} = （伏せています：{'あり' if v else 'なし'}）")
+            else:
+                _redact(v, key, out, depth + 1)
+    elif isinstance(obj, list):
+        out.append(f"{prefix} = [{len(obj)}件]")
+        if obj:
+            _redact(obj[0], prefix + "[0]", out, depth + 1)
+    else:
+        s = str(obj)
+        out.append(f"{prefix} = {s[:60]}")
+    return out
+
+
+async def link_status_detail(url: str) -> str:
+    """送金リンクの詳しい状態（読むだけ・お金は動かない）。保留の種類・PayPay が求めている操作を見極めるための診断。
+    秘密（確認コード・パスコード・トークン・相手ID など）は値を伏せる。"""
+    info = await link_info(url)
+    raw = info.get("raw") or {}
+    payload = raw.get("payload") if isinstance(raw, dict) else {}
+    head = [f"🔎 **送金リンクの状態**（読むだけ・お金は動きません）",
+            f"状態：**{info.get('status') or '不明'}**／金額：{info.get('amount') if info.get('amount') is not None else '不明'}円"
+            f"／注文番号：`{info.get('order_id') or '—'}`／相手：{info.get('sender') or '—'}"]
+    lines = _redact(payload)
+    return "\n".join(head) + "\n```\n" + "\n".join(lines[:60]) + "\n```"
+
+
 async def link_cancel(url: str) -> dict:
     """送金リンクを取り消す＝保留（相手がまだ受け取っていない・審査保留など）を解除してお金を戻す。
     受け取り済み・取消済み・期限切れなど、終わった状態のときだけ断る（それ以外は PayPay に取り消しを頼み、不可なら PayPay が断る）。"""

@@ -724,6 +724,15 @@ async def _pp_scan_cfg(bot, a):
     return "支払いリンク：" + ("✅ オン" if sc["on"] else "⛔ オフ") + "・" + ("🧪 確認だけ" if sc["dry"] else "💰 本番（実際に払う）")
 
 
+@op("pp_link_status", "🔎 送金リンクの詳しい状態（読むだけ）", "paypay", args=(Arg("url", "送金リンク", max_len=600),))
+async def _pp_link_status(bot, a):
+    from discord_free import ppops
+    try:
+        return await ppops.link_status_detail(a["url"])
+    except ppops.OpError as exc:
+        raise Fail(exc.message) from None
+
+
 @op("pp_scan_preview", "💠 支払いリンク・請求リンクの中身を見る（払わない）", "paypay", args=(Arg("url", "支払いリンク", max_len=600),))
 async def _pp_scan_preview(bot, a):
     from discord_free import ppops
