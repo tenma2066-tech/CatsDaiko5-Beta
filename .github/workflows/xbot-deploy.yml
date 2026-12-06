@@ -2,6 +2,7 @@ name: xbot deploy
 # X 自動化ツール（xbot）を VPS に入れる / 更新する。手動でだけ動く（push では動かない）。
 # 必要なシークレット: VPS_HOST, VPS_PASSWORD, XBOT_ADMIN_PASSWORD
 # step: install = 入れる・更新する（お店には触らない） / caddy = 管理サイトのURLをCaddyに追加（reloadのみ） / status = 状態を見るだけ
+#       export = Mac に移すための書き出し（VPS の xbot は止まる） / start = VPS で動かし直す / retire = VPS の xbot を止めたままにする
 # 手動実行（workflow_dispatch）は main にないと使えないため、xbot/deploy/run.txt を書き換えて push したときにも動く。
 #   run.txt の中身: 1行目 = step（install / caddy / status）、2行目 = domain（caddy のとき）
 on:
@@ -74,5 +75,33 @@ jobs:
               $SSH "cat > /tmp/dm_lab.py" < xbot/lab/dm_lab.py
               $SSH "bash /tmp/xbot-lab.sh /tmp/dm_lab.py $N $M < /dev/null; rm -f /tmp/xbot-lab.sh /tmp/dm_lab.py"
               ;;
-            *) echo "step は install / caddy / status / probe / dmcheck / lab"; exit 1;;
+            export)
+              # Mac に移す：VPS の xbot を止め、予約・ルール・記録・画像・Cookie を Mac の公開鍵で暗号化して受け取る（2026-12-06）
+              # 開けるのは Mac の秘密鍵だけ。ログには件数と大きさしか出さない。成果物は1日で消える（Mac が受け取ったら消す）
+              $SSH "cat > /tmp/xbot-pub.pem" < xbot/deploy/migrate_pub.pem
+              $SSH "cat > /tmp/xbot-export.sh" < xbot/deploy/export.sh
+              $SSH "bash /tmp/xbot-export.sh /tmp/xbot-pub.pem < /dev/null; rc=\$?; rm -f /tmp/xbot-export.sh /tmp/xbot-pub.pem; exit \$rc"
+              mkdir -p xbot-export
+              $SSH "cat /tmp/xbot-export/data.enc" > xbot-export/data.enc
+              $SSH "cat /tmp/xbot-export/key.enc" > xbot-export/key.enc
+              $SSH "rm -rf /tmp/xbot-export"
+              ls -la xbot-export | tail -n +2 | awk '{print $5, $9}'
+              ;;
+            start)
+              # 移行をやめて VPS に戻すとき
+              $SSH "systemctl start xbot-web xbot-worker; systemctl is-active xbot-web xbot-worker" || true
+              ;;
+            retire)
+              # Mac に移したあと：VPS の xbot を止めたままにする（再起動しても動かない）。データは /var/lib/xbot に残す
+              $SSH "systemctl disable --now xbot-worker xbot-web 2>&1 | tail -2; systemctl is-enabled xbot-worker xbot-web; systemctl is-active xbot-worker xbot-web" || true
+              ;;
+            *) echo "step は install / caddy / status / probe / dmcheck / lab / export / start / retire"; exit 1;;
           esac
+      - name: 書き出しを渡す（暗号化済み・1日で消える）
+        if: hashFiles('xbot-export/key.enc') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: xbot-export
+          path: xbot-export/
+          retention-days: 1
+          if-no-files-found: error
