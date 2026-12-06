@@ -2157,7 +2157,7 @@ class RemoteConsole(unittest.TestCase):
         for view in (admin.ConsoleView(False), admin.ConsoleView(True), admin.ScreenView()):
             for b in view.children:
                 self.assertIn("callback", b.__dict__, b.custom_id)                     # 処理の無いボタンを置かない
-        self.assertEqual(len(admin.ConsoleView(False).children), 4)                    # 開く・操作メニュー・暗証番号・片付け
+        self.assertEqual(len(admin.ConsoleView(False).children), 5)                    # 開く・操作メニュー・暗証番号・片付け・ロック
         for key in console_keys():
             self.assertIn("con_" + key, admin.ACTIONS)
         self.assertEqual(len(admin.OpsMenu().children[0].options), len(console_keys()))
@@ -2245,6 +2245,7 @@ class ConsoleSudo(unittest.TestCase):
         fake = SimpleNamespace(console=sess, screen=screen, console_live=lambda: True,
                                cfg=SimpleNamespace(owners={OWNER}), open_channel_ids=lambda: set())
         fake._drop_chat_invite = B.FreeBot._drop_chat_invite.__get__(fake)
+        fake.console_send = B.FreeBot.console_send.__get__(fake)
         msg = SimpleNamespace(author=SimpleNamespace(bot=False, id=OWNER), guild=object(), channel=SimpleNamespace(id=10),
                               content="my-secret-pass", delete=AsyncMock(), add_reaction=AsyncMock())
         audits = []
@@ -4085,7 +4086,7 @@ class OpsTools(unittest.TestCase):
         from discord_free import support as S
         st = S.Settings(os.path.join(tempfile.mkdtemp(), "s.json"))
         A_fake = SimpleNamespace(_drain_until=0.0)
-        fake = SimpleNamespace(settings=st, free=SimpleNamespace(A=A_fake), notify=AsyncMock())
+        fake = SimpleNamespace(settings=st, free=SimpleNamespace(A=A_fake), notify=AsyncMock(), console_live=lambda: False)
         busy = [[{"state": "started"}]]
         fake.busy_now = lambda: busy[0]
         fake.restart_pending = lambda: B.FreeBot.restart_pending(fake)
@@ -4179,7 +4180,7 @@ class SafeMacReboot(unittest.TestCase):
         from discord_free import support as S
         st = S.Settings(os.path.join(tempfile.mkdtemp(), "s.json"))
         A_fake = SimpleNamespace(_drain_until=0.0)
-        fake = SimpleNamespace(settings=st, free=SimpleNamespace(A=A_fake), notify=AsyncMock())
+        fake = SimpleNamespace(settings=st, free=SimpleNamespace(A=A_fake), notify=AsyncMock(), console_live=lambda: False)
         busy = [[{"state": "started"}]]
         fake.busy_now = lambda: busy[0]
         fake.restart_pending = lambda: B.FreeBot.restart_pending(fake)

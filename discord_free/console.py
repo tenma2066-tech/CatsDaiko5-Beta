@@ -156,6 +156,27 @@ def totp_off(settings) -> None:
     settings.set("console_totp", {})
 
 
+UNLOCK_FOR = 30 * 60   # コンソールを開くのに一度通したら、この時間は暗証番号なしで開き直せる（本人だけ）
+
+
+def unlock(settings, uid: int, now: float | None = None) -> None:
+    now = time.time() if now is None else now
+    settings.set("console_unlock", {"uid": int(uid), "until": now + UNLOCK_FOR})
+
+
+def unlocked(settings, uid: int, now: float | None = None) -> int:
+    """暗証番号なしで開き直せる残りの分（0 なら要る）。通した本人だけ。"""
+    now = time.time() if now is None else now
+    rec = settings.get("console_unlock") or {}
+    if int(rec.get("uid") or 0) != int(uid) or now >= float(rec.get("until") or 0):
+        return 0
+    return max(1, int((float(rec["until"]) - now) // 60))
+
+
+def lock(settings) -> None:
+    settings.set("console_unlock", {})
+
+
 def check_auth(settings, pin: str, code: str = "", now: float | None = None, scope: str = "") -> tuple[bool, str]:
     """暗証番号（1段目）＋認証コード（2段目。登録しているときだけ）。どちらのまちがいもロックの回数に数える。
     scope="vps"：VPS から来た分は、まちがいの回数を別に数える。"""

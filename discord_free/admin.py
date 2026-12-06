@@ -1657,15 +1657,19 @@ def console_panel_text(bot) -> str:
            else "⚠️ まだ（先に「🔑 暗証番号」）")
     live = bot.console_live()
     typing = "このチャンネルにそのまま打つ" if bot.content_intent else "画面の「⌨️ 入力」から入れる"
+    from discord_free import shell as _sh
     return ("## 🖥 Mac の遠隔操作\n"
             + ("🟢 **コンソールが開いています**（下の画面のボタンで操作）\n" if live else "⚪ コンソールは閉じています\n")
             + "**使い方**\n"
-            "1️⃣「▶️ 開く」→ 暗証番号\n"
-            f"2️⃣ {typing}（python や質問してくるプログラムにも答えられます）\n"
-            "3️⃣ 画面の下のボタン：⛔ 止める（Ctrl+C）・↩️ Enter・📄 全部の出力・⏹ 閉じる\n"
+            "1️⃣「▶️ 開く」→ 暗証番号（一度通したら30分は入れずに開き直せる・「🔒 ロック」で今すぐ要るように）\n"
+            f"2️⃣ {typing}（何行でも貼れる＝まとめて1つの台本として実行。python や質問してくるプログラムにも答えられる）\n"
+            "3️⃣ 画面には**直前のコマンドの結果だけ**（✅ 完了・❌ 終了コード・⚙️ 実行中）。"
+            "前の出力は「🖥 画面全体」、全部は「📄 全部」（ファイル）、長い結果は「⬆️ もっと前」\n"
+            "4️⃣ 「🔁 さっきの」で前に打ったコマンドを選んでもう一度。⛔ 止める（Ctrl+C）・↩️ Enter・⏹ 閉じる\n"
             "よく使う操作（ログ・ディスク・再起動など）は「🧰 操作メニュー」から選ぶだけ。\n"
-            f"-# 守り：{pin}・15分さわらないと自動で閉じる・sudo も使える（パスワードを聞かれたら、打った1行はすぐ消して記録しない）・操作は全部記録"
-            "・iPhone の自動変換（“ ” や — など）は自動で戻します")
+            f"-# 守り：{pin}・{_sh.IDLE_CLOSE // 60}分さわらないと閉じる（動いている途中は閉じない）・ボットの安全再起動は、"
+            "動いているコマンドが終わるまで待つ・sudo も使える（パスワードの1行はすぐ消して記録しない）・操作は全部記録"
+            "・打ったメッセージは自動で消える・iPhone の自動変換（“ ” や — など）は自動で戻します")
 
 
 class ConsoleView(discord.ui.View):
@@ -1680,6 +1684,7 @@ class ConsoleView(discord.ui.View):
         _btn(self, "🧰 操作メニュー", "free:adm:con:menu", "con_menu", discord.ButtonStyle.primary, row=0)
         _btn(self, "🔑 暗証番号", "free:adm:con:pin", "con_pin", row=0)
         _btn(self, "🧹 チャンネルを綺麗に", "free:adm:con:clean", "con_clean", row=1)
+        _btn(self, "🔒 ロック", "free:adm:con:lock", "con_lock", row=1)
 
 
 class ScreenView(discord.ui.View):
@@ -1690,7 +1695,10 @@ class ScreenView(discord.ui.View):
         _btn(self, "⛔ 止める", "free:adm:con:ctrlc", "con_ctrlc", discord.ButtonStyle.danger, row=0)
         _btn(self, "↩️ Enter", "free:adm:con:enter", "con_enter", row=0)
         _btn(self, "⌨️ 入力", "free:adm:con:input", "con_input", discord.ButtonStyle.primary, row=0)
-        _btn(self, "🔐 パスワード", "free:adm:con:pw", "con_pw", row=1)
+        _btn(self, "🔁 さっきの", "free:adm:con:hist", "con_hist", discord.ButtonStyle.primary, row=0)
+        _btn(self, "🔐 パスワード", "free:adm:con:pw", "con_pw", row=0)
+        _btn(self, "⬆️ もっと前", "free:adm:con:more", "con_more", row=1)
+        _btn(self, "🖥 画面全体", "free:adm:con:screen", "con_screen", row=1)
         _btn(self, "📄 全部", "free:adm:con:full", "con_full", row=1)
         _btn(self, "⏹ 閉じる", "free:adm:con:close2", "con_close", discord.ButtonStyle.danger, row=1)
 
@@ -1959,11 +1967,12 @@ class OpenModal(AuthModal):
         ok, why = self.auth(interaction)
         if not ok:
             return await _con_fail(interaction, why)
+        console.unlock(interaction.client.settings, interaction.user.id)   # 30分は暗証番号なしで開き直せる
         await interaction.client.console_open(interaction)
 
 
 class InputModal(discord.ui.Modal, title="コンソールに入力"):
-    text = discord.ui.TextInput(label="入力（複数行は1行ずつ送る。^C・^D も使える）", style=discord.TextStyle.paragraph, max_length=1500)
+    text = discord.ui.TextInput(label="入力（何行でも＝まとめて実行。^C・^D も使える）", style=discord.TextStyle.paragraph, max_length=4000)
 
     async def on_submit(self, interaction: discord.Interaction):
         await interaction.client.console_input(interaction, str(self.text.value))
@@ -1974,6 +1983,9 @@ async def _con_open(ia):
         return await _send(ia, "⚠️ 先に「🔑 暗証番号を決める」を押してください。")
     if ia.client.console_live():
         return await _send(ia, "🟢 もう開いています。このチャンネルに打つか「⌨️ 入力」からどうぞ。")
+    if console.unlocked(ia.client.settings, ia.user.id) and not console.locked_minutes(ia.client.settings):
+        console.audit(ia.user.id, "コンソールを開き直す（30分以内・暗証番号なし）")
+        return await ia.client.console_open(ia)
     await ia.response.send_modal(OpenModal(ia.client.settings))
 
 
@@ -2043,9 +2055,93 @@ async def _con_close(ia):
 
 
 ACTIONS.update({f"con_{k}": _fixed(k) for k in console.FIXED})
+def _con_owner(ia) -> bool:
+    bot = ia.client
+    return bool(bot.console_live() and ia.user.id == bot.console.owner)
+
+
+async def _con_hist(ia):
+    """🔁 さっきの：前に打ったコマンド（直近10件・メモリだけ）を選んで、もう一度送る。"""
+    if not _con_owner(ia):
+        return await _send(ia, "⚪ コンソールが開いていないか、開いた本人ではありません。")
+    hist = list(reversed(ia.client.console.history))
+    if not hist:
+        return await _send(ia, "まだ打ったコマンドがありません。")
+    sel = discord.ui.Select(placeholder="もう一度送るコマンドを選ぶ", options=[
+        discord.SelectOption(label=(h["label"] or "（空）")[:100], value=str(i)) for i, h in enumerate(hist[:25])])
+
+    async def cb(i2: discord.Interaction):
+        if not _guard(i2) or not _con_owner(i2):
+            return await i2.response.send_message(DENIED, ephemeral=True)
+        h = hist[int(sel.values[0])]
+        i2.client.console_send(i2.user.id, h["payload"])
+        await i2.response.edit_message(content=f"🔁 送りました：`{h['label'][:150].replace('`', 'ˋ')}`", view=None)
+    sel.callback = cb
+    v = discord.ui.View(timeout=300)
+    v.add_item(sel)
+    await _send(ia, "🔁 **さっきのコマンド**（新しい順）", view=v)
+
+
+class _Pager(discord.ui.View):
+    """⬆️ もっと前：直前の結果を、後ろから1画面ずつ前へ（本人にだけ見える）。"""
+
+    def __init__(self, cmd: str, parts: list[str]):
+        super().__init__(timeout=600)
+        self.cmd, self.parts, self.i = cmd, parts, min(1, len(parts) - 1)
+
+    def text(self) -> str:
+        from discord_free import shell as _sh
+        return (f"⬆️ **直前の結果**（{self.i + 1}/{len(self.parts)}・1が最後）`$ {self.cmd}`\n"
+                + _sh._fence(self.parts[self.i]))
+
+    async def _move(self, ia, d: int):
+        if not _guard(ia):
+            return await ia.response.send_message(DENIED, ephemeral=True)
+        self.i = max(0, min(len(self.parts) - 1, self.i + d))
+        await ia.response.edit_message(content=self.text(), view=self)
+
+    @discord.ui.button(label="⬆️ もっと前", style=discord.ButtonStyle.primary)
+    async def older(self, ia, _b):
+        await self._move(ia, 1)
+
+    @discord.ui.button(label="⬇️ 後ろへ", style=discord.ButtonStyle.secondary)
+    async def newer(self, ia, _b):
+        await self._move(ia, -1)
+
+
+async def _con_more(ia):
+    from discord_free import shell as _sh
+    if not ia.client.console_live():
+        return await _send(ia, "⚪ コンソールは閉じています。")
+    res = ia.client.console.last_result()
+    if res is None or not (res.get("out") or "").strip():
+        return await _send(ia, "直前の結果はまだありません（出力なし）。")
+    parts = _sh.pages(res["out"])
+    if len(parts) == 1:
+        return await _send(ia, "直前の結果は、画面に出ているぶんで全部です。")
+    pager = _Pager(str(res.get("cmd") or "").replace("`", "ˋ")[:150], parts)
+    await _send(ia, pager.text(), view=pager)
+
+
+async def _con_screen(ia):
+    """🖥 画面全体：前の出力も含めた最後の行（直前の結果だけの画面とは別）。"""
+    from discord_free import shell as _sh
+    if not ia.client.console_live():
+        return await _send(ia, "⚪ コンソールは閉じています。")
+    ia.client.console.take_into(ia.client.screen)
+    await _send(ia, _sh.Screen.render(ia.client.screen.view() or "（まだ出力はありません）"))
+
+
+async def _con_lock(ia):
+    console.lock(ia.client.settings)
+    console.audit(ia.user.id, "コンソールをロック（次は暗証番号が要る）")
+    await _send(ia, "🔒 ロックしました。次にコンソールを開くときは、暗証番号が要ります。")
+
+
 ACTIONS.update({"con_cmd": _con_cmd, "con_pin": _con_pin, "con_open": _con_open, "con_input": _con_input,
                 "con_ctrlc": _con_ctrlc, "con_close": _con_close, "con_enter": _con_enter, "con_menu": _con_menu,
-                "con_full": _con_full, "con_pw": _con_pw, "con_clean": _con_clean})
+                "con_full": _con_full, "con_pw": _con_pw, "con_clean": _con_clean, "con_hist": _con_hist,
+                "con_more": _con_more, "con_screen": _con_screen, "con_lock": _con_lock})
 
 
 # ================================================================ 💸 PayPay の操作（iPhone でログインせずに済むように。ppops.py）

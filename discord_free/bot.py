@@ -1776,26 +1776,37 @@ class FreeBot(discord.Client):
         self.screen = shell.Screen()
         admin.console.audit(ia.user.id, "コンソールを開いた")
         await self.notify(f"🖥 **遠隔操作のコンソールが開かれました**（<@{ia.user.id}>）")
-        self.screen.message = await ia.channel.send(shell.Screen.render("（コンソールを開きました。ここに打ってください）"),
-                                                    view=admin.ScreenView())
+        self.screen.shown = shell.result_message(None)
+        self.screen.message = await ia.channel.send(self.screen.shown, view=admin.ScreenView())
         self._console_task = asyncio.create_task(self.console_pump())
-        how = "このチャンネルにそのまま打ってください" if self.content_intent else "「⌨️ 入力」ボタンから入れてください"
-        await ia.followup.send(f"🟢 コンソールを開きました。{how}（`^C` で中断・15分さわらないと自動で閉じます）。", ephemeral=True)
+        how = "このチャンネルにそのまま打ってください（何行でも貼れます）" if self.content_intent else "「⌨️ 入力」ボタンから入れてください"
+        await ia.followup.send(f"🟢 コンソールを開きました。{how}。画面には直前のコマンドの結果だけ出ます"
+                               f"（`^C` で中断・{shell.IDLE_CLOSE // 60}分さわらないと閉じます。動いている途中は閉じません）。", ephemeral=True)
         await self.refresh_panels({"console"})
 
     async def console_input(self, ia: discord.Interaction, text: str) -> None:
         if not self.console_live() or ia.user.id != self.console.owner:
             return await admin._send(ia, "⚪ コンソールが開いていないか、開いた本人ではありません。")
+        self.console_send(ia.user.id, text)
+        await ia.response.defer()   # 返事のメッセージは出さない（画面がそのまま動く）
+
+    def console_send(self, uid: int, text: str) -> str:
+        """コンソールへの入力（チャンネルに打った・⌨️ 入力・🔁 さっきの、で共通）。戻り値 "password"／"script"／"line"。
+        パスワードを聞かれている → その1行はパスワード（記録しない）。何行も → 1つの台本にしてまとめて実行。"""
         self.console.take_into(self.screen)
         if shell.asks_password(self.screen.transcript):   # sudo などのパスワードを聞かれている → 記録に残さない
             self.console.write(text.strip("\n") + "\n")
-            admin.console.audit(ia.user.id, "パスワードを入力（中身は記録しない）")
-            return await ia.response.defer()
-        lines = text.split("\n") if text.strip() not in shell.SPECIAL else [text]
-        for line in lines:
-            self.console.write(shell.to_input(line))
-        admin.console.audit(ia.user.id, f"入力（{len(text)}文字・中身は記録しない）" if text.strip() else "入力（Enter）")
-        await ia.response.defer()   # 返事のメッセージは出さない（画面がそのまま動く）
+            admin.console.audit(uid, "パスワードを入力（中身は記録しない）")
+            return "password"
+        t = text.strip("\n")
+        if "\n" in t and t.strip() not in shell.SPECIAL:
+            self.console.send_script(t)
+            kind = "script"
+        else:
+            self.console.send(t)
+            kind = "line"
+        admin.console.audit(uid, f"入力（{len(text)}文字・中身は記録しない）" if text.strip() else "入力（Enter）")
+        return kind
 
     async def console_pump(self) -> None:
         """出力を画面に書き足す。終わった・15分さわらない → 閉じる。"""
@@ -1805,13 +1816,16 @@ class FreeBot(discord.Client):
             if sess is None:
                 break
             out = sess.take()
-            if out or self.screen.dirty:
-                text = self.screen.feed(out) if out else self.screen.view()
-                self.screen.dirty = False
+            if out:
+                self.screen.feed(out)
+            self.screen.dirty = False
+            res = sess.last_result()
+            text = shell.result_message(res, waiting_pw=shell.asks_password(self.screen.transcript))
+            if text != self.screen.shown or self.screen.message is None or self.screen.pushed_down:   # 変わったときだけ書き換える
                 try:
                     ch = self.get_channel(sess.channel_id) or await self.fetch_channel(sess.channel_id)
                     if self.screen.message is None or self.screen.pushed_down:
-                        old, self.screen.message = self.screen.message, await ch.send(shell.Screen.render(text), view=admin.ScreenView())
+                        old, self.screen.message = self.screen.message, await ch.send(text, view=admin.ScreenView())
                         self.screen.pushed_down = False
                         if old is not None:   # 古い画面は消す（いつも一番下に1つだけ。iPhone でスクロールしなくて済む）
                             try:
@@ -1819,13 +1833,16 @@ class FreeBot(discord.Client):
                             except discord.HTTPException:
                                 pass
                     else:
-                        await self.screen.message.edit(content=shell.Screen.render(text))
+                        await self.screen.message.edit(content=text)
+                    self.screen.shown = text
+                except discord.NotFound:   # 画面のメッセージが消された → 次の回で一番下に出し直す
+                    self.screen.message = None
                 except discord.HTTPException:
                     log.exception("free: console screen failed")
             if not sess.alive():
                 await self.console_close("シェルが終わりました")
             elif sess.idle():
-                await self.console_close("15分さわらなかったので自動で閉じました")
+                await self.console_close("しばらく何も起きなかったので自動で閉じました")
 
     async def console_close(self, why: str) -> None:
         sess, self.console = self.console, None
@@ -1835,7 +1852,7 @@ class FreeBot(discord.Client):
         admin.console.audit(sess.owner, "コンソールを閉じた：" + why)
         try:
             if self.screen.message is not None:   # 画面は残すが、ボタンは外す
-                await self.screen.message.edit(content=shell.Screen.render(self.screen.view(), live=False), view=None)
+                await self.screen.message.edit(content=shell.result_message(sess.last_result(), live=False), view=None)
             ch = self.get_channel(sess.channel_id) or await self.fetch_channel(sess.channel_id)
             await ch.send(f"⏹ コンソールを閉じました（{why}）。")
         except discord.HTTPException:
@@ -2119,10 +2136,13 @@ class FreeBot(discord.Client):
             return
         self.free.A._drain_until = max(self.free.A._drain_until, time.time() + 300)   # 待っているあいだ、新しい実行は始めない
         busy = await asyncio.to_thread(self.busy_now)
-        if busy:
+        con = self.console_live() and self.console.running()   # コンソールでコマンドが動いている → 終わるまで待つ（再起動で切らない）
+        if busy or con:
             if time.time() - float(p.get("at") or 0) > ops.RESTART_WARN_AFTER and not p.get("warned"):
                 self.settings.set("restart_pending", {**p, "warned": True})
-                await self.notify(f"⏳ 再起動を予約していますが、実行中の注文 {len(busy)}件が終わりません。終わるまで待ちます"
+                what = "・".join(x for x in ((f"実行中の注文 {len(busy)}件" if busy else ""),
+                                             ("コンソールで動いているコマンド" if con else "")) if x)
+                await self.notify(f"⏳ 再起動を予約していますが、{what}が終わりません。終わるまで待ちます"
                                   "（やめるときは管理パネル「✖ 再起動の予約をやめる」）。")
             return
         self.settings.set("restart_pending", {"done_at": time.time(), "by": p.get("by")})
@@ -4086,22 +4106,11 @@ class FreeBot(discord.Client):
             return
         if (self.console_live() and message.channel.id == self.console.channel_id and message.author.id == self.console.owner
                 and message.content):
-            self.console.take_into(self.screen)                    # まだ画面に出していない出力も見て、パスワードを聞かれているか判断
-            if shell.asks_password(self.screen.transcript):      # sudo などのパスワード → そのまま渡し、メッセージはすぐ消す・記録しない
-                self.console.write(message.content.strip("\n") + "\n")
-                try:
-                    await message.delete()
-                except discord.HTTPException:
-                    pass
-                admin.console.audit(message.author.id, "パスワードを入力（中身は記録しない）")
-                return
-            self.console.write(shell.to_input(message.content))   # コンソールのチャンネルに打った文字 → シェルへ
-            self.screen.pushed_down = True                          # 画面を一番下に出し直す（打った文字の下に結果が来る）
-            admin.console.audit(message.author.id, f"入力（{len(message.content)}文字・中身は記録しない）")
-            try:
-                await message.add_reaction("⌨️")
+            self.console_send(message.author.id, message.content)   # パスワード・何行もの貼り付けの判断もここ
+            try:   # 打ったメッセージは消す（打った内容は画面の「$ …」に出る。チャンネルが散らからない・画面がいつも一番下）
+                await message.delete()
             except discord.HTTPException:
-                pass
+                self.screen.pushed_down = True   # 消せなかった → 画面を一番下に出し直す
             return
         ai = getattr(self, "ai_store", None)
         t = ai.thread(message.channel.id) if ai else None
