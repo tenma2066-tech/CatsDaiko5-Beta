@@ -141,6 +141,8 @@ class InfoView(discord.ui.View):
         _btn(self, "💳 Kyash に接続（ログイン）", "free:adm:ky:login", "ky_login", discord.ButtonStyle.secondary, row=3)
         _btn(self, "💳 Kyash の接続状態", "free:adm:ky:status", "ky_status", discord.ButtonStyle.secondary, row=3)
         _btn(self, "📢 お知らせを書く", "free:adm:news:add", "news_add", discord.ButtonStyle.success, row=2)
+        _btn(self, "🤖 管理AI（Sonnet 5.5）", "free:adm:aiadm:sonnet", "aiadm_sonnet", discord.ButtonStyle.primary, row=4)
+        _btn(self, "🧠 管理AI（Opus 5.5）", "free:adm:aiadm:opus", "aiadm_opus", discord.ButtonStyle.primary, row=4)
         _btn(self, "🗑 お知らせを消す", "free:adm:news:del", "news_del", row=2)
 
 
@@ -1264,6 +1266,17 @@ async def _vps_admin(ia):
 
 
 ACTIONS["vps_admin"] = _vps_admin
+
+
+async def _aiadm_sonnet(ia):
+    await ia.client.admin_ai_open(ia, "sonnet")
+
+
+async def _aiadm_opus(ia):
+    await ia.client.admin_ai_open(ia, "opus")
+
+
+ACTIONS.update({"aiadm_sonnet": _aiadm_sonnet, "aiadm_opus": _aiadm_opus})
 
 
 # ---- 📈 日報・🤖 AIの原価・🎰 くじの履歴・🛟 安全に再起動（2026-12-01）

@@ -293,10 +293,10 @@ def file_block(name: str, content_type: str | None, data: bytes) -> tuple[dict |
 
 
 # ---------------------------------------------------------------- AI に聞く
-def make_client():
+def make_client(timeout: float = API_TIMEOUT):
     ws = os.environ.get("ANTHROPIC_WORKSPACE_ID", "").strip()
     extra = {"default_headers": {"anthropic-workspace-id": ws}} if ws else {}
-    return anthropic.Anthropic(timeout=API_TIMEOUT, max_retries=1, **extra)
+    return anthropic.Anthropic(timeout=timeout, max_retries=1, **extra)
 
 
 def enabled() -> bool:

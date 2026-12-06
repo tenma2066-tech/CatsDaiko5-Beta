@@ -27,7 +27,7 @@ from discord import app_commands
 import puni_service
 import tsum_service
 import admin_ops
-from discord_free import admin, aichat, community, core, invite, kuji, mypage, ops, psp as psp_mod, machealth, maclink, promo, qa, records, recruit, shell, subadmin, support, terms, vend, vpslink, watch
+from discord_free import admin, adminai, aichat, community, core, invite, kuji, mypage, ops, psp as psp_mod, machealth, maclink, promo, qa, records, recruit, shell, subadmin, support, terms, vend, vpslink, watch
 from discord_shop.bot import load_config
 
 log = logging.getLogger("discord_free")
@@ -1414,6 +1414,72 @@ class StatusView(discord.ui.View):
         await self.bot.show_my_status(interaction)
 
 
+class AdminAIView(discord.ui.View):
+    """管理AI のスレッドの最初に出すボタン（オーナーだけ）。"""
+
+    def __init__(self, bot: "FreeBot"):
+        super().__init__(timeout=None)
+        self.bot = bot
+
+    async def _ok(self, ia) -> "adminai.Conversation | None":
+        if ia.user.id not in self.bot.cfg.owners:
+            await ia.response.send_message(DENIED, ephemeral=True)
+            return None
+        conv = self.bot.admin_ai_conv(ia.channel)
+        if conv is None:
+            await ia.response.send_message("この会話は、もう終わっています。管理パネルから開き直してください。", ephemeral=True)
+        return conv
+
+    @discord.ui.button(label="🔁 Sonnet ⇄ Opus", style=discord.ButtonStyle.primary)
+    async def switch(self, ia: discord.Interaction, _b):
+        conv = await self._ok(ia)
+        if conv is None:
+            return
+        conv.model_key = "opus" if conv.model_key == "sonnet" else "sonnet"
+        await ia.response.send_message(f"🔁 {conv.label} に切り替えました（会話は続きます）。", allowed_mentions=discord.AllowedMentions.none())
+
+    @discord.ui.button(label="🧹 会話をリセット", style=discord.ButtonStyle.secondary)
+    async def reset(self, ia: discord.Interaction, _b):
+        conv = await self._ok(ia)
+        if conv is None:
+            return
+        if conv.busy:
+            return await ia.response.send_message("⏳ いま考えています。終わってからどうぞ。", ephemeral=True)
+        conv.messages, conv.pending, conv.done, conv.decided = [], [], [], {}
+        await ia.response.send_message("🧹 会話をリセットしました（ここから新しく話します）。")
+
+    @discord.ui.button(label="⏹ 終わる", style=discord.ButtonStyle.danger)
+    async def end(self, ia: discord.Interaction, _b):
+        conv = await self._ok(ia)
+        if conv is None:
+            return
+        self.bot.admin_ai.pop(ia.channel.id, None)
+        threads = dict(self.bot.settings.get("admin_ai_threads") or {})
+        threads.pop(str(ia.channel.id), None)
+        self.bot.settings.set("admin_ai_threads", threads)
+        await ia.response.send_message(f"⏹ 管理AI を終わりました（この会話 約{conv.cost:,.1f}円）。スレッドはしばらくすると自動で閉じます。")
+        try:
+            await ia.channel.edit(archived=True)
+        except discord.HTTPException:
+            pass
+
+
+class AdminAIApproval(discord.ui.View):
+    """AI が頼んだ操作の ✅ 実行／❌ やめる（オーナーだけ）。"""
+
+    def __init__(self, bot: "FreeBot", tid: int, tool_use_id: str, op_name: str, args: dict):
+        super().__init__(timeout=3600)
+        self.bot, self.tid, self.tool_use_id, self.op_name, self.args = bot, tid, tool_use_id, op_name, args
+
+    @discord.ui.button(label="✅ 実行", style=discord.ButtonStyle.success)
+    async def yes(self, ia: discord.Interaction, _b):
+        await self.bot.admin_ai_decide(ia, self.tid, self.tool_use_id, self.op_name, self.args, True)
+
+    @discord.ui.button(label="❌ やめる", style=discord.ButtonStyle.danger)
+    async def no(self, ia: discord.Interaction, _b):
+        await self.bot.admin_ai_decide(ia, self.tid, self.tool_use_id, self.op_name, self.args, False)
+
+
 # ================================================================ ボット本体
 SETUP_LABELS = {"admin": "🛠 管理パネル（全部まとめて）", "ticket": "🎫 お問い合わせ（チケット）", "qa": "🤖 お問い合わせ（AIがすぐ答える）",
                 "ai": "💬 AIに相談（有料）", "shop": "🛒 購入（チケット・支援）", "kuji": "🎰 TNくじ", "psp": "🎌 プロスピ代行",
@@ -1467,6 +1533,7 @@ class FreeBot(discord.Client):
         self._psp_missing: set[str] = set()   # 「入金済みなのに在庫が無い」を知らせた注文（同じ注文で何度も知らせない）
         self._intro_cooldown: dict[int, float] = {}   # 自己紹介の連投よけ
         self._ai_refusals: dict[int, list[float]] = {}   # AI に回数を返した時刻（使いすぎの知らせ用）
+        self.admin_ai: dict[int, adminai.Conversation] = {}   # 🤖 管理AI：スレッド → 会話（メモリだけ）
         self._psp_announced: set[str] = set(self.settings.get("psp_announced") or [])   # プロスピの受付を二重に知らせない
         self._seen: dict[str, str] | None = None     # 見張り：注文 → 前に見た状態（None＝まだ一度も見ていない）
         self._alerted: dict[str, float] = {}          # 同じ異常を何度も知らせない（種類 → 最後に知らせた時刻）
@@ -2586,6 +2653,163 @@ class FreeBot(discord.Client):
         finally:
             getattr(self, "_watching", set()).discard(job_id)
             getattr(self, "_progress_tasks", {}).pop(job_id, None)
+
+    # ---- 🤖 管理AI（Claude で状態を見る・簡単な操作・デバッグ。くわしくは adminai.py）
+    async def admin_ai_open(self, ia: discord.Interaction, model_key: str) -> None:
+        """管理チャンネルの中にスレッドを作って、管理AI と話せるようにする（オーナーだけ・非公開のチャンネルだけ）。"""
+        if ia.user.id not in self.cfg.owners:
+            return await ia.response.send_message(DENIED, ephemeral=True)
+        if not aichat.enabled():
+            return await ia.response.send_message("⚠️ ANTHROPIC_API_KEY が設定されていないので、管理AI は使えません。", ephemeral=True)
+        await ia.response.defer(ephemeral=True, thinking=True)
+        ch = ia.channel
+        try:
+            self.ensure_private(ch, "admin_info")
+        except PanelNotPrivate as exc:
+            return await ia.followup.send(f"⚠️ 管理AI は、管理者だけのチャンネルでしか開けません（{exc}）", ephemeral=True)
+        label = adminai.MODELS[model_key][1]
+        try:
+            th = await ch.create_thread(name=f"🤖 管理AI（{label}）{time.strftime('%m/%d %H:%M')}",
+                                        type=discord.ChannelType.public_thread, auto_archive_duration=1440,
+                                        reason="TN SHOP: 管理AI")
+        except discord.HTTPException:
+            log.exception("free: admin ai thread failed")
+            return await ia.followup.send("⚠️ スレッドを作れませんでした（ボットに「スレッドの作成」の権限が要ります）。", ephemeral=True)
+        self.admin_ai[th.id] = adminai.Conversation(model_key, ia.user.id)
+        threads = dict(self.settings.get("admin_ai_threads") or {})
+        threads[str(th.id)] = {"model": model_key, "owner": ia.user.id}
+        self.settings.set("admin_ai_threads", dict(list(threads.items())[-30:]))
+        admin.console.audit(ia.user.id, f"管理AI を開いた（{label}）")
+        await th.send(f"🤖 **管理AI（{label}）**です。ボットの状態・ログ・コードを見て答えます。ここにそのまま話しかけてください。\n"
+                      "例：「いまの状態は？」「さっきのエラーの原因を調べて」「ツムツムの受付を止めて」\n"
+                      "-# 見るだけのことは AI が自分で調べます。状態を変える操作は、AI がお願いして、あなたが「✅ 実行」を押したときだけ動きます。"
+                      "お金・遠隔操作・ログインは AI にはできません。会話はボットの再起動で消えます。",
+                      view=AdminAIView(self), allowed_mentions=discord.AllowedMentions.none())
+        await ia.followup.send(f"🤖 管理AI のスレッドを作りました → {th.mention}", ephemeral=True)
+
+    def admin_ai_conv(self, channel) -> "adminai.Conversation | None":
+        """このスレッドの会話（ボットの再起動のあとは、空の会話として作り直す）。"""
+        conv = self.admin_ai.get(channel.id)
+        if conv is None:
+            rec = (self.settings.get("admin_ai_threads") or {}).get(str(channel.id))
+            if rec:
+                conv = self.admin_ai[channel.id] = adminai.Conversation(rec.get("model") or "sonnet", int(rec.get("owner") or 0))
+                conv.restarted = True
+        return conv
+
+    async def admin_ai_status(self) -> str:
+        """bot_status の道具：ボット全体の状態（秘密は入れない）。"""
+        ready = await asyncio.to_thread(self.free.pay_ready)
+        up = int(time.time() - self._started)
+        sess = self.console
+        con = ("開いている（" + ("tmux・再起動しても続く" if getattr(sess, "persistent", False) else "ボットの中") + "）") if self.console_live() else "閉じている"
+        lines = [f"動いている時間：{up // 3600}時間{up % 3600 // 60}分", f"サーバー数：{len(self.guilds)}・応答の遅れ：{round(self.latency * 1000)}ms",
+                 f"パネル：{len(list(self.panels.entries()))}枚", f"支払いの受付：{'できる' if ready else 'できない'}（PayPay {'○' if core.PAYPAY_ON else '×'}・Kyash {'○' if core.KYASH_ON else '×'}）",
+                 f"コンソール：{con}", f"再起動の予約：{'あり' if self.restart_pending() else 'なし'}",
+                 f"開いているチケット：{len(self.tickets.ids())}件", f"いまのコード：{await asyncio.to_thread(adminai.git_head)}"]
+        try:
+            lines.append("Mac・VPS：" + maclink.status_text().replace("\n", "／")[:300])
+        except Exception:  # noqa: BLE001
+            pass
+        return "\n".join(lines)
+
+    async def admin_ai_tool(self, conv, name: str, inp: dict) -> tuple[str, bool]:
+        """AI が呼んだ「見る」道具を実行する（状態を変える操作は、ここでは実行しない）。"""
+        from discord_free import opsreg
+        if name == "bot_status":
+            return await self.admin_ai_status(), False
+        if name == "list_operations":
+            return adminai.operations_text(opsreg.REG), False
+        if name == "run_view_operation":
+            view, _change = adminai.operations(opsreg.REG)
+            op = str(inp.get("name") or "")
+            if op not in view:
+                return f"「{op}」は、見るだけの操作の一覧にありません（list_operations で確かめてください）。", True
+            r = await opsreg.call(self, op, adminai.args_dict(inp.get("args")), who=conv.owner, via="discord")
+            return adminai.redact(f"{r['title']}：{r['text']}"), not r["ok"]
+        if name == "read_log":
+            return await asyncio.to_thread(adminai.read_log, int(inp.get("lines") or 50), str(inp.get("contains") or "")), False
+        if name == "read_source":
+            return await asyncio.to_thread(adminai.read_source, str(inp.get("path") or ""), int(inp.get("start_line") or 1),
+                                           int(inp.get("end_line") or 1)), False
+        if name == "search_source":
+            return await asyncio.to_thread(adminai.search_source, str(inp.get("text") or "")), False
+        return f"「{name}」という道具はありません。", True
+
+    async def admin_ai_run(self, channel, conv) -> None:
+        """会話を進めて、返事と承認のお願いをスレッドに出す。"""
+        client = await asyncio.to_thread(aichat.make_client, adminai.API_TIMEOUT)
+        try:
+            async with channel.typing():
+                res = await adminai.step(conv, client, lambda n, i: self.admin_ai_tool(conv, n, i))
+        except Exception as exc:  # noqa: BLE001  API の失敗などは、スレッドに理由の種類だけ出す（ボットは落とさない）
+            log.exception("free: admin ai failed")
+            return await channel.send(f"⚠️ 管理AI がうまく動きませんでした（{type(exc).__name__}）。少し待ってから、もう一度どうぞ。")
+        for text in res["texts"]:
+            for part in adminai.split(text):
+                await channel.send(part, allowed_mentions=discord.AllowedMentions.none())
+        from discord_free import opsreg
+        _view, change = adminai.operations(opsreg.REG)
+        for b in res["approvals"]:
+            op = change.get(str((b.input or {}).get("name") or ""))
+            if op is None:   # 頼めない操作 → 実行せずに AI へ返す
+                adminai.decide(conv, b.id, "この操作は管理AI からは頼めません（お金・ログイン・見え方などは、管理パネルから本人が行います）。", True)
+                continue
+            args = adminai.args_dict((b.input or {}).get("args"))
+            await channel.send(adminai.change_card(op, args, str((b.input or {}).get("reason") or "")),
+                               view=AdminAIApproval(self, channel.id, b.id, op.name, args),
+                               allowed_mentions=discord.AllowedMentions.none())
+        if res["approvals"] and not conv.pending:   # 全部が「頼めない操作」だった → そのまま続ける
+            return await self.admin_ai_run(channel, conv)
+        await channel.send(f"-# {conv.label}・この会話 約{conv.cost:,.1f}円", allowed_mentions=discord.AllowedMentions.none())
+
+    async def admin_ai_message(self, message) -> None:
+        conv = self.admin_ai_conv(message.channel)
+        if conv is None or message.author.id not in self.cfg.owners:
+            return
+        if conv.busy:
+            return await message.reply("⏳ いま前のお願いを考えています。終わってからもう一度どうぞ。", mention_author=False)
+        conv.busy = True
+        try:
+            if getattr(conv, "restarted", False):
+                conv.restarted = False
+                await message.channel.send("-# ボットが再起動したので、前の会話は覚えていません（ここから新しく話します）。")
+            text = message.content or ""
+            if message.attachments:
+                text += "\n（添付：" + "、".join(a.filename for a in message.attachments) + "・中身は読んでいません）"
+            adminai.add_user(conv, text)
+            admin.console.audit(message.author.id, f"管理AI に話しかけた（{len(text)}文字・中身は記録しない）")
+            await self.admin_ai_run(message.channel, conv)
+        finally:
+            conv.busy = False
+
+    async def admin_ai_decide(self, ia: discord.Interaction, tid: int, tool_use_id: str, op_name: str, args: dict, ok: bool) -> None:
+        """✅ 実行／❌ やめる：オーナーが押したときだけ、台帳で実行する。"""
+        from discord_free import opsreg
+        if ia.user.id not in self.cfg.owners:
+            return await ia.response.send_message(DENIED, ephemeral=True)
+        conv = self.admin_ai.get(tid)
+        if conv is None or not any(b.id == tool_use_id for b in conv.pending) or tool_use_id in conv.decided:
+            return await ia.response.edit_message(content=(ia.message.content if ia.message else "") + "\n**→ もう終わったお願いです**", view=None)
+        if conv.busy:
+            return await ia.response.send_message("⏳ いま考えています。少し待ってから押してください。", ephemeral=True)
+        _view, change = adminai.operations(opsreg.REG)
+        conv.busy = True
+        try:
+            if ok and op_name in change:
+                await ia.response.defer()
+                r = await opsreg.call(self, op_name, args, who=ia.user.id, via="discord")
+                text, err = adminai.redact(f"{r['title']}：{r['text']}"), not r["ok"]
+                note = ("✅ 実行しました" if r["ok"] else "⚠️ うまくいきませんでした") + f"：{str(r['text'])[:300]}"
+                await ia.message.edit(content=ia.message.content + f"\n**→ {note}**", view=None)
+            else:
+                text, err = "オーナーが実行を断りました。", True
+                await ia.response.edit_message(content=(ia.message.content if ia.message else "") + "\n**→ ❌ やめました**", view=None)
+            admin.console.audit(ia.user.id, f"管理AI のお願い {op_name} を{'実行' if ok else '断った'}")
+            if adminai.decide(conv, tool_use_id, text, err):   # 全部そろった → 続きを考えさせる
+                await self.admin_ai_run(ia.channel, conv)
+        finally:
+            conv.busy = False
 
     async def ai_watch(self, uid: int, ok: bool) -> None:
         """AI チャットの見張り（知らせるだけ。お客さんの利用は止めない）：
@@ -4149,6 +4373,8 @@ class FreeBot(discord.Client):
             return
         if await self._drop_chat_invite(message):
             return
+        if (message.channel.id in self.admin_ai or str(message.channel.id) in (self.settings.get("admin_ai_threads") or {})):
+            return await self.admin_ai_message(message)   # 🤖 管理AI のスレッド
         if (self.console_live() and message.channel.id == self.console.channel_id and message.author.id == self.console.owner
                 and message.content):
             self.console_send(message.author.id, message.content)   # パスワード・何行もの貼り付けの判断もここ

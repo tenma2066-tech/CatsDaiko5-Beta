@@ -69,7 +69,7 @@ class Basics(unittest.TestCase):
 def fake_bot(tmp, **kw):
     base = dict(settings=S.Settings(os.path.join(tmp, "s.json")), community=C.Store(os.path.join(tmp, "c.json")),
                 cfg=SimpleNamespace(owners={OWNER}), dm=AsyncMock(return_value=True), notify=AsyncMock(),
-                is_blocked=lambda u: False, _intro_cooldown={}, INTRO_COOLDOWN=B.FreeBot.INTRO_COOLDOWN,
+                is_blocked=lambda u: False, _intro_cooldown={}, INTRO_COOLDOWN=B.FreeBot.INTRO_COOLDOWN, admin_ai={},
                 _open_names=set(), panels=SimpleNamespace(all=lambda: []), get_channel=lambda cid: None)
     base.update(kw)
     fake = SimpleNamespace(**base)

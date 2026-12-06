@@ -1863,7 +1863,8 @@ class TicketReadMarks(unittest.TestCase):
                                    add_reaction=AsyncMock(side_effect=lambda e: m.append(e)))
         ch = SimpleNamespace(id=10, get_partial_message=partial)
         fake = SimpleNamespace(settings=st, tickets=tickets, cfg=SimpleNamespace(owners={OWNER}), user="bot",
-                               console_live=lambda: False, open_channel_ids=lambda: set(), dm=AsyncMock(return_value=True))
+                               console_live=lambda: False, open_channel_ids=lambda: set(), dm=AsyncMock(return_value=True),
+                               admin_ai={})
         for name in ("_ticket_side", "ticket_mark_seen", "_drop_chat_invite"):
             setattr(fake, name, getattr(B.FreeBot, name).__get__(fake))
 
@@ -2243,7 +2244,8 @@ class ConsoleSudo(unittest.TestCase):
         sess = SimpleNamespace(channel_id=10, owner=OWNER, alive=lambda: True, write=written.append,
                                take_into=lambda sc: None)
         fake = SimpleNamespace(console=sess, screen=screen, console_live=lambda: True,
-                               cfg=SimpleNamespace(owners={OWNER}), open_channel_ids=lambda: set())
+                               cfg=SimpleNamespace(owners={OWNER}), open_channel_ids=lambda: set(),
+                               admin_ai={}, settings=SimpleNamespace(get=lambda k, d=None: d))
         fake._drop_chat_invite = B.FreeBot._drop_chat_invite.__get__(fake)
         fake.console_send = B.FreeBot.console_send.__get__(fake)
         fake.console_tail = B.FreeBot.console_tail.__get__(fake)
