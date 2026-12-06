@@ -453,6 +453,18 @@ async def _ungate(bot, a):
     return await bot.ungate(await _guild(bot))
 
 
+@op("promo_install", "📣 相互宣伝のカテゴリとパネルを用意", "server", "change")
+async def _promo_install(bot, a):
+    return await bot.promo_install(await _guild(bot))
+
+
+@op("promo_price", "💰 有料宣伝の値段", "server", "change",
+    args=(Arg("yen", "値段（円）", "int", lo=1, hi=50000),), refresh=("promo_paid",))
+async def _promo_price(bot, a):
+    bot.settings.set("promo_price", int(a["yen"]))
+    return f"💰 有料宣伝の値段を {int(a['yen']):,}円 にしました（パネルも直します）。"
+
+
 @op("verify_mode", "🔁 認証の方式", "server", "change",
     args=(Arg("mode", "方式", "choice", choices=(("bot", "このBot（4桁の数字）"), ("bedrock", "ベッドロック"))),),
     refresh=("verify", "admin_server"))

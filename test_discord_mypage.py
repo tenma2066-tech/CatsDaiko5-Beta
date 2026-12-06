@@ -357,6 +357,7 @@ class Failed(Base):
         self.bot._guild = lambda: guild
         self.bot.panels = SimpleNamespace(all=lambda: [(77, 1, "ticket")])
         self.bot.support_status = lambda: ("open", None)
+        self.bot.settings = SimpleNamespace(get=lambda k, d=None: d)   # 本物のボットは設定を持つ（サブ管理者のロールを読む）
 
         async def run():
             x = self.ia()                                                          # DM：guild は無い

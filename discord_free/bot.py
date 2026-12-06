@@ -27,7 +27,7 @@ from discord import app_commands
 import puni_service
 import tsum_service
 import admin_ops
-from discord_free import admin, aichat, core, invite, kuji, mypage, ops, psp as psp_mod, machealth, maclink, qa, records, recruit, shell, subadmin, support, terms, vpslink, watch
+from discord_free import admin, aichat, core, invite, kuji, mypage, ops, psp as psp_mod, machealth, maclink, promo, qa, records, recruit, shell, subadmin, support, terms, vpslink, watch
 from discord_shop.bot import load_config
 
 log = logging.getLogger("discord_free")
@@ -1418,7 +1418,8 @@ class StatusView(discord.ui.View):
 SETUP_LABELS = {"admin": "🛠 管理パネル（全部まとめて）", "ticket": "🎫 お問い合わせ（チケット）", "qa": "🤖 お問い合わせ（AIがすぐ答える）",
                 "ai": "💬 AIに相談（有料）", "shop": "🛒 購入（チケット・支援）", "kuji": "🎰 TNくじ", "psp": "🎌 プロスピ代行",
                 "record": "🏆 代行実績", "news": "📢 お知らせ", "status": "📡 対応状況の表示", "verify": "✅ 認証",
-                "recruit": "📣 管理者募集", "invite": "🤝 招待キャンペーン", "console": "🖥 Mac の遠隔操作（管理者だけのチャンネルに）"}
+                "recruit": "📣 管理者募集", "invite": "🤝 招待キャンペーン",
+                "promo_mutual": "🤝 相互宣伝", "promo_paid": "💰 有料宣伝", "promo_ticket": "📩 宣伝のお問い合わせ", "console": "🖥 Mac の遠隔操作（管理者だけのチャンネルに）"}
 
 
 class PanelNotPrivate(Exception):
@@ -1475,6 +1476,7 @@ class FreeBot(discord.Client):
         self._ai_busy: set[int] = set()               # 返事を作っているスレッド
         self.wallet = mypage.Wallet(os.path.join(base, "discord_free_wallet.json") if base else None)   # 見つけたクーポン（👤 マイページ）
         self.invites = invite.Store(os.path.join(base, "discord_free_invite.json") if base else None)   # 🤝 招待キャンペーン
+        self.promos = promo.Store(os.path.join(base, "discord_free_promo.json") if base else None)   # 📣 相互宣伝・有料宣伝
         self._invite_polled = 0.0
 
     def import_private_seed(self) -> int:
@@ -1518,11 +1520,13 @@ class FreeBot(discord.Client):
         self.add_view(PspPanel())   # 周回メニュー（プルダウン）を再起動後も押せるように
         self.add_view(recruit.RecruitPanel())
         self.add_view(invite.InvitePanel())
+        for v in (promo.MutualPanel(), promo.PaidPanel(), promo.PromoTicketPanel()):   # 📣 相互宣伝の3つのパネル
+            self.add_view(v)
         self.add_view(AIThreadView())
         self.add_view(admin.ConsoleView(False))   # 遠隔操作（開く／閉じる の両方の形）と、コンソールの画面の下のボタン
         self.add_view(admin.ConsoleView(True))
         self.add_view(admin.ScreenView())
-        self.add_dynamic_items(ReviewButton, RetryButton, FixButton, OrderTicketButton)   # 感想・やり直しのボタン（再起動後・時間がたっても押せる）
+        self.add_dynamic_items(ReviewButton, RetryButton, FixButton, OrderTicketButton, promo.ReviewButton)   # 感想・やり直しのボタン（再起動後・時間がたっても押せる）
 
         @self.tree.command(name="free-setup", description="無料代行パネルを、いまのチャンネルに置く（管理者だけ）")
         @app_commands.describe(game="このチャンネルで受け付けるゲーム")
@@ -1718,6 +1722,8 @@ class FreeBot(discord.Client):
             if interaction.user.id not in self.cfg.owners:
                 return await interaction.response.send_message(DENIED, ephemeral=True)
             v = kind.value
+            if v in promo.KINDS:
+                return await self.place_panel(interaction, v, SETUP_LABELS[v] + "パネル")
             if v in core.GAMES:
                 return await free_setup.callback(interaction, app_commands.Choice(name=core.GAME_LABELS[v], value=v))
             await setup_table[v].callback(interaction)
@@ -1733,7 +1739,8 @@ class FreeBot(discord.Client):
         log.warning("discord free bot ready as %s（管理者 %d人）", self.user, len(self.cfg.owners))
         if not self._refreshed:
             self._refreshed = True
-            for step in (self.refresh_panels, self.after_restart, self.resume_watches, self.open_bots_on_boot):   # ここで失敗しても、見張り・VPS との連絡は必ず始める
+            for step in (self.refresh_panels, self.after_restart, self.resume_watches, self.run_boot_ops,
+                         self.open_bots_on_boot):   # ここで失敗しても、見張り・VPS との連絡は必ず始める
                 try:
                     await step()
                 except Exception:  # noqa: BLE001
@@ -2258,6 +2265,8 @@ class FreeBot(discord.Client):
                 await self.psp_announce(r["order"], res, int(r["user"]) if r.get("user") else None)
             if r.get("product") == "psp_acct" and isinstance(res, dict):
                 await self.psp_acct_deliver(r["order"], res, int(r["user"]) if r.get("user") else None)
+            if r.get("product") == "promo" and isinstance(res, dict):   # 有料宣伝：あとから入金が分かった
+                await self.promo_paid(r["order"], res, int(r["user"]) if r.get("user") else None)
             if uid and r.get("product") == "kuji" and isinstance(res, dict) and res.get("coupon"):   # 確認待ちのあとに入金が分かった
                 await self.dm(uid, "✅ お支払いを確認しました。\n\n" + kuji.result_line(res))
             if r.get("product") == "kuji" and isinstance(res, dict) and int(res.get("rank") or 9) <= 2:
@@ -2306,6 +2315,43 @@ class FreeBot(discord.Client):
         except discord.HTTPException:
             log.exception("free: notify failed")
             return False
+
+    BOOT_OPS_FILE = os.path.expanduser("~/catsdaiko-host/boot_ops.json")
+    BOOT_OPS_MAX = 10
+
+    async def run_boot_ops(self) -> None:
+        """起動時：Mac に置かれた「起動したら1回だけ実行する管理の操作」（boot_ops.json）を、台帳を通して実行する。
+        オーナーは Mac を触れないので、Claude が CLI から管理の操作（例：認証を任意にする・パネルを用意する）を頼むための口。
+        お金・遠隔操作など二段構えの要る操作は実行しない。ファイルは実行の前に消す（失敗をくり返さない）。結果はオーナーに DM。"""
+        from discord_free import opsreg
+        try:
+            with open(self.BOOT_OPS_FILE, encoding="utf-8") as f:
+                items = json.load(f)
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError):
+            log.exception("free: boot_ops.json を読めません")
+            items = []
+        try:
+            os.remove(self.BOOT_OPS_FILE)
+        except OSError:
+            pass
+        owner = min(self.cfg.owners) if self.cfg.owners else 0
+        lines = []
+        for it in (items if isinstance(items, list) else [])[:self.BOOT_OPS_MAX]:
+            name = str((it or {}).get("op") or "") if isinstance(it, dict) else ""
+            o = opsreg.REG.get(name)
+            if o is None or o.kind not in ("view", "change") or o.auth_for("boot"):
+                lines.append(f"⏭ {name or '?'}：起動時には実行しない操作です")
+                continue
+            r = await opsreg.call(self, name, dict(it.get("args") or {}), who=owner, via="boot")
+            lines.append(("✅ " if r["ok"] else "⚠️ ") + f"{r['title']}：{str(r['text'])[:400]}")
+        if lines:
+            text = "🛠 **起動時の操作を実行しました**\n" + "\n".join(lines)
+            log.warning("free: boot_ops %d 件", len(lines))
+            await self.notify(text[:1900])
+            for o in self.cfg.owners:
+                await self.dm(int(o), text[:1900])
 
     async def subadmin_action(self, guild, action: str, member) -> str:
         """🛡 サブ管理者：付ける（ロールが無ければ作る・開いているチケットにも入れる）・外す・一覧。戻り値は返事の文。"""
@@ -2504,6 +2550,12 @@ class FreeBot(discord.Client):
             return "", recruit.RecruitPanel()   # 中身は埋め込み（panel_embed）
         if kind == "invite":
             return invite.panel_text(self.invites), invite.InvitePanel()
+        if kind == "promo_mutual":
+            return promo.mutual_text(), promo.MutualPanel()
+        if kind == "promo_paid":
+            return promo.paid_text(promo.price(self.settings)), promo.PaidPanel()
+        if kind == "promo_ticket":
+            return promo.ticket_text(), promo.PromoTicketPanel()
         if kind == "console":
             return admin.console_panel_text(self), admin.ConsoleView(self.console_live())
         if kind == "verify":
@@ -2749,6 +2801,8 @@ class FreeBot(discord.Client):
             return await self.psp_announce(order_id, result, interaction.user.id, interaction)
         if result.get("product") == "psp_acct":
             return await self.psp_acct_deliver(order_id, result, interaction.user.id, interaction)
+        if result.get("product") == "promo":
+            return await self.promo_paid(order_id, result, interaction.user.id, interaction)
         text = "✅ お支払いを確認しました。\n\n" + core.result_text({"result": result})
         view = None
         if result.get("product") == "source":
@@ -3043,6 +3097,164 @@ class FreeBot(discord.Client):
             await self.notify("🤖 プロスピ：自動で回します。" + start[:150])
             if uid:
                 await self.dm(uid, "🤖 自動で代行を開始しました。進み具合はこの DM にお知らせします。")
+
+    # ---- 📣 相互宣伝・有料宣伝（くわしくは promo.py）
+    PROMO_PENDING_MAX = 2   # 1人が同時に出せる「確認待ち」の申し込みの数（いたずらの連投よけ）
+
+    def _panel_channel(self, kind: str):
+        for ch_id, _m, k in self.panels.all():
+            if k == kind:
+                ch = self.get_channel(int(ch_id))
+                if ch is not None:
+                    return ch
+        return None
+
+    async def _promo_to_owners(self, a: dict, yen: int | None = None) -> None:
+        """申し込みをオーナーに DM（✅ 掲載する／❌ 見送る のボタン付き）。通知チャンネルには来たことだけ。"""
+        for o in self.cfg.owners:
+            await self.dm(int(o), promo.review_text(a, yen), promo.review_view(a["id"]))
+        kind = "💰 有料宣伝（入金済み）" if a.get("kind") == "paid" else "🤝 相互宣伝"
+        await self.notify(f"📣 **{kind}の申し込み**：{str(a.get('server'))[:60]}（<@{a['uid']}>）— 確認は DM のボタンから")
+
+    async def promo_apply(self, interaction: discord.Interaction, kind: str, server: str, invite_url: str, text: str,
+                          members: str = "") -> None:
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        uid = interaction.user.id
+        if self.is_blocked(uid):
+            return await interaction.followup.send(BLOCKED_MSG, ephemeral=True)
+        err = promo.check_fields(server, invite_url, text)
+        if err:
+            return await interaction.followup.send(f"⚠️ {err}", ephemeral=True)
+        if sum(1 for a in self.promos.pending() if a["uid"] == uid) >= self.PROMO_PENDING_MAX:
+            return await interaction.followup.send("⚠️ 確認待ちの申し込みがあります。結果をお知らせするまでお待ちください。", ephemeral=True)
+        if kind == "mutual":
+            pid = await asyncio.to_thread(self.promos.add, "mutual", uid, server, invite_url, text, members)
+            await self._promo_to_owners(self.promos.get(pid))
+            return await interaction.followup.send(
+                "✅ **相互宣伝のお申し込みを受け付けました！**\n管理者が確認して、結果を DM でお知らせします（掲載されたら、お返しの宣伝文もお送りします）。",
+                ephemeral=True)
+        if not await asyncio.to_thread(self.free.pay_ready):
+            return await interaction.followup.send("いまはお支払いを受け付けていません。少し時間をおいてお試しください。", ephemeral=True)
+        self.free.remember(uid)
+        pid = await asyncio.to_thread(self.promos.add, "paid", uid, server, invite_url, text, members)
+        s, d, _r = await asyncio.to_thread(self.free.shop._call, uid, "post", "/api/promo/order",
+                                           {"ref": pid, "price": promo.price(self.settings)})
+        if s != 200 or not d.get("order"):
+            return await interaction.followup.send(f"⚠️ {d.get('error') or '注文を作れませんでした。'}", ephemeral=True)
+        order, amount = str(d["order"]), int(d.get("amount") or 0)
+        await asyncio.to_thread(self.promos.update, pid, order=order)
+        await interaction.followup.send(
+            f"💰 **有料宣伝：{server[:60]}**：**{amount:,}円**\n"
+            + pay_steps(self.free, amount, "入金を確認したら、管理者が内容を確認して掲載します（結果は DM でお知らせします）。"),
+            ephemeral=True, view=PayView(self, order, amount))
+
+    async def promo_paid(self, order_id: str, res: dict, uid: int | None, interaction=None) -> None:
+        """有料宣伝の入金を確認したとき（その場の支払い・あとからの入金の両方から。同じ申し込みは1回だけ）。"""
+        pid = str(res.get("ref") or "")
+        a = await asyncio.to_thread(self.promos.take, pid, "unpaid", "pending")
+        msg = "✅ お支払いを確認しました。管理者が内容を確認して掲載します（結果は DM でお知らせします）。"
+        if a is None:   # もう知らせた（二重）・見つからない
+            if interaction is not None:
+                await self._reply(interaction, msg, ephemeral=True)
+            return
+        o = await asyncio.to_thread(self.free.order, order_id)
+        yen = int((o or {}).get("amount") or 0)
+        await asyncio.to_thread(self.promos.update, pid, order=order_id, paid=yen)
+        await self._promo_to_owners(a, yen or None)
+        if interaction is not None:
+            await self._reply(interaction, msg, ephemeral=True)
+        elif uid:
+            await self.dm(uid, msg)
+
+    async def _our_invite(self) -> str:
+        """お返しの宣伝に入れる、このサーバーの招待リンク（期限なし）。1回作ったら覚えて使い回す。"""
+        url = str(self.settings.get("promo_invite") or "")
+        if url:
+            return url
+        ch = self._panel_channel("promo_mutual") or self._panel_channel("verify")
+        if ch is not None:
+            try:
+                inv = await ch.create_invite(max_age=0, max_uses=0, unique=False, reason="TN SHOP: 相互宣伝のお返し用")
+                self.settings.set("promo_invite", inv.url)
+                return inv.url
+            except discord.HTTPException:
+                log.exception("free: promo invite failed")
+        return "（招待リンクは管理者にお問い合わせください）"
+
+    async def promo_review(self, interaction: discord.Interaction, act: str, pid: str) -> None:
+        if interaction.user.id not in self.cfg.owners:
+            return await interaction.response.send_message(DENIED, ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        a = await asyncio.to_thread(self.promos.get, pid)
+        if a is None:
+            return await interaction.followup.send("この申し込みは見つかりません（古いものは消えます）。", ephemeral=True)
+        if a.get("state") != "pending":
+            return await interaction.followup.send(f"この申し込みは処理済みです（{a.get('state')}）。", ephemeral=True)
+        paid, server = a.get("kind") == "paid", str(a.get("server") or "")[:60]
+        if act == "ng":
+            if await asyncio.to_thread(self.promos.take, pid, "pending", "rejected") is None:
+                return await interaction.followup.send("この申し込みは処理済みです。", ephemeral=True)
+            await self.dm(a["uid"], f"🙇 有料宣伝（{server}）は、内容を確認した結果、掲載を見送りました。\n"
+                                    "返金については「📩 宣伝のお問い合わせ」からご連絡ください。" if paid else
+                          f"🙇 相互宣伝のお申し込み（{server}）は、今回は見送りとなりました。")
+            await self._promo_close_review(interaction, f"❌ 見送り：{server}")
+            return await interaction.followup.send(f"❌ 見送りました：{server}（本人に DM しました）"
+                                                   + ("\n返金はチケットで対応してください。" if paid else ""), ephemeral=True)
+        ch = self._panel_channel("promo_paid" if paid else "promo_mutual")
+        if ch is None:
+            return await interaction.followup.send("⚠️ 掲載先のチャンネルがありません。先に「📣 相互宣伝のカテゴリとパネルを用意」をしてください。",
+                                                   ephemeral=True)
+        if await asyncio.to_thread(self.promos.take, pid, "pending", "approved") is None:
+            return await interaction.followup.send("この申し込みは処理済みです。", ephemeral=True)
+        try:
+            m = await ch.send(embed=promo.ad_embed(a), allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException:
+            log.exception("free: promo post failed")
+            await asyncio.to_thread(self.promos.update, pid, state="pending")   # 載せられなかった → もう一度押せるように戻す
+            return await interaction.followup.send("⚠️ 掲載できませんでした（ボットの権限を確認してください）。", ephemeral=True)
+        await asyncio.to_thread(self.promos.update, pid, posted=m.jump_url)
+        if paid:
+            await self.dm(a["uid"], f"🎉 有料宣伝（{server}）を掲載しました！\n{m.jump_url}\nご利用ありがとうございました。")
+        else:
+            await self.dm(a["uid"], f"🎉 相互宣伝（{server}）を掲載しました！\n{m.jump_url}\n"
+                                    "お返しに、あなたのサーバーで下の宣伝文を貼ってください 🙏\n\n" + promo.our_ad(await self._our_invite()))
+        await self._promo_close_review(interaction, f"✅ 掲載済み：{server}")
+        await interaction.followup.send(f"✅ 掲載しました → {m.jump_url}（本人に DM しました）", ephemeral=True)
+
+    @staticmethod
+    async def _promo_close_review(interaction: discord.Interaction, label: str) -> None:
+        """確認の DM のボタンを消して、結果を書き足す（2回押せないように）。"""
+        try:
+            if interaction.message is not None:
+                await interaction.message.edit(content=(interaction.message.content or "")[:1800] + f"\n**→ {label}**", view=None)
+        except discord.HTTPException:
+            pass
+
+    async def promo_install(self, guild) -> str:
+        """📣 相互宣伝のカテゴリと3つのチャンネルを用意して、パネルを置く（もうあれば、それを使う＝何度押しても同じ）。"""
+        ids = dict(self.settings.get("promo_channels") or {})
+        cat = guild.get_channel(int(ids.get("category") or 0)) or discord.utils.get(guild.categories, name=promo.CATEGORY_NAME)
+        made = []
+        if cat is None:
+            cat = await guild.create_category(promo.CATEGORY_NAME, reason="TN SHOP: 相互宣伝")
+            made.append(promo.CATEGORY_NAME)
+            after = next((c for c in guild.categories if "そのほかの商品" in c.name), None)
+            if after is not None:
+                try:
+                    await cat.edit(position=after.position + 1, reason="TN SHOP: 相互宣伝の並び")
+                except discord.HTTPException:
+                    log.exception("free: promo category position failed")
+        ids["category"] = cat.id
+        for kind, name in promo.CHANNELS:
+            ch = guild.get_channel(int(ids.get(kind) or 0))
+            if ch is None:
+                ch = await guild.create_text_channel(name, category=cat, reason="TN SHOP: 相互宣伝")
+                made.append(name)
+            ids[kind] = ch.id
+            self.settings.set("promo_channels", ids)
+            await self._place(ch, kind)
+        return ("📣 相互宣伝のカテゴリを用意しました" + (f"（新しく作ったもの：{'・'.join(made)}）" if made else "（もうあったので、パネルを最新にしました）")
+                + "\n" + "\n".join(f"・<#{ids[k]}>" for k, _n in promo.CHANNELS))
 
     # ---- 🎰 TNくじ（くわしくは kuji.py。引くのはお店が入金を確認したとき）
     async def kuji_buy(self, interaction: discord.Interaction):

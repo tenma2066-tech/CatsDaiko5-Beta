@@ -4635,7 +4635,7 @@ def _qa_live(shop: str) -> dict:
 
 # ---------------------------------------------------------------- 10. チケット・支援BOX・ソースコード購入（docs/TICKETS.md）
 PRODUCT_LABELS = {"ticket_once": "1回なんでも無料チケット", "ticket_period": "期間無料チケット", "support": "支援BOX",
-                  "source": "ソースコード一式", "ai": "AIチャットの回数", "kuji": "TNくじ", "psp": "プロスピ代行", "psp_acct": "プロスピ初期アカウント"}
+                  "source": "ソースコード一式", "ai": "AIチャットの回数", "kuji": "TNくじ", "psp": "プロスピ代行", "psp_acct": "プロスピ初期アカウント", "promo": "有料宣伝"}
 
 
 def _period_label(days: int) -> str:
@@ -4686,7 +4686,7 @@ def _create_product_order(product: dict, amount: int, summary: str, admin_free: 
         breakdown = [{"label": summary, "count": 1, "unit": amount}]
         base_amount = amount
         # PayPay が使えないあいだの全品割引。支援BOXは金額をお客さんが決める（お礼の気持ち）ので割り引かない
-        off_pct = payments.paypay_off_pct() if product.get("type") not in ("support", "ai", "kuji", "psp", "psp_acct") else 0   # AI は値段を決めて案内している
+        off_pct = payments.paypay_off_pct() if product.get("type") not in ("support", "ai", "kuji", "psp", "psp_acct", "promo") else 0   # AI は値段を決めて案内している
         if off_pct and amount > 0:
             discounted = amount * (100 - off_pct) // 100
             breakdown.append({"label": f"{payments.PAYPAY_OFF_LABEL}（{off_pct}%引き）", "count": 1, "unit": discounted - amount,
@@ -4716,6 +4716,16 @@ def _deliver_product(order: dict):
         result = {"product": "psp_acct", "ref": p.get("ref"), "rank": p.get("rank")}
         with _orders_lock:
             order.update(state="done", result=result, diag=f"プロスピ垢 {time.strftime('%m/%d %H:%M')}")
+        try:
+            paypay_gateway.mark_used(order.get("link_code"))
+        except Exception:
+            _log_orders.exception("mark_used failed")
+        _persist_orders()
+        return jsonify(order=order_id, state="done", result=result)
+    if p["type"] == "promo":   # 有料宣伝：載せるかはボット側（オーナーが確認して掲載）。ここは「支払い済み」にするだけ
+        result = {"product": "promo", "ref": p.get("ref")}
+        with _orders_lock:
+            order.update(state="done", result=result, diag=f"有料宣伝 {time.strftime('%m/%d %H:%M')}")
         try:
             paypay_gateway.mark_used(order.get("link_code"))
         except Exception:
@@ -4944,6 +4954,21 @@ def psp_account_order():
     label = f"{PRODUCT_LABELS['psp_acct']}（{rank or '在庫'}）"
     return _create_product_order({"type": "psp_acct", "ref": ref, "rank": rank, "price": price}, price, label,
                                  admin_free=_bot_admin_free(data))
+
+
+@app.post("/api/promo/order")
+def promo_order():
+    """有料宣伝（Discord のボットから）。中身（サーバー名・紹介文）はボット側で持つ（ref で紐づけ）。値段はボットの設定。"""
+    from discord_free import promo
+    data = _json_body()
+    ref = str(data.get("ref") or "")
+    try:
+        price = int(data.get("price") or 0)
+    except (TypeError, ValueError):
+        price = 0
+    if not re.fullmatch(r"[A-Za-z0-9_-]{6,64}", ref) or not (1 <= price <= promo.PRICE_MAX):
+        return jsonify(error="注文の内容が正しくありません。", code="bad_product"), 400
+    return _create_product_order({"type": "promo", "ref": ref, "price": price}, price, PRODUCT_LABELS["promo"])
 
 
 @app.post("/api/psp/order")
