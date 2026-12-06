@@ -67,11 +67,14 @@ class Basics(unittest.TestCase):
 
 
 def fake_bot(tmp, **kw):
-    fake = SimpleNamespace(settings=S.Settings(os.path.join(tmp, "s.json")), community=C.Store(os.path.join(tmp, "c.json")),
-                           cfg=SimpleNamespace(owners={OWNER}), dm=AsyncMock(return_value=True), notify=AsyncMock(),
-                           _open_names=set(), panels=SimpleNamespace(all=lambda: []), get_channel=lambda cid: None, **kw)
+    base = dict(settings=S.Settings(os.path.join(tmp, "s.json")), community=C.Store(os.path.join(tmp, "c.json")),
+                cfg=SimpleNamespace(owners={OWNER}), dm=AsyncMock(return_value=True), notify=AsyncMock(),
+                is_blocked=lambda u: False, _intro_cooldown={}, INTRO_COOLDOWN=B.FreeBot.INTRO_COOLDOWN,
+                _open_names=set(), panels=SimpleNamespace(all=lambda: []), get_channel=lambda cid: None)
+    base.update(kw)
+    fake = SimpleNamespace(**base)
     for name in ("open_channel_ids", "community_install", "community_intro", "market_post", "market_action", "market_refresh",
-                 "_panel_channel", "on_message", "on_guild_channel_create", "lock_public"):
+                 "_panel_channel", "on_message", "on_message_edit", "_drop_chat_invite", "on_guild_channel_create", "lock_public"):
         setattr(fake, name, getattr(B.FreeBot, name).__get__(fake))
     fake._open_channel = B.FreeBot._open_channel
     return fake
@@ -194,6 +197,27 @@ class ChatFilter(unittest.TestCase):
             m2.delete.assert_not_awaited()
 
 
+    def test_edit_into_invite_is_removed(self):
+        fake = fake_bot(self.tmp.name)
+        fake.settings.set("open_channels", [55])
+        m = self._msg(55, U1, "ふつうの話 " + INV)            # あとから招待リンクに書き換えた
+        asyncio.run(fake.on_message_edit(None, m))
+        m.delete.assert_awaited()
+        clean = self._msg(55, U1, "ふつうの話")
+        asyncio.run(fake.on_message_edit(None, clean))
+        clean.delete.assert_not_awaited()
+
+    def test_blocked_user_cannot_post_intro_or_market(self):
+        fake = fake_bot(self.tmp.name)
+        fake.is_blocked = lambda u: True
+        i = ia()
+        asyncio.run(fake.community_intro(i, "ひな", "", "よろしく"))
+        i.response.send_message.assert_awaited()
+        j = ia()
+        asyncio.run(fake.market_post(j, "石垢", "500円", "", ""))
+        j.response.send_message.assert_awaited()
+
+
 class IntroAndMarket(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -222,6 +246,7 @@ class IntroAndMarket(unittest.TestCase):
     def test_intro_replaces_previous(self):
         fake = self._fake("intro")
         asyncio.run(fake.community_intro(ia(), "ひな", "にゃんこ", "よろしく！"))
+        fake._intro_cooldown = {}                                                      # 連投よけは別のテスト。ここは書き直しを見る
         asyncio.run(fake.community_intro(ia(), "ひな", "ツム", "書き直し"))
         self.assertEqual(len(self.sent), 2)
         kw, _m = self.sent[1]
@@ -230,6 +255,7 @@ class IntroAndMarket(unittest.TestCase):
         self.assertIn(f"<@{U1}>", kw["content"])
         self.assertEqual(kw["view"].children[0].url, f"https://discord.com/users/{U1}")
         self.assertEqual(self.deleted, [500])                                          # 前の自己紹介は消す
+        fake._intro_cooldown = {}
         i = ia()
         asyncio.run(fake.community_intro(i, "ひな", "", "鯖きて " + INV))
         self.assertIn("リンク", i.followup.send.await_args.args[0])

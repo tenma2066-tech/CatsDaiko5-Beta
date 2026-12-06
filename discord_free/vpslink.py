@@ -63,7 +63,8 @@ def check(token: str, cmd: dict, now: float | None = None) -> str:
     now = time.time() if now is None else now
     if not isinstance(cmd, dict) or not cmd.get("id") or not cmd.get("op"):
         return "形がちがう"
-    if len(token) < 32 or not hmac.compare_digest(str(cmd.get("sig", "")), sign(token, cmd)):
+    sig = str(cmd.get("sig", ""))
+    if len(token) < 32 or not sig.isascii() or not hmac.compare_digest(sig, sign(token, cmd)):
         return "署名がちがう"
     try:
         ts = float(cmd.get("ts"))
@@ -300,20 +301,25 @@ async def execute(bot, cmd: dict) -> None:
 
 def handle_response(bot, loop, res: dict) -> int:
     """heartbeat の応答から操作を受け取り、ボットのループで実行する。戻り値は受け取った件数。"""
-    adm = (res or {}).get("admin") or {}
+    adm = (res if isinstance(res, dict) else {}).get("admin")
+    adm = adm if isinstance(adm, dict) else {}
     done = {str(x) for x in adm.get("results_ok") or []}
     if done:
         with _lock:
             _st["results"] = [r for r in _st["results"] if str(r.get("id")) not in done]
-    cmds = adm.get("commands") or []
-    if not cmds:
+    cmds = adm.get("commands")
+    if not isinstance(cmds, list) or not cmds:
         return 0
     token = os.environ.get("MAC_LINK_TOKEN", "")
     n = 0
     for cmd in cmds[:20]:
-        why = check(token, cmd)
+        try:   # 1件の形が悪くても（dict でない・署名に非ASCII など）、残りの操作を止めない
+            why = check(token, cmd)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("vpslink: 操作の確認でエラー（%s）", type(exc).__name__)
+            continue
         if why:
-            log.warning("vpslink: 操作を捨てました（%s・%s）", why, str(cmd.get("op"))[:40])
+            log.warning("vpslink: 操作を捨てました（%s・%s）", why, str(cmd.get("op") if isinstance(cmd, dict) else cmd)[:40])
             continue
         cid = str(cmd["id"])
         state, rec = claim(cid, str(cmd.get("op")))

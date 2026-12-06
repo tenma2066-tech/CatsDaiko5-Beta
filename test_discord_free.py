@@ -1863,8 +1863,8 @@ class TicketReadMarks(unittest.TestCase):
                                    add_reaction=AsyncMock(side_effect=lambda e: m.append(e)))
         ch = SimpleNamespace(id=10, get_partial_message=partial)
         fake = SimpleNamespace(settings=st, tickets=tickets, cfg=SimpleNamespace(owners={OWNER}), user="bot",
-                               console_live=lambda: False)
-        for name in ("_ticket_side", "ticket_mark_seen"):
+                               console_live=lambda: False, open_channel_ids=lambda: set(), dm=AsyncMock(return_value=True))
+        for name in ("_ticket_side", "ticket_mark_seen", "_drop_chat_invite"):
             setattr(fake, name, getattr(B.FreeBot, name).__get__(fake))
 
         def msg(mid, uid):
@@ -2012,7 +2012,7 @@ class EmergencyHandoffMac(unittest.TestCase):
         tickets = S.TicketStore(os.path.join(tmp, "t.json"))
         tickets.add(300, U1)
         fake = SimpleNamespace(guilds=[1], _started=5.0, cfg=SimpleNamespace(guild_id=77, owners={OWNER}, token="SECRET"),
-                               panels=panels, tickets=tickets, health={})
+                               panels=panels, tickets=tickets, health={}, get_guild=lambda gid: None)
         info = B.FreeBot.heartbeat_info(fake)
         self.assertEqual(info["admin"], {})                                  # VPS の管理画面が使えなくても、見張りの中身は送る
         self.assertEqual(info["snap"]["panels"], [[100, 200, "nyanko"]])
@@ -2242,7 +2242,9 @@ class ConsoleSudo(unittest.TestCase):
         screen.feed("~ $ sudo ls\nPassword:")
         sess = SimpleNamespace(channel_id=10, owner=OWNER, alive=lambda: True, write=written.append,
                                take_into=lambda sc: None)
-        fake = SimpleNamespace(console=sess, screen=screen, console_live=lambda: True)
+        fake = SimpleNamespace(console=sess, screen=screen, console_live=lambda: True,
+                               cfg=SimpleNamespace(owners={OWNER}), open_channel_ids=lambda: set())
+        fake._drop_chat_invite = B.FreeBot._drop_chat_invite.__get__(fake)
         msg = SimpleNamespace(author=SimpleNamespace(bot=False, id=OWNER), guild=object(), channel=SimpleNamespace(id=10),
                               content="my-secret-pass", delete=AsyncMock(), add_reaction=AsyncMock())
         audits = []

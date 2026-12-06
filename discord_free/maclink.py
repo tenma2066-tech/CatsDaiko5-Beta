@@ -99,7 +99,9 @@ def send_heartbeat(info: dict) -> dict | None:
         log.warning("maclink: heartbeat failed (%s)", type(exc).__name__)
         _state["vps_ok"] = False
         return None
-    tickets = ((res or {}).get("handoff") or {}).get("tickets") or []
+    if not isinstance(res, dict):   # VPS やプロキシが 200 で dict でない JSON（配列・文字列）を返しても、heartbeat を止めない
+        return None
+    tickets = (res.get("handoff") or {}).get("tickets") or []
     if tickets:   # VPS はもう消しているので、受け取る側の用意ができるまで・失敗したら、ここで持っておく
         _pending_handoff.extend(tickets)
     _flush_handoff()

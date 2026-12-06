@@ -41,13 +41,15 @@ def invite_ok(url: str) -> bool:
     return bool(m and m.group(1) in _HOSTS)
 
 
-def check_fields(server: str, invite: str, text: str) -> str:
+def check_fields(server: str, invite: str, text: str, members: str = "") -> str:
     if not str(server or "").strip():
         return "サーバー名を入れてください。"
     if not invite_ok(invite):
         return "招待リンクは Discord の招待リンク（https://discord.gg/… の形）を入れてください。"
     if len(str(text or "").strip()) < 10:
         return "紹介文をもう少し書いてください（10文字以上）。"
+    if any(community.has_link(x) for x in (server, text, members)):   # 招待リンク欄のほかにリンクを書かせない（偽装リンクよけ）
+        return "サーバー名・紹介文・人数にリンク（URL）は書けません。宣伝したいサーバーは、招待リンクの欄にだけ入れてください。"
     return ""
 
 
@@ -89,9 +91,20 @@ class Store:
     def _gc(self, now: float) -> None:
         for k in [k for k, a in self._d.items() if a.get("state") == "unpaid" and now - float(a.get("ts") or 0) > UNPAID_KEEP]:
             self._d.pop(k, None)
-        if len(self._d) > KEEP:
-            for k, _a in sorted(self._d.items(), key=lambda kv: float(kv[1].get("ts") or 0))[:len(self._d) - KEEP]:
+        if len(self._d) > KEEP:   # あふれたら、まず未払い（払われるか消える）から古い順に捨てる。入金済み・掲載済みは残す
+            over = len(self._d) - KEEP
+            unpaid = sorted((k for k, a in self._d.items() if a.get("state") == "unpaid"),
+                            key=lambda k: float(self._d[k].get("ts") or 0))
+            for k in unpaid[:over]:
                 self._d.pop(k, None)
+            over = len(self._d) - KEEP
+            if over > 0:
+                for k, _a in sorted(self._d.items(), key=lambda kv: float(kv[1].get("ts") or 0))[:over]:
+                    self._d.pop(k, None)
+
+    def unpaid_count(self, uid: int) -> int:
+        with self._lock:
+            return sum(1 for a in self._d.values() if a.get("uid") == int(uid) and a.get("state") == "unpaid")
 
     def add(self, kind: str, uid: int, server: str, invite: str, text: str, members: str = "", name: str = "",
             handle: str = "") -> str:

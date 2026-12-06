@@ -1465,6 +1465,7 @@ class FreeBot(discord.Client):
         self._review_rejects: dict[str, int] = {}
         self.login_guard = watch.LoginGuard()
         self._psp_missing: set[str] = set()   # 「入金済みなのに在庫が無い」を知らせた注文（同じ注文で何度も知らせない）
+        self._intro_cooldown: dict[int, float] = {}   # 自己紹介の連投よけ
         self._psp_announced: set[str] = set(self.settings.get("psp_announced") or [])   # プロスピの受付を二重に知らせない
         self._seen: dict[str, str] | None = None     # 見張り：注文 → 前に見た状態（None＝まだ一度も見ていない）
         self._alerted: dict[str, float] = {}          # 同じ異常を何度も知らせない（種類 → 最後に知らせた時刻）
@@ -2296,10 +2297,24 @@ class FreeBot(discord.Client):
                          "tickets": {str(c): self.tickets.owner_of(c) for c in self.tickets.ids()}}}
 
     def take_handoff(self, tickets: list) -> None:
-        """Mac が止まっているあいだに緊急用ボットが作ったチケットを、こちらで覚える（閉じる・既読の印が使えるように）。"""
+        """Mac が止まっているあいだに緊急用ボットが作ったチケットを、こちらで覚える（閉じる・既読の印が使えるように）。
+        VPS が乗っ取られて、関係ないチャンネルを「チケット」と言ってくる場合にそなえ、チャンネルの topic が
+        本物のチケット（本人の ID 入り）と合うものだけ受け取る。"""
+        guild = self.get_guild(int(self.cfg.guild_id or 0)) if self.cfg.guild_id else None
+        n = 0
         for t in tickets:
-            self.tickets.add(int(t["channel"]), int(t["user"]))
-        log.warning("free: 緊急用ボットのチケット %d件を引き継ぎました", len(tickets))
+            try:
+                cid, uid = int(t["channel"]), int(t["user"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            ch = guild.get_channel(cid) if guild is not None else None
+            topic = getattr(ch, "topic", "") or ""
+            if ch is not None and (support.TICKET_TOPIC not in topic or str(uid) not in topic):
+                log.warning("free: 引き継ぎのチケットを拒みました（topic が合いません・#%s）", cid)
+                continue
+            self.tickets.add(cid, uid)
+            n += 1
+        log.warning("free: 緊急用ボットのチケット %d件を引き継ぎました", n)
 
     async def purchase_alert(self, r: dict) -> None:
         """実際にお金が入った注文（PayPay・Kyash）は、管理者に必ず知らせる（通知チャンネル＋DM。スマホに通知が来るように）。"""
@@ -3189,11 +3204,13 @@ class FreeBot(discord.Client):
         uid = interaction.user.id
         if self.is_blocked(uid):
             return await interaction.followup.send(BLOCKED_MSG, ephemeral=True)
-        err = promo.check_fields(server, invite_url, text)
+        err = promo.check_fields(server, invite_url, text, members)
         if err:
             return await interaction.followup.send(f"⚠️ {err}", ephemeral=True)
         if sum(1 for a in self.promos.pending() if a["uid"] == uid) >= self.PROMO_PENDING_MAX:
             return await interaction.followup.send("⚠️ 確認待ちの申し込みがあります。結果をお知らせするまでお待ちください。", ephemeral=True)
+        if kind == "paid" and await asyncio.to_thread(self.promos.unpaid_count, uid) >= self.PROMO_PENDING_MAX:
+            return await interaction.followup.send("⚠️ お支払い前の有料宣伝の申し込みがたまっています。先にお支払いを済ませてください。", ephemeral=True)
         if kind == "mutual":
             pid = await asyncio.to_thread(self.promos.add, "mutual", uid, server, invite_url, text, members,
                                           interaction.user.display_name, getattr(interaction.user, "name", ""))
@@ -3209,6 +3226,7 @@ class FreeBot(discord.Client):
         s, d, _r = await asyncio.to_thread(self.free.shop._call, uid, "post", "/api/promo/order",
                                            {"ref": pid, "price": promo.price(self.settings)})
         if s != 200 or not d.get("order"):
+            await asyncio.to_thread(self.promos.update, pid, state="rejected")   # 注文が作れなかった申し込みは残さない
             return await interaction.followup.send(f"⚠️ {d.get('error') or '注文を作れませんでした。'}", ephemeral=True)
         order, amount = str(d["order"]), int(d.get("amount") or 0)
         await asyncio.to_thread(self.promos.update, pid, order=order)
@@ -3385,8 +3403,15 @@ class FreeBot(discord.Client):
         return ("💬 コミュニティを用意しました" + (f"（新しく作ったもの：{'・'.join(made)}）" if made else "（もうあったので、パネルを最新にしました）")
                 + "\n" + "\n".join(f"・<#{ids[k]}>" for k, *_r in community.CHANNELS))
 
+    INTRO_COOLDOWN = 60   # 自己紹介を書き直せる間隔（秒。連投で未読を出し続けない）
+
     async def community_intro(self, interaction: discord.Interaction, name: str, games: str, word: str) -> None:
+        if self.is_blocked(interaction.user.id):
+            return await interaction.response.send_message(BLOCKED_MSG, ephemeral=True)
         await interaction.response.defer(ephemeral=True, thinking=True)
+        last = self._intro_cooldown.get(interaction.user.id, 0.0)
+        if time.time() - last < self.INTRO_COOLDOWN:
+            return await interaction.followup.send("⚠️ 少し時間をおいてから書き直してください。", ephemeral=True)
         ch = self._panel_channel("intro")
         if ch is None:
             return await interaction.followup.send("自己紹介のチャンネルが見つかりません。管理者にお知らせください。", ephemeral=True)
@@ -3402,11 +3427,14 @@ class FreeBot(discord.Client):
         m = await ch.send(community.intro_content(uid), embed=community.intro_embed(interaction.user, name, games, word),
                           view=community.profile_view(uid), allowed_mentions=discord.AllowedMentions.none())
         await asyncio.to_thread(self.community.set_intro, uid, ch.id, m.id)
+        self._intro_cooldown[uid] = time.time()
         await interaction.followup.send(f"✅ 自己紹介を載せました！ → {m.jump_url}", ephemeral=True)
 
     async def market_post(self, interaction: discord.Interaction, title: str, price: str, desc: str, contact: str,
                           kind: str = "sell") -> None:
         """kind：sell＝🛍️ 売りたいもの／buy＝🔎 買いたいもの（作りは同じ。載せるチャンネルと上限の数え方が別）。"""
+        if self.is_blocked(interaction.user.id):
+            return await interaction.response.send_message(BLOCKED_MSG, ephemeral=True)
         await interaction.response.defer(ephemeral=True, thinking=True)
         buy = kind == "buy"
         ch = self._panel_channel("wanted" if buy else "market")
@@ -4008,17 +4036,28 @@ class FreeBot(discord.Client):
                 pass   # 消されたメッセージなど
         return len(ids)
 
+    async def _drop_chat_invite(self, message) -> bool:
+        """雑談などに貼られた・あとから書き換えられた宣伝の招待リンクを消して、相互宣伝へ案内する。消したら True。"""
+        if (message.guild is None or getattr(message.author, "bot", False) or message.author.id in self.cfg.owners
+                or message.channel.id not in self.open_channel_ids() or not community.has_invite(message.content)):
+            return False
+        try:
+            await message.delete()
+        except discord.HTTPException:
+            pass
+        await self.dm(message.author.id, "📣 ほかのサーバーの招待リンクは、雑談などには貼れません。"
+                                         "宣伝は「📣 相互宣伝」のチャンネルから申し込んでください！")
+        return True
+
+    async def on_message_edit(self, _before, after):
+        """あとから招待リンクに書き換える、をふせぐ（投稿のときだけでなく、編集も見る）。"""
+        if after.guild is not None:
+            await self._drop_chat_invite(after)
+
     async def on_message(self, message: discord.Message):
         if message.author.bot or message.guild is None:
             return
-        if (community.has_invite(message.content) and message.channel.id in self.open_channel_ids()
-                and message.author.id not in self.cfg.owners):   # 雑談などに貼られた宣伝の招待リンク → 消して相互宣伝へ案内
-            try:
-                await message.delete()
-            except discord.HTTPException:
-                pass
-            await self.dm(message.author.id, "📣 ほかのサーバーの招待リンクは、雑談などには貼れません。"
-                                             "宣伝は「📣 相互宣伝」のチャンネルから申し込んでください！")
+        if await self._drop_chat_invite(message):
             return
         if (self.console_live() and message.channel.id == self.console.channel_id and message.author.id == self.console.owner
                 and message.content):
