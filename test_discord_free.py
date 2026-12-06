@@ -1971,7 +1971,8 @@ class MacLinkBackup(unittest.TestCase):
         for rel, body in (("paypay/payments.sqlite3", b"LEDGER"), ("paypay/orders.enc", b"ORD"),
                           ("puni/engine/udkeys.json", b"{}"), ("puni/engine/data/ywp_mst_youkai.txt", b"BIG"),
                           ("tsum/engine/tsum_debug.log", b"LOG"), ("tsum/engine/__pycache__/x.pyc", b"C"),
-                          ("tsum/engine/tsum_guest_transfers.json", b"[]")):
+                          ("tsum/engine/tsum_guest_transfers.json", b"[]"), ("paypay/vend/vdX/source.zip", b"ZIP"),
+                          ("paypay/discord_free_vend.json", b"{}")):
             (root / rel).parent.mkdir(parents=True, exist_ok=True)
             (root / rel).write_bytes(body)
         env = root / "x.env"
@@ -1979,9 +1980,9 @@ class MacLinkBackup(unittest.TestCase):
         raw = M.build_archive(root, env)
         names = tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz").getnames()
         for want in ("data/paypay/payments.sqlite3", "data/paypay/orders.enc", "data/puni/engine/udkeys.json",
-                     "data/tsum/engine/tsum_guest_transfers.json", "catsdaiko5.env", "backup.json"):
+                     "data/tsum/engine/tsum_guest_transfers.json", "data/paypay/discord_free_vend.json", "catsdaiko5.env", "backup.json"):
             self.assertIn(want, names)
-        for skip in ("ywp_mst_youkai.txt", "tsum_debug.log", ".pyc"):
+        for skip in ("ywp_mst_youkai.txt", "tsum_debug.log", ".pyc", "source.zip"):   # 自販機の商品ファイルは入れない（大きい）
             self.assertFalse(any(skip in n for n in names), skip)
         key = Fernet.generate_key().decode()
         blob = M.encrypt(raw, key)

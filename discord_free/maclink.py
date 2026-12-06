@@ -39,6 +39,8 @@ def _keep(path: Path) -> bool:
         return False
     if name.startswith("ywp_mst_") or name.endswith((".py", ".pyc", ".log", ".png", ".tmp")):
         return False
+    if path.parts[:2] == ("paypay", "vend"):   # 自販機の商品ファイル（オーナーが元を持っている・大きい）。商品の一覧（discord_free_vend.json）は入れる
+        return False                             # 2026-12-06：1MB の zip で上限（1.9MB）を超え、バックアップが毎回送れなくなったため
     return True
 
 
