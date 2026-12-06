@@ -2682,8 +2682,9 @@ class FreeBot(discord.Client):
         admin.console.audit(ia.user.id, f"管理AI を開いた（{label}）")
         await th.send(f"🤖 **管理AI（{label}）**です。ボットの状態・ログ・コードを見て答えます。ここにそのまま話しかけてください。\n"
                       "例：「いまの状態は？」「さっきのエラーの原因を調べて」「ツムツムの受付を止めて」\n"
-                      "-# 見るだけのことは AI が自分で調べます。状態を変える操作は、AI がお願いして、あなたが「✅ 実行」を押したときだけ動きます。"
-                      "お金・遠隔操作・ログインは AI にはできません。会話はボットの再起動で消えます。",
+                      "-# 見るだけのこと（状態・ログ・コード・git・テスト）は AI が自分で調べます。状態を変える操作・Mac のコマンド・"
+                      "ファイルの書きかえ・コミットは、AI がお願いして、あなたが「✅ 実行」を押したときだけ動きます"
+                      "（Mac の作業は、30分以内に暗証番号を通していることも要ります）。お金・ログインは AI にはできません。会話はボットの再起動で消えます。",
                       view=AdminAIView(self), allowed_mentions=discord.AllowedMentions.none())
         await ia.followup.send(f"🤖 管理AI のスレッドを作りました → {th.mention}", ephemeral=True)
 
@@ -2734,6 +2735,11 @@ class FreeBot(discord.Client):
                                            int(inp.get("end_line") or 1)), False
         if name == "search_source":
             return await asyncio.to_thread(adminai.search_source, str(inp.get("text") or "")), False
+        if name == "git_info":
+            return await asyncio.to_thread(adminai.git_info, str(inp.get("what") or "")), False
+        if name == "run_tests":
+            out = await asyncio.to_thread(adminai.run_tests, str(inp.get("target") or ""))
+            return out, not out.startswith("✅")
         return f"「{name}」という道具はありません。", True
 
     async def admin_ai_run(self, channel, conv) -> None:
@@ -2751,6 +2757,14 @@ class FreeBot(discord.Client):
         from discord_free import opsreg
         _view, change = adminai.operations(opsreg.REG)
         for b in res["approvals"]:
+            if b.name in adminai.NEEDS_UNLOCK:   # Mac の作業：コマンド・差分を見せる（形が悪ければ、カードを出さずに AI へ返す）
+                card, err = await asyncio.to_thread(adminai.exec_card, b.name, dict(b.input or {}))
+                if err:
+                    adminai.decide(conv, b.id, err, True)
+                    continue
+                await channel.send(card, view=AdminAIApproval(self, channel.id, b.id, b.name, dict(b.input or {})),
+                                   allowed_mentions=discord.AllowedMentions.none())
+                continue
             op = change.get(str((b.input or {}).get("name") or ""))
             if op is None:   # 頼めない操作 → 実行せずに AI へ返す
                 adminai.decide(conv, b.id, "この操作は管理AI からは頼めません（お金・ログイン・見え方などは、管理パネルから本人が行います）。", True)
@@ -2794,9 +2808,21 @@ class FreeBot(discord.Client):
         if conv.busy:
             return await ia.response.send_message("⏳ いま考えています。少し待ってから押してください。", ephemeral=True)
         _view, change = adminai.operations(opsreg.REG)
+        exec_ = op_name in adminai.NEEDS_UNLOCK
+        if ok and exec_ and (not admin.console.unlocked(self.settings, ia.user.id) or admin.console.locked_minutes(self.settings)):
+            return await ia.response.send_message(   # Mac の作業は、30分以内に暗証番号（＋6桁）を通していることも要る
+                "🔒 Mac の作業には、先に暗証番号（＋iPhone の6桁）が要ります。通したら30分は、承認ボタンだけで動きます。",
+                ephemeral=True, view=admin.unlock_view())
         conv.busy = True
         try:
-            if ok and op_name in change:
+            if ok and exec_:
+                await ia.response.defer()
+                text = await asyncio.to_thread(adminai.do_exec, op_name, args)
+                err = not (text.startswith("✅") or text.startswith("終了コード 0"))
+                admin.console.audit(ia.user.id, f"管理AI の Mac の作業 {op_name} を実行（中身は記録しない）")
+                await self.notify(f"🖥 **管理AI の Mac の作業**（<@{ia.user.id}> が承認）：`{op_name}`")
+                await ia.message.edit(content=ia.message.content[:1700] + f"\n**→ {'✅' if not err else '⚠️'} {text.splitlines()[0][:200]}**", view=None)
+            elif ok and op_name in change:
                 await ia.response.defer()
                 r = await opsreg.call(self, op_name, args, who=ia.user.id, via="discord")
                 text, err = adminai.redact(f"{r['title']}：{r['text']}"), not r["ok"]
@@ -2928,7 +2954,7 @@ class FreeBot(discord.Client):
         if kind == "wanted":
             return community.wanted_text(), community.WantedPanel()
         if kind == "vend":
-            return vend.panel_text(self.vend.active()), vend.VendPanel()
+            return "", vend.VendPanel()   # 中身は埋め込み（panel_embed・商品ごとの欄）
         if kind == "console":
             return admin.console_panel_text(self), admin.ConsoleView(self.console_live())
         if kind == "verify":
@@ -2949,6 +2975,8 @@ class FreeBot(discord.Client):
             return support.news_embed(self.settings.get("news") or [])
         if kind == "recruit":
             return recruit.embed(self.settings)
+        if kind == "vend":
+            return vend.panel_embed(self.vend.active())
         return None
 
     def private_problems(self, ch) -> list[str]:

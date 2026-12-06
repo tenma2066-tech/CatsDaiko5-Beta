@@ -189,6 +189,38 @@ def panel_text(items: list[dict]) -> str:
             "\n-# 買ったものは、DM の「📦 もう一度受け取る」でいつでも受け取り直せます。再配布・転売は禁止です。")
 
 
+_NUM = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟"]
+DESC_LINES = 3     # 説明は最初の3行まで（長いと見にくい）
+DESC_WIDTH = 60    # 1行の最大の文字数
+
+
+def desc_lines(desc: str) -> str:
+    """説明を、引用の形（> ）で最大 DESC_LINES 行に整える。空行は詰める。"""
+    rows = [r.strip() for r in str(desc or "").splitlines() if r.strip()]
+    more = len(rows) > DESC_LINES
+    rows = [(r[:DESC_WIDTH] + "…") if len(r) > DESC_WIDTH else r for r in rows[:DESC_LINES]]
+    if more:
+        rows[-1] = rows[-1].rstrip("…") + "…"
+    return "\n".join("> " + r for r in rows)
+
+
+def panel_embed(items: list[dict]) -> discord.Embed:
+    """お客さん向けのパネル：商品ごとに1つの欄（番号・名前／値段と種類／説明3行まで）。"""
+    e = discord.Embed(title="🥤 ソースコード自販機", color=COLOR,
+                      description="欲しいものを選んで **PayPay・Kyash** で払うだけ！\n入金を確認したら **すぐにお渡し**します（DM にも届きます）。")
+    if not items:
+        e.add_field(name="🈳 いまは並んでいる商品がありません", value="入荷までお待ちください。", inline=False)
+    for i, v in enumerate(items[:ITEMS_MAX], 1):
+        num = _NUM[i - 1] if i <= len(_NUM) else f"{i}."
+        what = f"📄 ファイル（{size_text(int(v.get('size') or 0))}）" if v.get("kind") == "file" else "🔗 リンク"
+        body = f"💴 **{int(v['price']):,}円**　{what}"
+        if v.get("desc"):
+            body += "\n" + desc_lines(v["desc"])
+        e.add_field(name=f"{num} {v['name']}"[:256], value=body[:1024], inline=False)
+    e.set_footer(text="下の「🥤 商品を選んで買う」から ・ 買ったものは DM の「📦 もう一度受け取る」でいつでも受け取り直せます ・ 再配布・転売は禁止です")
+    return e
+
+
 def admin_text(items: list[dict]) -> str:
     if not items:
         return "🈳 自販機は空です。「➕ 商品を追加」から入れてください（ファイルかリンク）。"

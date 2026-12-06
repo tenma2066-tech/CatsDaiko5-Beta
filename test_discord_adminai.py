@@ -1,5 +1,6 @@
 """🤖 管理AI（discord_free/adminai.py とボットのつなぎ）。API は偽物で動かす（お金はかからない）。"""
 import asyncio
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -258,6 +259,118 @@ class BotSide(unittest.TestCase):
         ids = {b.custom_id for b in admin.InfoView().children}
         self.assertTrue({"free:adm:aiadm:sonnet", "free:adm:aiadm:opus"} <= ids)
         self.assertTrue({"aiadm_sonnet", "aiadm_opus"} <= set(admin.ACTIONS))
+
+
+class MacWork(unittest.TestCase):
+    """Mac の作業（コマンド・ファイル・git）。本物のリポジトリには触れず、一時フォルダの git で確かめる。"""
+
+    def setUp(self):
+        import subprocess
+        self.dir = Path(tempfile.mkdtemp()).resolve()
+        (self.dir / "mod.py").write_text("a = 1\nb = 2\nb = 2\n", encoding="utf-8")
+        for cmd in (["git", "init", "-q", "-b", "discord-free"], ["git", "config", "user.email", "t@example.com"],
+                    ["git", "config", "user.name", "t"], ["git", "add", "-A"], ["git", "commit", "-qm", "init"]):
+            subprocess.run(cmd, cwd=self.dir, capture_output=True, check=True)
+        self.p = patch.object(AI, "REPO", self.dir)
+        self.p.start()
+
+    def tearDown(self):
+        self.p.stop()
+
+    def test_shell_runs_in_repo_without_secret_env(self):
+        with patch.dict(os.environ, {"DISCORD_SHOP_TOKEN": "SECRET-TOKEN-X"}):
+            out = AI.exec_shell("pwd; env | grep -c SECRET-TOKEN-X; echo done")
+        self.assertIn("終了コード", out)
+        self.assertIn(str(self.dir), out)
+        self.assertIn("\n0\n", out)                                             # 秘密の環境変数は渡らない
+        self.assertIn("動かせません", AI.exec_shell("cat ~/.catsdaiko5.env"))      # 秘密のファイルは触らせない
+
+    def test_edit_checks_unique_and_shows_diff(self):
+        err, _ = AI.check_edit("mod.py", "b = 2", "b = 3")
+        self.assertIn("2 回", err)                                               # ちょうど1回でないと断る
+        err, diff = AI.check_edit("mod.py", "a = 1", "a = 10")
+        self.assertEqual(err, "")
+        self.assertIn("-a = 1", diff)
+        self.assertIn("+a = 10", diff)
+        self.assertTrue(AI.edit_file("mod.py", "a = 1", "a = 10").startswith("✅"))
+        self.assertIn("a = 10", (self.dir / "mod.py").read_text(encoding="utf-8"))
+
+    def test_write_limits(self):
+        for bad in ("../x.py", ".git/config", ".venv/a.py", "a.bin"):
+            self.assertIsNone(AI._writable(bad, False)[0], bad)
+        self.assertIn("もうあります", AI.create_file("mod.py", "x"))              # 上書きしない
+        self.assertTrue(AI.create_file("pkg/new.py", "x = 1\n").startswith("✅"))
+        self.assertTrue((self.dir / "pkg" / "new.py").is_file())
+
+    def test_git_info_and_commit_branch_guard(self):
+        AI.create_file("n.py", "y = 2\n")
+        self.assertIn("n.py", AI.git_info("status"))
+        self.assertIn("init", AI.git_info("log"))
+        import subprocess
+        subprocess.run(["git", "checkout", "-qb", "main"], cwd=self.dir, check=True)
+        self.assertIn("push しません", AI.commit_and_push("テスト"))           # discord-free 以外には push しない
+        subprocess.run(["git", "checkout", "-q", "discord-free"], cwd=self.dir, check=True)
+        out = AI.commit_and_push("テスト")                                       # origin が無いので push だけ失敗する
+        self.assertIn("push できませんでした", out)
+        self.assertIn("テスト", AI.git_info("log"))                               # コミットはできている
+
+    def test_cards_and_test_target(self):
+        card, err = AI.exec_card("run_shell", {"command": "git status", "reason": "確認"})
+        self.assertEqual(err, "")
+        self.assertIn("git status", card)
+        self.assertIn("```bash", card)
+        _c, err = AI.exec_card("run_shell", {"command": "cat ~/.catsdaiko5.env", "reason": ""})
+        self.assertIn("動かせません", err)
+        card, err = AI.exec_card("edit_file", {"path": "mod.py", "old_text": "a = 1", "new_text": "a = 5", "reason": "r"})
+        self.assertIn("```diff", card)
+        _c, err = AI.exec_card("edit_file", {"path": "mod.py", "old_text": "zzz", "new_text": "", "reason": ""})
+        self.assertIn("0 回", err)
+        self.assertIn("test_○○.py", AI.run_tests("rm -rf /"))                    # 変な target は動かさない
+
+    def test_shell_request_waits_for_owner(self):
+        conv = AI.Conversation("sonnet", OWNER)
+        AI.add_user(conv, "git status を見て")
+        sh = block(type="tool_use", id="s1", name="run_shell", input={"command": "ls", "reason": "見る"})
+        out = asyncio.run(AI.step(conv, FakeClient([resp([sh], "tool_use")]), AsyncMock()))
+        self.assertEqual([b.id for b in out["approvals"]], ["s1"])                # コマンドは承認待ち
+
+
+class MacWorkBot(unittest.TestCase):
+    def _ia(self, uid=OWNER):
+        msg = SimpleNamespace(content="カード", edit=AsyncMock())
+        return SimpleNamespace(user=SimpleNamespace(id=uid), channel=SimpleNamespace(id=55, send=AsyncMock(), typing=lambda: _Typing()),
+                               message=msg, response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock(), edit_message=AsyncMock()))
+
+    def test_needs_unlock_then_runs(self):
+        from discord_free import console, support
+        st = support.Settings(os.path.join(tempfile.mkdtemp(), "s.json"))
+        fake, _ch, _s = fake_bot()
+        fake.settings, fake.notify = st, AsyncMock()
+        conv = AI.Conversation("sonnet", OWNER)
+        conv.pending = [block(id="s1")]
+        fake.admin_ai[55] = conv
+        ia = self._ia()
+        with patch.object(AI, "do_exec", return_value="終了コード 0\nok") as do:
+            asyncio.run(fake.admin_ai_decide(ia, 55, "s1", "run_shell", {"command": "ls"}, True))
+            do.assert_not_called()                                                # 暗証番号を通していない → 動かさない
+            self.assertIn("暗証番号", ia.response.send_message.await_args.args[0])
+            console.unlock(st, OWNER)
+            with patch.object(B.aichat, "make_client", return_value=FakeClient([resp([block(type="text", text="見ました")])])):
+                asyncio.run(fake.admin_ai_decide(self._ia(), 55, "s1", "run_shell", {"command": "ls"}, True))
+            do.assert_called_once_with("run_shell", {"command": "ls"})
+        self.assertEqual(conv.pending, [])
+
+    def test_exec_card_posted_with_command(self):
+        fake, ch, sent = fake_bot()
+        conv = AI.Conversation("sonnet", OWNER)
+        AI.add_user(conv, "x")
+        sh = block(type="tool_use", id="s1", name="run_shell", input={"command": "uptime", "reason": "見る"})
+        with patch.object(B.aichat, "make_client", return_value=FakeClient([resp([sh], "tool_use")])):
+            asyncio.run(fake.admin_ai_run(ch, conv))
+        cards = [(a, k) for a, k in sent if a and "コマンドを動かしたい" in a[0]]
+        self.assertEqual(len(cards), 1)
+        self.assertIn("uptime", cards[0][0][0])
+        self.assertIsInstance(cards[0][1]["view"], B.AdminAIApproval)
 
 
 if __name__ == "__main__":

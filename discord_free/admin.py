@@ -1984,6 +1984,37 @@ class OpenModal(AuthModal):
         await interaction.client.console_open(interaction)
 
 
+class UnlockModal(AuthModal):
+    """管理AI の Mac の作業の前に：暗証番号（＋6桁）を通す。通したら30分は、承認ボタンだけで動く。"""
+
+    def __init__(self, settings):
+        super().__init__("🔓 暗証番号（30分有効）", settings)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        ok, why = self.auth(interaction)
+        if not ok:
+            return await _con_fail(interaction, why)
+        console.unlock(interaction.client.settings, interaction.user.id)
+        console.audit(interaction.user.id, "管理AI の Mac の作業のために暗証番号を通した（30分）")
+        await _send(interaction, f"🔓 通しました。{console.UNLOCK_FOR // 60}分のあいだは、承認ボタンだけで動きます。もう一度「✅ 実行」を押してください。")
+
+
+def unlock_view() -> discord.ui.View:
+    """「🔓 暗証番号を通す」ボタン（押した本人がオーナーのときだけフォームを出す）。"""
+    v = discord.ui.View(timeout=600)
+    b = discord.ui.Button(label="🔓 暗証番号を通す", style=discord.ButtonStyle.primary)
+
+    async def cb(ia: discord.Interaction):
+        if not _guard(ia):
+            return await ia.response.send_message(DENIED, ephemeral=True)
+        if not console.pin_set(ia.client.settings):
+            return await _send(ia, "⚠️ 先に遠隔操作のパネルで「🔑 暗証番号」を決めてください。")
+        await ia.response.send_modal(UnlockModal(ia.client.settings))
+    b.callback = cb
+    v.add_item(b)
+    return v
+
+
 class InputModal(discord.ui.Modal, title="コンソールに入力"):
     text = discord.ui.TextInput(label="入力（何行でも＝まとめて実行。^C・^D も使える）", style=discord.TextStyle.paragraph, max_length=4000)
 

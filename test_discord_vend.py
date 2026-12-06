@@ -59,6 +59,11 @@ class Basics(unittest.TestCase):
         t = vend.panel_text([{"name": "ツール", "price": 500, "kind": "file", "size": 2048, "desc": ""}])
         self.assertIn("ツール", t)
         self.assertIn("500円", t)
+        e = vend.panel_embed([{"name": "ツール", "price": 500, "kind": "file", "size": 2048, "desc": "1\n2\n\n3\n4"}])
+        self.assertEqual(e.fields[0].name, "1️⃣ ツール")                          # 商品ごとに1つの欄
+        self.assertIn("500円", e.fields[0].value)
+        self.assertEqual(e.fields[0].value.count("> "), vend.DESC_LINES)          # 説明は3行まで・空行は詰める
+        self.assertIn("いまは並んでいる商品がありません", vend.panel_embed([]).fields[0].name)
         self.assertIn("vend", core.PANEL_KINDS)
         self.assertIn("vend", B.SETUP_LABELS)
         self.assertLessEqual(len(core.GAMES) + len(B.SETUP_LABELS), 25)
