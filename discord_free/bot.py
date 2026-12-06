@@ -1420,7 +1420,7 @@ SETUP_LABELS = {"admin": "🛠 管理パネル（全部まとめて）", "ticket
                 "record": "🏆 代行実績", "news": "📢 お知らせ", "status": "📡 対応状況の表示", "verify": "✅ 認証",
                 "recruit": "📣 管理者募集", "invite": "🤝 招待キャンペーン",
                 "promo_mutual": "🤝 相互宣伝", "promo_paid": "💰 有料宣伝", "promo_ticket": "📩 宣伝のお問い合わせ",
-                "intro": "🙋 自己紹介", "market": "🛍️ 売りたいもの", "console": "🖥 Mac の遠隔操作（管理者だけのチャンネルに）"}
+                "intro": "🙋 自己紹介", "market": "🛍️ 売りたいもの", "wanted": "🔎 買いたいもの", "console": "🖥 Mac の遠隔操作（管理者だけのチャンネルに）"}
 
 
 class PanelNotPrivate(Exception):
@@ -1524,7 +1524,7 @@ class FreeBot(discord.Client):
         self.add_view(recruit.RecruitPanel())
         self.add_view(invite.InvitePanel())
         for v in (promo.MutualPanel(), promo.PaidPanel(), promo.PromoTicketPanel(),   # 📣 相互宣伝の3つのパネル
-                  community.IntroPanel(), community.MarketPanel()):                   # 💬 自己紹介・売りたいもの
+                  community.IntroPanel(), community.MarketPanel(), community.WantedPanel()):                   # 💬 自己紹介・売りたいもの
             self.add_view(v)
         self.add_view(AIThreadView())
         self.add_view(admin.ConsoleView(False))   # 遠隔操作（開く／閉じる の両方の形）と、コンソールの画面の下のボタン
@@ -2564,6 +2564,8 @@ class FreeBot(discord.Client):
             return community.intro_text(), community.IntroPanel()
         if kind == "market":
             return community.market_text(), community.MarketPanel()
+        if kind == "wanted":
+            return community.wanted_text(), community.WantedPanel()
         if kind == "console":
             return admin.console_panel_text(self), admin.ConsoleView(self.console_live())
         if kind == "verify":
@@ -3342,16 +3344,20 @@ class FreeBot(discord.Client):
         await asyncio.to_thread(self.community.set_intro, uid, ch.id, m.id)
         await interaction.followup.send(f"✅ 自己紹介を載せました！ → {m.jump_url}", ephemeral=True)
 
-    async def market_post(self, interaction: discord.Interaction, title: str, price: str, desc: str, contact: str) -> None:
+    async def market_post(self, interaction: discord.Interaction, title: str, price: str, desc: str, contact: str,
+                          kind: str = "sell") -> None:
+        """kind：sell＝🛍️ 売りたいもの／buy＝🔎 買いたいもの（作りは同じ。載せるチャンネルと上限の数え方が別）。"""
         await interaction.response.defer(ephemeral=True, thinking=True)
-        ch = self._panel_channel("market")
+        buy = kind == "buy"
+        ch = self._panel_channel("wanted" if buy else "market")
         if ch is None:
-            return await interaction.followup.send("出品のチャンネルが見つかりません。管理者にお知らせください。", ephemeral=True)
+            return await interaction.followup.send("載せるチャンネルが見つかりません。管理者にお知らせください。", ephemeral=True)
         uid = interaction.user.id
-        err = community.check_listing(title, price, desc, contact) or await asyncio.to_thread(self.community.can_list, uid)
+        err = (community.check_listing(title, price, desc, contact)
+               or await asyncio.to_thread(self.community.can_list, uid, None, "buy" if buy else "sell"))
         if err:
-            return await interaction.followup.send(f"⚠️ {err}", ephemeral=True)
-        item = await asyncio.to_thread(self.community.add_listing, uid, title, price, desc, contact)
+            return await interaction.followup.send(f"⚠️ {err.replace('出品', '募集') if buy else err}", ephemeral=True)
+        item = await asyncio.to_thread(self.community.add_listing, uid, title, price, desc, contact, None, "buy" if buy else "sell")
         try:
             m = await ch.send(embed=community.listing_embed(item, interaction.user.display_name), view=community.listing_view(item["id"]),
                               allowed_mentions=discord.AllowedMentions.none())
@@ -3360,7 +3366,8 @@ class FreeBot(discord.Client):
             log.exception("free: market post failed")
             return await interaction.followup.send("⚠️ 出品できませんでした。少し待ってからもう一度どうぞ。", ephemeral=True)
         await asyncio.to_thread(self.community.set_posted, item["id"], ch.id, m.id)
-        await interaction.followup.send(f"✅ 出品しました！ → {m.jump_url}\n売れたら、出品の「🗑 取り下げ」で消してください。", ephemeral=True)
+        await interaction.followup.send((f"✅ 載せました！ → {m.jump_url}\n見つかったら「🗑 取り下げ」で消してください。" if buy else
+                                         f"✅ 出品しました！ → {m.jump_url}\n売れたら、出品の「🗑 取り下げ」で消してください。"), ephemeral=True)
 
     async def market_action(self, interaction: discord.Interaction, act: str, lid: str) -> None:
         item = await asyncio.to_thread(self.community.listing, lid)

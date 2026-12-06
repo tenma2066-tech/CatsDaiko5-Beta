@@ -60,6 +60,8 @@ class Basics(unittest.TestCase):
         self.assertLessEqual(len(core.GAMES) + len(B.SETUP_LABELS), 25)
         ids = {c.custom_id for v in (C.IntroPanel(), C.MarketPanel()) for c in v.children}
         self.assertEqual(ids, {"cm:intro", "cm:sell"})
+        self.assertEqual([c.custom_id for c in C.WantedPanel().children], ["cm:want"])
+        self.assertIn("自己責任", C.wanted_text())
         self.assertIn("自己責任", C.market_text())
         self.assertIn("引き継ぎコード", C.rules_text("media"))                     # 乗っ取りの注意
 
@@ -132,11 +134,11 @@ class Install(unittest.TestCase):
                 self.assertTrue(ow.send_messages and ow.attach_files)                  # 書き込み・画像OK
                 c.send.assert_awaited_once()                                           # ルールの案内
                 c.send.return_value.pin.assert_awaited()
-        self.assertEqual(placed, ["intro", "market"])
+        self.assertEqual(placed, ["intro", "market", "wanted"])
         self.assertEqual(made["chs"][1000].slow, 5)                                    # 雑談はゆっくりモード
         text2 = asyncio.run(fake.community_install(guild))                             # 2回目
         self.assertIn("もうあった", text2)
-        self.assertEqual(len(made["chs"]), 4)
+        self.assertEqual(len(made["chs"]), len(C.CHANNELS))
         for c in made["chs"].values():
             if c.name in writable:
                 c.send.assert_awaited_once()                                           # 案内は1回だけ
@@ -256,6 +258,21 @@ class IntroAndMarket(unittest.TestCase):
         gone = ia(U1, msg)
         asyncio.run(fake.market_action(gone, "del", lid))
         self.assertIn("もうありません", gone.response.send_message.await_args.args[0])
+
+    def test_wanted_is_separate_from_selling(self):
+        fake = self._fake("wanted")
+        for _ in range(C.MARKET_MAX):                                                  # 買いたいを上限まで出しても
+            asyncio.run(fake.market_post(ia(), "石垢", "1000円まで", "", "", kind="buy"))
+        kw, _m = self.sent[0]
+        self.assertTrue(kw["embed"].title.startswith("🔎 買いたい："))
+        self.assertEqual(kw["embed"].fields[0].name, "💴 予算")
+        i = ia()
+        asyncio.run(fake.market_post(i, "石垢", "1000円まで", "", "", kind="buy"))
+        self.assertIn("募集", i.followup.send.await_args.args[0])                     # 買いたいの上限
+        self.assertEqual(fake.community.can_list(U1, None, "sell"), "")               # 売りたいは別に数える
+        j = ia()
+        asyncio.run(fake.market_post(j, "a", "1円", "", ""))                            # 売りたいのチャンネルが無い
+        self.assertIn("見つかりません", j.followup.send.await_args.args[0])
 
     def test_market_limits_and_links(self):
         fake = self._fake("market")

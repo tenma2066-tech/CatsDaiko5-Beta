@@ -4,6 +4,7 @@
   ゆっくりモード（連投よけ）と、最初にルールの案内を1回だけ置いてピン留め。宣伝の招待リンクは消して「📣 相互宣伝へ」と案内する
   （本文を読める設定のときだけ）。
 - 🙋 自己紹介（パネル kind "intro"）：ボタン → 呼び方・好きなゲーム・ひとこと → ボットが埋め込みで載せる（1人1つ。書き直すと前のを消す）。
+- 🔎 買いたいもの（パネル kind "wanted"）：売りたいものと同じ作り（欲しいもの・予算・説明・連絡方法）。上限は種類ごとに別に数える。
 - 🛍️ 売りたいもの（パネル kind "market"）：ボタン → 商品名・値段・説明・連絡方法 → ボットが埋め込みで載せる。
   1人 MARKET_MAX 件まで。🗑 取り下げ（出した本人・オーナー）／🚩 通報（だれでも → オーナーに DM）。
   リンクは書けない（詐欺サイトへの誘導よけ）。取引は本人どうし・お店は関わらない（パネルに明記）。
@@ -26,14 +27,17 @@ CHANNELS = (
     ("chat", "🗣️｜雑談", True, 5, "なんでも気軽に話そう！ 宣伝は「📣 相互宣伝」へ。荒らし・晒し・個人情報はNG。"),
     ("intro", "🙋｜自己紹介", False, 0, "ボタンから自己紹介を書けます。"),
     ("market", "🛍️｜売りたいもの", False, 0, "ボタンから出品できます。取引は自己責任で！"),
+    ("wanted", "🔎｜買いたいもの", False, 0, "ボタンから「これ欲しい！」を出せます。取引は自己責任で！"),
     ("media", "📸｜スクショ・自慢", True, 10, "ガチャ結果・編成・ランキングなど、自慢の画像をどうぞ！"),
 )
-PANEL_KINDS = ("intro", "market")
+PANEL_KINDS = ("intro", "market", "wanted")
+LIST_KINDS = ("sell", "buy")   # 出品の種類：売りたい・買いたい
 MARKET_MAX = 3            # 1人が同時に出せる出品の数
 MARKET_DAY = 5            # 1人が1日に出せる出品の数
 REPORT_KEEP = 7 * 86400
 COLOR_INTRO = 0x57F287
 COLOR_MARKET = 0xEB459E
+COLOR_WANTED = 0x3498DB
 _LINK = re.compile(r"https?://|www\.|discord(?:\.gg|app\.com/invite|\.com/invite)/", re.I)
 _INVITE = re.compile(r"discord(?:\.gg|app\.com/invite|\.com/invite)/[A-Za-z0-9-]+", re.I)
 
@@ -96,26 +100,33 @@ class Store:
             self._save()
 
     # ---- 出品
-    def can_list(self, uid: int, now: float | None = None) -> str:
+    def can_list(self, uid: int, now: float | None = None, kind: str = "sell") -> str:
         now = time.time() if now is None else now
         with self._lock:
-            active = sum(1 for x in self._d["listings"].values() if x.get("uid") == int(uid))
-            day = [t for t in self._d["posted"].get(str(uid), []) if now - float(t) < 86400]
+            active = sum(1 for x in self._d["listings"].values() if x.get("uid") == int(uid) and x.get("kind", "sell") == kind)
+            day = [t for t in self._d["posted"].get(self._pkey(uid, kind), []) if now - float(t) < 86400]
         if active >= MARKET_MAX:
             return f"出品は1人 {MARKET_MAX} 件までです。前の出品を「🗑 取り下げ」してからどうぞ。"
         if len(day) >= MARKET_DAY:
             return f"出品は1日 {MARKET_DAY} 件までです。明日またどうぞ。"
         return ""
 
-    def add_listing(self, uid: int, title: str, price: str, desc: str, contact: str, now: float | None = None) -> dict:
+    @staticmethod
+    def _pkey(uid: int, kind: str) -> str:
+        return str(uid) if kind == "sell" else f"{uid}:{kind}"   # 売りたい は前からの形のまま
+
+    def add_listing(self, uid: int, title: str, price: str, desc: str, contact: str, now: float | None = None,
+                    kind: str = "sell") -> dict:
         now = time.time() if now is None else now
+        kind = kind if kind in LIST_KINDS else "sell"
         with self._lock:
             lid = "mk" + secrets.token_urlsafe(8).replace("-", "x").replace("_", "y")
-            item = {"id": lid, "uid": int(uid), "title": str(title).strip()[:60], "price": str(price).strip()[:30],
+            item = {"id": lid, "uid": int(uid), "kind": kind, "title": str(title).strip()[:60], "price": str(price).strip()[:30],
                     "desc": str(desc or "").strip()[:800], "contact": str(contact or "").strip()[:80], "msg": 0, "ch": 0, "ts": now}
             self._d["listings"][lid] = item
-            day = [t for t in self._d["posted"].get(str(uid), []) if now - float(t) < 86400]
-            self._d["posted"][str(uid)] = day + [now]
+            key = self._pkey(uid, kind)
+            day = [t for t in self._d["posted"].get(key, []) if now - float(t) < 86400]
+            self._d["posted"][key] = day + [now]
             self._save()
             return dict(item)
 
@@ -185,6 +196,16 @@ def market_text() -> str:
             "-# 先払いの持ち逃げに注意・リンクは書けません・怪しい出品は「🚩 通報」へ。")
 
 
+def wanted_text() -> str:
+    return ("## 🔎 買いたいもの\n"
+            "「これ欲しい！」を出しておくと、持っている人から連絡が来るかも 👀\n"
+            "> ① 「🔎 欲しいものを出す」を押して、欲しいもの・予算・説明を入れる\n"
+            "> ② 売れる人は、出した人に DM で連絡\n"
+            f"> 🗑 見つかったら「取り下げ」で消してね（1人 {MARKET_MAX} 件まで）\n"
+            "⚠️ **取引は本人どうしの自己責任です。TN SHOP は関わりません。**\n"
+            "-# 先払いの持ち逃げに注意・リンクは書けません・怪しいものは「🚩 通報」へ。")
+
+
 def intro_embed(member, name: str, games: str, word: str) -> discord.Embed:
     e = discord.Embed(title=f"🙋 {str(name).strip()[:60] or member.display_name}", color=COLOR_INTRO,
                       description=str(word or "").strip()[:900] or "よろしくお願いします！")
@@ -198,9 +219,11 @@ def intro_embed(member, name: str, games: str, word: str) -> discord.Embed:
 
 
 def listing_embed(item: dict, seller_name: str = "") -> discord.Embed:
-    e = discord.Embed(title=f"🛍️ {item['title']}", color=COLOR_MARKET, description=item.get("desc") or "（説明なし）")
-    e.add_field(name="💴 値段", value=item.get("price") or "要相談")
-    e.add_field(name="🙋 出品者", value=f"<@{item['uid']}>")
+    buy = item.get("kind") == "buy"
+    e = discord.Embed(title=("🔎 買いたい：" if buy else "🛍️ ") + item["title"], color=COLOR_WANTED if buy else COLOR_MARKET,
+                      description=item.get("desc") or "（説明なし）")
+    e.add_field(name="💴 予算" if buy else "💴 値段", value=item.get("price") or "要相談")
+    e.add_field(name="🙋 出した人" if buy else "🙋 出品者", value=f"<@{item['uid']}>")
     if item.get("contact"):
         e.add_field(name="📩 連絡方法", value=item["contact"], inline=False)
     e.set_footer(text="取引は本人どうしの自己責任です（TN SHOP は関わりません）" + (f"・{seller_name}" if seller_name else ""))
@@ -226,6 +249,28 @@ class ListingModal(discord.ui.Modal, title="🛍️ 出品する"):
     async def on_submit(self, interaction: discord.Interaction):
         await interaction.client.market_post(interaction, str(self.item.value), str(self.price.value), str(self.desc.value or ""),
                                              str(self.contact.value or ""))
+
+
+class WantedModal(discord.ui.Modal, title="🔎 欲しいものを出す"):
+    item = discord.ui.TextInput(label="欲しいもの", max_length=60)
+    price = discord.ui.TextInput(label="予算", max_length=30, placeholder="例：1000円まで・要相談")
+    desc = discord.ui.TextInput(label="説明", style=discord.TextStyle.paragraph, max_length=800, required=False)
+    contact = discord.ui.TextInput(label="連絡方法（任意）", required=False, max_length=80, placeholder="例：DM ください")
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await interaction.client.market_post(interaction, str(self.item.value), str(self.price.value), str(self.desc.value or ""),
+                                             str(self.contact.value or ""), kind="buy")
+
+
+class WantedPanel(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="🔎 欲しいものを出す", style=discord.ButtonStyle.primary, custom_id="cm:want")
+    async def want(self, interaction: discord.Interaction, _b):
+        if interaction.client.is_blocked(interaction.user.id):
+            return await interaction.response.send_message("現在ご利用いただけません。", ephemeral=True)
+        await interaction.response.send_modal(WantedModal())
 
 
 class IntroPanel(discord.ui.View):
