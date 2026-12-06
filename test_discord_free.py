@@ -1779,6 +1779,49 @@ class PayWordingNewsTidy(unittest.TestCase):
         for key in ("pp_try", "tidy", "news_add", "news_del"):
             self.assertIn(key, admin.ACTIONS)
 
+    def test_edit_panel_reposts_on_edit_cap(self):
+        """1時間より前のメッセージの編集上限(30046)で弾かれたら、消して貼り直す。他のエラーは投げ直す。"""
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        import discord
+
+        from discord_free import bot as B
+
+        class Boom(discord.HTTPException):
+            def __init__(self, code):
+                self.code = code
+                self.status = 429
+                self.text = ""
+
+        # ① 30046 → 消して新しく貼る（新しい id を返す）
+        deleted = []
+        ch = SimpleNamespace(
+            get_partial_message=lambda mid: SimpleNamespace(
+                edit=AsyncMock(side_effect=Boom(30046)),
+                delete=AsyncMock(side_effect=lambda: deleted.append(mid))),
+            send=AsyncMock(return_value=SimpleNamespace(id=999)))
+        new_mid = asyncio.run(B.FreeBot._edit_panel(SimpleNamespace(), ch, 100, "t", None, None))
+        self.assertEqual((new_mid, deleted), (999, [100]))
+        ch.send.assert_awaited_once()
+
+        # ② 編集が通れば、同じ id のまま
+        ch2 = SimpleNamespace(
+            get_partial_message=lambda mid: SimpleNamespace(edit=AsyncMock()),
+            send=AsyncMock())
+        same = asyncio.run(B.FreeBot._edit_panel(SimpleNamespace(), ch2, 100, "t", None, None))
+        self.assertEqual(same, 100)
+        ch2.send.assert_not_awaited()
+
+        # ③ 別のエラー（30046 以外）はそのまま投げ直す
+        ch3 = SimpleNamespace(
+            get_partial_message=lambda mid: SimpleNamespace(edit=AsyncMock(side_effect=Boom(50001))),
+            send=AsyncMock())
+        with self.assertRaises(discord.HTTPException):
+            asyncio.run(B.FreeBot._edit_panel(SimpleNamespace(), ch3, 100, "t", None, None))
+        ch3.send.assert_not_awaited()
+
 
 class TicketReadMarks(unittest.TestCase):
     """チケットの未読・既読：書いたら 📩、相手が返事・入力・既読ボタンで ✅。"""

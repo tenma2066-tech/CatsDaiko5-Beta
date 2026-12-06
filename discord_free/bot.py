@@ -2427,6 +2427,23 @@ class FreeBot(discord.Client):
         for o in self.cfg.owners:
             await self.dm(int(o), "🔐 **管理用のパネルを更新できません**\n" + err.text())
 
+    async def _edit_panel(self, ch, mid: int, text, embed, view) -> int:
+        """パネルを書き換える。Discord の「1時間より前のメッセージの編集回数の上限」(30046) で
+        弾かれたら、そのメッセージを消して貼り直す（新規投稿はこの上限の対象外）。戻り値は（新しい）message id。
+        消されていた等の他のエラーはそのまま投げ直す（呼び元が NotFound を扱う）。"""
+        try:
+            await ch.get_partial_message(mid).edit(content=text or None, embed=embed, view=view)
+            return mid
+        except discord.HTTPException as exc:
+            if getattr(exc, "code", None) != 30046:
+                raise
+        try:
+            await ch.get_partial_message(mid).delete()
+        except discord.HTTPException:
+            pass
+        msg = await ch.send(text or None, embed=embed, view=view)
+        return msg.id
+
     async def _place(self, ch, kind: str, ready: bool | None = None) -> str:
         """パネルを1枚置く。すでに置いてあれば、置き直さずにその場で書き換える。戻り値 "updated" / "placed"。
         管理パネル・遠隔操作は、非公開を確かめてから（だめなら PanelNotPrivate）。"""
@@ -2437,9 +2454,9 @@ class FreeBot(discord.Client):
         old = self.panels.get(key)
         if old:
             try:
-                await ch.get_partial_message(old["message"]).edit(content=text or None, embed=embed, view=view)
-                self.panels.put(key, old["message"], kind)
-                return "updated"
+                new_mid = await self._edit_panel(ch, old["message"], text, embed, view)
+                self.panels.put(key, new_mid, kind)
+                return "updated" if new_mid == old["message"] else "placed"
             except discord.NotFound:
                 self.panels.drop(key)   # 消されていた → 新しく置く
         msg = await ch.send(text or None, embed=embed, view=view)
@@ -2525,7 +2542,9 @@ class FreeBot(discord.Client):
                     continue
                 text, view = await self.panel_content(kind, ready)
                 embed = await self.panel_embed(kind)
-                await ch.get_partial_message(mid).edit(content=text or None, embed=embed, view=view)
+                new_mid = await self._edit_panel(ch, mid, text, embed, view)
+                if new_mid != mid:
+                    self.panels.put(key, new_mid, kind)
                 done += 1
             except discord.NotFound:
                 self.panels.drop(key)
