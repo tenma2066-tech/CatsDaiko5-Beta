@@ -124,6 +124,11 @@ nc -z 127.0.0.1 9050 && echo tor-ok
 - 鍵 `MAC_BACKUP_KEY` は Mac の env と GitHub Secrets にある。戻し方：Mac に鍵があれば `tools/mac_restore.py --to <新フォルダ>`、
   Mac ごと失ったら `tools/mac_restore_github.py --to <新フォルダ>`（Actions `mac-restore.yml` が新しい Mac の公開鍵で包み直す）。どちらも本番で確認済み。
 - `~/catsdaiko-host/unattended/` 自体はバックアップに入っていない（この文書から作り直せる）。
+- 上限は暗号化前 1.9MB（`maclink.BACKUP_MAX`）。超えると毎回「バックアップが大きすぎて送れません」になり送られない。
+  2026-12-06 に自販機の商品ファイル（1.1MB の zip）で超えた → **自販機の商品ファイル `data/paypay/vend/` は入れない**（商品の一覧は入れる。元はオーナーが持っている）。
+  いまは約 0.96MB。大きいファイルを data/paypay に置く機能を足すときは、ここに入るかを考える。
+- **入っていないもの**：X自動化のデータ（`~/catsdaiko-host/xbot/data`：予約・ルール・記録・画像・ログイン）。Mac ごと失うと予約とルールは作り直し
+  （VPS の `/var/lib/xbot` に 2026-12-06 時点の写しは残っている）。移行用の鍵 `~/catsdaiko-host/xbot-migrate/priv.pem` も入っていない（移行のときだけ使う）。
 
 ---
 
@@ -136,3 +141,28 @@ nc -z 127.0.0.1 9050 && echo tor-ok
 | 「Mac が止まっています」の DM（VPS から） | 緊急用ボットが代わりに入っている。Mac の電源・Wi-Fi・電池を確かめる（そばの人） |
 | 新しい方式がおかしい | コンソールで `sudo sh ~/catsdaiko-host/unattended/rollback.sh`（ログインしたままのときに） |
 | Claude から push できない | §2 の github-auth.sh を、Mac にログインしているあいだに |
+| X自動化が動いていない・通知に「起動してもすぐ止まります」 | `tail -50 ~/catsdaiko-host/logs/xbot.log`。ボットは30秒ごとに起動し直す（設定 `xbot_on`）。下の §8 |
+| `playwright install` が何も出さずに止まる | `~/Library/Caches/ms-playwright/.links/` に `~/Downloads` の中を指す記録があると macOS の保護で読めずに固まる → その記録を `~/catsdaiko-host/pw-links-backup/` に移す（2026-12-06 にやった） |
+
+
+---
+
+## 8. X自動化（xbot）を Mac で動かす（2026-12-06〜）
+
+- **何**：X の予約投稿・DM 自動返信（ブラウザの自動操作。X の API は使わない）＋ Claude Haiku の返信・ふつうの投稿。前は VPS、2026-12-06 に Mac へ移した。
+- **場所**：プログラム `xbot/xbot/`（このリポジトリ）／中身の窓口 `discord_free/xbotmac.py`／データ `~/catsdaiko-host/xbot/data`（700：`xbot.sqlite3`・`uploads/`・`shots/`・`profile-iphone/`・`profile/`・`worker.lock`）／ログ `~/catsdaiko-host/logs/xbot.log`。
+- **動かし方**：常駐 `python -m xbot.worker` を **Discord のボットが子プロセスとして起動**（別のプロセスグループ）。ボットは30秒ごとに見て、止まっていれば起動し直す（設定 `xbot_on`。止めるのはパネルの「🔌」）。
+  常駐は `worker.lock` を持ち、2つ目は起動しない → ボットの再起動とは重ならない（ボットが再起動しても常駐はそのまま）。常駐の中に 127.0.0.1:8091 の窓口（Cookie・暗証番号の受け渡し・合言葉つき）。
+- **ブラウザ**：.venv の Playwright（1.65.2）の Chromium・WebKit（`~/Library/Caches/ms-playwright`）。投稿は iPhone 版（WebKit）、DM はパソコン版（Chromium）に毎回 Cookie を写して開く。ネットは家の回線（WARP は使わない）。
+- **鍵**：ボットが常駐に渡すのは `ANTHROPIC_API_KEY`・`ANTHROPIC_WORKSPACE_ID`・`AI_USD_JPY`・`XBOT_AI_MODEL` と PATH など決めたものだけ（ほかの秘密は渡さない）。
+- **操作**：Discord の専用チャンネル「🐦｜x自動化」のパネル（くわしくは `docs/XBOT_NOTES.md`）。Claude が CLI で触るときは：
+  - 状態：`.venv/bin/python -c "from discord_free import xbotmac as X; print(X.panel_text(True))"`
+  - 止める・起動：`X.stop_worker()`（区切りまで最大90秒待つ）→ ボットが2分以内に起動し直す。コードを変えたら止めて起動し直させる。
+  - 設定を直接：`X.load('store').put('paused', True)` など（常駐は20秒ごとに読み直す）。
+- **ログインが切れたら**：パネル「🔑 ログイン（Cookie）」に iPhone の Orion＋Cookie-Editor の Export → JSON を貼る。新しい端末では DM に「🔢 チャットの暗証番号」（4桁）が1回要る（2026-12-06 に入力済み）。
+- **VPS に戻すとき**：main の `xbot/deploy/run.txt` の1行目を `start` にして push（xbot-deploy.yml）→ VPS の xbot が動き出す。**先に Mac の「🔌」で止める**（二重投稿になる）。
+  VPS のデータは 2026-12-06 23:00 ごろの写しのまま（その後の予約の変更は入っていない）。VPS の古い管理サイト（tnshop-xbot.duckdns.org）は止めた（`retire`）。
+- **移行のやり方（もう一度やるとき）**：main の run.txt を `export` → VPS が xbot を止めて、予約・ルール・記録・画像・Cookie を **Mac の公開鍵（`xbot/deploy/migrate_pub.pem`）で暗号化**して Actions の成果物に（1日で消える）
+  → Mac で `gh run download <run> -n xbot-export -D <一時フォルダ>` → `.venv/bin/python -m discord_free.xbotmac import <フォルダ>`（中身は画面に出さない・一時停止にしておく）
+  → 常駐を起動 → `python -m discord_free.xbotmac login-import`（Cookie を常駐に渡して消す）→ `login-status` でログインを確かめる → 一時停止を元に戻す → 成果物を `gh api -X DELETE .../artifacts/<id>` で消す → run.txt を `retire`。
+  秘密鍵は `~/catsdaiko-host/xbot-migrate/priv.pem`（Mac だけ・600）。
