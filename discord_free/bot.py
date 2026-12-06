@@ -1466,6 +1466,7 @@ class FreeBot(discord.Client):
         self.login_guard = watch.LoginGuard()
         self._psp_missing: set[str] = set()   # 「入金済みなのに在庫が無い」を知らせた注文（同じ注文で何度も知らせない）
         self._intro_cooldown: dict[int, float] = {}   # 自己紹介の連投よけ
+        self._ai_refusals: dict[int, list[float]] = {}   # AI に回数を返した時刻（使いすぎの知らせ用）
         self._psp_announced: set[str] = set(self.settings.get("psp_announced") or [])   # プロスピの受付を二重に知らせない
         self._seen: dict[str, str] | None = None     # 見張り：注文 → 前に見た状態（None＝まだ一度も見ていない）
         self._alerted: dict[str, float] = {}          # 同じ異常を何度も知らせない（種類 → 最後に知らせた時刻）
@@ -2520,6 +2521,29 @@ class FreeBot(discord.Client):
         finally:
             getattr(self, "_watching", set()).discard(job_id)
             getattr(self, "_progress_tasks", {}).pop(job_id, None)
+
+    async def ai_watch(self, uid: int, ok: bool) -> None:
+        """AI チャットの見張り（知らせるだけ。お客さんの利用は止めない）：
+        ①今日の原価が設定の額を超えた ②同じ人が1時間に何度も「回数を返した（断られた・失敗）」→ オーナーに知らせる。"""
+        now = time.time()
+        rec = [t for t in self._ai_refusals.get(uid, []) if now - t < 3600]
+        if ok:
+            self._ai_refusals.pop(uid, None)
+        else:
+            rec.append(now)
+            self._ai_refusals[uid] = rec
+            if len(rec) >= aichat.REFUSE_ALERT:
+                await self.alert(f"airefuse:{uid}", f"🤖 **AIチャット**：<@{uid}> の質問が、この1時間で {len(rec)} 回「答えられない・失敗」で"
+                                                    "回数を返しています（原価はかかっています）。様子を見てください。")
+        try:
+            limit = int(self.settings.get("ai_cost_alert") or aichat.COST_ALERT_YEN)
+        except (TypeError, ValueError):
+            limit = aichat.COST_ALERT_YEN
+        day = aichat.today()
+        c = await asyncio.to_thread(self.ai_store.cost_day, day)
+        if c["cost"] >= limit:
+            await self.alert(f"aicost:{day}", f"🤖 **AIチャットの今日の原価が 約{c['cost']:,.0f}円** になりました（売上 {c['rev']:,}円・{c['n']}回）。"
+                                              f"お客さんの利用は止めていません。気になるときは管理パネルの「🤖 AIの原価」で確かめてください。")
 
     async def alert(self, key: str, text: str, every: float = 6 * 3600) -> None:
         """異常を知らせる（通知チャンネル。無ければ管理者に DM）。同じ種類は every 秒に1回まで。"""
@@ -3889,10 +3913,11 @@ class FreeBot(discord.Client):
                     got = await asyncio.to_thread(aichat.ask, plan, t.get("hist") or [], text, blocks)
                 ok, out = got[0], got[1]
                 if len(got) > 2 and got[2]:
-                    self.ai_store.add_cost(plan, got[2])   # 原価の記録（日報・管理パネル）
+                    self.ai_store.add_cost(plan, got[2], paid=ok)   # 原価の記録（回数を返した分は売上に数えない）
             except Exception:  # noqa: BLE001  「入力中…」の表示や通信の失敗でも、使った回数は戻す
                 log.exception("free: ai answer failed")
                 ok, out = False, "返事を作れませんでした。回数は戻しました。もう一度どうぞ。"
+            await self.ai_watch(uid, ok)   # 使いすぎ・断られる質問の繰り返しをオーナーに知らせる（お客さんは止めない）
             if not ok:
                 self.ai_store.give_back(uid, plan, len(blocks))
                 return await channel.send(f"⚠️ {out}")

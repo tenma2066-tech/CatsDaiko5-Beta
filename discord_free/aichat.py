@@ -49,6 +49,15 @@ SYSTEM = ("あなたは Discord のサーバー「TN SHOP」で、利用者の�
           "長くなりすぎないように、要点から答えてください。")
 
 
+COST_ALERT_YEN = 1000     # 1日の原価がこれを超えたらオーナーに知らせる（止めはしない。設定 ai_cost_alert で変えられる）
+REFUSE_ALERT = 5           # 1時間に、回数を返した（断られた・失敗）がこれだけ続いた人をオーナーに知らせる
+
+
+def today() -> str:
+    import datetime
+    return datetime.datetime.now(core.JST).strftime("%Y-%m-%d")
+
+
 def plan_label(key: str) -> str:
     _m, name, lv, unit = PLANS[key]
     return f"{lv}レベル（{name}）"
@@ -160,7 +169,8 @@ class Store:
             self._save()
 
     # ---- 原価の記録（日ごと・レベルごと。60日分）
-    def add_cost(self, plan: str, cost_yen: float, now: float | None = None) -> None:
+    def add_cost(self, plan: str, cost_yen: float, now: float | None = None, paid: bool = True) -> None:
+        """原価を足す。paid=False（AI が断った・失敗して回数を返した）なら、原価だけ足して売上には数えない。"""
         import datetime
         now = time.time() if now is None else now
         day = datetime.datetime.fromtimestamp(now, core.JST).strftime("%Y-%m-%d")
@@ -169,7 +179,8 @@ class Store:
             row = costs.setdefault(day, {}).setdefault(plan, {"n": 0, "cost": 0.0, "rev": 0})
             row["n"] += 1
             row["cost"] = round(row["cost"] + float(cost_yen), 3)
-            row["rev"] += PLANS[plan][3] if plan in PLANS else 0
+            if paid:
+                row["rev"] += PLANS[plan][3] if plan in PLANS else 0
             for old in sorted(costs)[:-60]:
                 del costs[old]
             self._save()

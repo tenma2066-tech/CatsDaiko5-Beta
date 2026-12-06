@@ -53,6 +53,8 @@ class WebTerm:
     def __init__(self, rows: int = 30, cols: int = 100, argv: list | None = None, env: dict | None = None):
         import pty
         argv = argv or [os.environ.get("SHELL") or "/bin/zsh", "-l"]
+        self._lock = threading.Lock()
+        self._closed = False   # 閉じたら、端末の番号（fd）には触らない。番号を閉じるのは読む係（_reader）だけ
         self.master, slave = pty.openpty()
         self.set_size(rows, cols)
         self.proc = subprocess.Popen([sys.executable, "-c", _CTTY, *argv], stdin=slave, stdout=slave, stderr=slave,
@@ -60,30 +62,41 @@ class WebTerm:
                                      start_new_session=True, close_fds=True)
         os.close(slave)
         self._buf = bytearray()
-        self._lock = threading.Lock()
         self._ev = threading.Event()
         self.last_input = self.started = time.time()
         threading.Thread(target=self._reader, daemon=True, name="webterm-reader").start()
 
     def _reader(self) -> None:
-        while True:
-            try:
-                r, _w, _x = select.select([self.master], [], [], 1.0)
-                if not r:
-                    if self.proc.poll() is not None:
+        """出力を読む係。端末の番号を閉じるのもこの係だけ（閉じたあとに同じ番号が新しい端末に使い回されても、
+        古い係が新しい端末を読んだり閉じたりしないように）。"""
+        try:
+            while not self._closed:
+                try:
+                    r, _w, _x = select.select([self.master], [], [], 1.0)
+                    if self._closed:
                         break
-                    continue
-                data = os.read(self.master, 65536)
-            except OSError:
-                break
-            if not data:
-                break
+                    if not r:
+                        if self.proc.poll() is not None:
+                            break
+                        continue
+                    data = os.read(self.master, 65536)
+                except OSError:
+                    break
+                if not data:
+                    break
+                with self._lock:
+                    self._buf += data
+                    if len(self._buf) > 4 * OUT_MAX:   # だれも取りに来ないとき、古いものから捨てる
+                        del self._buf[:len(self._buf) - 4 * OUT_MAX]
+                self._ev.set()
+        finally:
             with self._lock:
-                self._buf += data
-                if len(self._buf) > 4 * OUT_MAX:   # だれも取りに来ないとき、古いものから捨てる
-                    del self._buf[:len(self._buf) - 4 * OUT_MAX]
+                self._closed = True
+                try:
+                    os.close(self.master)
+                except OSError:
+                    pass
             self._ev.set()
-        self._ev.set()
 
     def take(self, wait: float = 0.0) -> bytes:
         if wait and not self._buf:
@@ -97,13 +110,19 @@ class WebTerm:
 
     def write(self, data: bytes) -> None:
         self.last_input = time.time()
-        os.write(self.master, data[:IN_MAX])
+        with self._lock:
+            if self._closed:
+                return
+            os.write(self.master, data[:IN_MAX])
 
     def set_size(self, rows: int, cols: int) -> None:
         import fcntl
         import termios
         rows, cols = max(5, min(int(rows), 200)), max(20, min(int(cols), 400))
-        fcntl.ioctl(self.master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        with self._lock:
+            if self._closed:
+                return
+            fcntl.ioctl(self.master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
 
     def alive(self) -> bool:
         return self.proc.poll() is None
@@ -112,6 +131,12 @@ class WebTerm:
         return (time.time() if now is None else now) - self.last_input > IDLE_CLOSE
 
     def close(self) -> None:
+        """シェルを止めて「閉じた」にする（何度呼んでもよい）。端末の番号は、読む係が1秒以内に閉じる。"""
+        with self._lock:
+            already = self._closed
+            self._closed = True
+        if already and self.proc.poll() is not None:
+            return
         try:
             os.killpg(self.proc.pid, signal.SIGHUP)
         except OSError:
@@ -123,10 +148,6 @@ class WebTerm:
                 os.killpg(self.proc.pid, signal.SIGKILL)
             except OSError:
                 pass
-        try:
-            os.close(self.master)
-        except OSError:
-            pass
 
 
 # ---------------------------------------------------------------- VPS とのやり取り（開いているあいだだけ）
@@ -184,15 +205,17 @@ def _loop(term: WebTerm, sid: str, stop: threading.Event, link_factory=_Link) ->
                 break
             stop.wait(1.0)
             continue
+        if not isinstance(res, dict):   # 想定外の応答でも、見張りの係を落とさない
+            res = {}
         if res.get("in"):
             try:
                 term.write(base64.b64decode(res["in"]))
-            except (ValueError, OSError):
+            except (ValueError, TypeError, OSError):
                 pass
         if isinstance(res.get("resize"), list) and len(res["resize"]) == 2:
             try:
                 term.set_size(*res["resize"])
-            except (OSError, ValueError):
+            except (OSError, ValueError, TypeError):
                 pass
         if res.get("close") or not alive:
             break

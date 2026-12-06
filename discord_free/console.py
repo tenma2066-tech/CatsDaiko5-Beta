@@ -23,6 +23,7 @@ PIN_MIN, PIN_MAX = 6, 32
 LOCK_AFTER, LOCK_FOR = 3, 3600
 CMD_TIMEOUT = 60
 OUT_MAX = 1800
+KEEP_BYTES = 256 * 1024   # コマンドの出力は、最後のこれだけ持つ
 HOST_DIR = Path.home() / "catsdaiko-host"
 LOG_FILE = HOST_DIR / "logs" / "app.log"
 AUDIT_FILE = HOST_DIR / "logs" / "console_audit.log"
@@ -225,12 +226,29 @@ def secure_logs() -> list[str]:
 
 
 async def run_shell(cmd: str, timeout: int = CMD_TIMEOUT) -> tuple[int | None, str]:
-    """コマンドを動かして (終了コード, 出力) を返す。時間切れなら打ち切って None。"""
+    """コマンドを動かして (終了コード, 出力) を返す。時間切れなら打ち切って None。
+    出力は最後の KEEP_BYTES だけ持つ（見せるのはもともと最後の OUT_MAX 文字だけ。`yes` のように出し続けるコマンドでも、
+    全部をメモリに溜めてボットごと落ちる、を起こさない）。"""
     proc = await asyncio.create_subprocess_shell(cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
                                                  cwd=str(Path.home()), stdin=asyncio.subprocess.DEVNULL,
                                                  start_new_session=True)
+    buf = bytearray()
+    cut = False
+
+    async def pump():
+        nonlocal cut
+        while True:
+            chunk = await proc.stdout.read(65536)
+            if not chunk:
+                break
+            buf.extend(chunk)
+            if len(buf) > KEEP_BYTES:
+                del buf[:len(buf) - KEEP_BYTES]
+                cut = True
+        await proc.wait()
+
     try:
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        await asyncio.wait_for(pump(), timeout=timeout)
     except asyncio.TimeoutError:
         import os
         import signal
@@ -240,7 +258,8 @@ async def run_shell(cmd: str, timeout: int = CMD_TIMEOUT) -> tuple[int | None, s
             proc.kill()
         await proc.wait()
         return None, f"（{timeout}秒で打ち切りました）"
-    return proc.returncode, out.decode("utf-8", "replace")
+    out = bytes(buf).decode("utf-8", "replace")
+    return proc.returncode, ("…（出力が多いので前を省きました）\n" + out if cut else out)
 
 
 def clip(text: str, limit: int = OUT_MAX) -> str:

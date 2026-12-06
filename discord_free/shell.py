@@ -63,13 +63,27 @@ _SMART = str.maketrans({"“": '"', "”": '"', "„": '"', "‘": "'", "’": "
                         "…": "...", "¥": "\\"})
 
 
+def _is_japanese(c: str) -> bool:
+    """ひらがな・カタカナ・漢字など（全角の英数字・記号と全角空白は除く）。"""
+    o = ord(c)
+    return o >= 0x2E80 and not (0xFF01 <= o <= 0xFF5E) and o != 0x3000
+
+
+def _half(word: str) -> str:
+    """全角の英数字・記号を半角に。ただし日本語が入った言葉（ファイル名など）は、そのまま
+    （「売上＞先月.csv」の ＞ を > にすると、シェルが「先月.csv」を空にして上書きしてしまうため）。"""
+    if any(_is_japanese(c) for c in word):
+        return word
+    return "".join(chr(ord(c) - 0xFEE0) if 0xFF01 <= ord(c) <= 0xFF5E else c for c in word)
+
+
 def iphone_fix(text: str) -> str:
     """iPhone のキーボードが勝手に変える文字を、コマンド用に戻す。
-    ・“ ” ‘ ’（スマート引用符）→ " '　・—（-- が自動で変わる）→ --　・全角の英数字・記号・空白 → 半角
+    ・“ ” ‘ ’（スマート引用符）→ " '　・—（-- が自動で変わる）→ --　・全角の英数字・記号 → 半角（日本語の入った言葉の中はそのまま）
     ・最初の1文字だけ大文字になったコマンド（Ls → ls）は、小文字のコマンドがあれば小文字に。"""
     import shutil
     t = text.translate(_SMART)
-    t = "".join(chr(ord(c) - 0xFEE0) if 0xFF01 <= ord(c) <= 0xFF5E else c for c in t)
+    t = "".join(_half(w) for w in re.split(r"([ \t\u3000]+)", t))
     m = re.match(r"^([A-Z][a-z0-9_.-]*)(\s|$)", t)
     if m and shutil.which(m.group(1).lower()):   # Mac のファイル名は大文字小文字を区別しないので、小文字のコマンドがあれば小文字に
         t = m.group(1).lower() + t[len(m.group(1)):]

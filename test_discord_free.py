@@ -3857,6 +3857,7 @@ class AIChatBot(unittest.TestCase):
     def test_answer_uses_and_gives_back(self):
         import asyncio
         from types import SimpleNamespace
+        from unittest.mock import AsyncMock
 
         from discord_free import aichat
         from discord_free import bot as B
@@ -3886,7 +3887,7 @@ class AIChatBot(unittest.TestCase):
 
             async def read(self):
                 return b"hello"
-        fake = SimpleNamespace(ai_store=store, _ai_busy=set(), content_intent=True)
+        fake = SimpleNamespace(ai_store=store, _ai_busy=set(), content_intent=True, ai_watch=AsyncMock())   # 見張りは別のテスト
         with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "x"}), \
                 patch.object(aichat, "ask", return_value=(True, "こたえ @everyone")):
             asyncio.run(B.FreeBot.ai_answer(fake, Ch(), U1, "しつもん", [Att()]))

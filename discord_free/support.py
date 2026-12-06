@@ -83,9 +83,19 @@ class Settings(JsonStore):
 
 
 # ---------------------------------------------------------------- 書き込み禁止
+def _writable_kinds() -> tuple:
+    """書き込みがあるチャンネルの種類：テキスト（ニュース含む）・フォーラム・ボイス/ステージのチャット欄（・メディア）。"""
+    kinds = [discord.TextChannel, discord.ForumChannel, discord.VoiceChannel, discord.StageChannel]
+    if hasattr(discord, "MediaChannel"):
+        kinds.append(discord.MediaChannel)
+    return tuple(kinds)
+
+
 def is_public(channel, default_role, verified_role=None) -> bool:
-    """@everyone（認証を入れているときは「認証済み」ロール）が見られるテキストチャンネル（ニュース含む）か。"""
-    if not isinstance(channel, discord.TextChannel):
+    """@everyone（認証を入れているときは「認証済み」ロール）が見られる、書き込みのあるチャンネルか
+    （テキスト・ニュースに加えて、フォーラムとボイス/ステージのチャット欄も。ここが抜けていると、公開の VC の
+    チャット欄やフォーラムに宣伝・詐欺リンクを書けてしまう）。"""
+    if not isinstance(channel, _writable_kinds()):
         return False
     return bool(channel.permissions_for(default_role).view_channel
                 or (verified_role is not None and channel.permissions_for(verified_role).view_channel))
@@ -233,7 +243,7 @@ async def lock_all(guild, owner_ids=(), skip_ids=(), verified_role=None, thread_
     changed = same = 0
     failed: list[str] = []
     keep = await keep_list(guild, owner_ids)
-    for ch in guild.text_channels:
+    for ch in guild.channels:
         if ch.id in skip_ids or not is_public(ch, guild.default_role, verified_role):
             continue
         try:
