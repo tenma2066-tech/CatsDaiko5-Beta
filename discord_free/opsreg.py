@@ -1558,6 +1558,14 @@ async def _xbot_handoff_done(bot, a):
     return "✅ " + await _xb_run(_xb().handoff_done, int(a["ref"]))
 
 
+@op("guide_install", "📖 利用方法のチャンネルを「はじめに」に作ってパネルを置く", "server", "change")
+async def _guide_install(bot, a):
+    try:
+        return await bot.guide_install(await _guild(bot))
+    except ValueError as e:
+        raise Fail(str(e)) from None
+
+
 @op("xbot_install", "🐦 X自動化：専用のチャンネルを作ってパネルを置く", "server", "change")
 async def _xbot_install(bot, a):
     try:

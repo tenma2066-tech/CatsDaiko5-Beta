@@ -111,7 +111,7 @@ class DailyStore:
 ADMIN_KINDS = ("admin_orders", "admin_users", "admin_server", "admin_info", "admin_prices", "admin_paypay", "admin_psp",
                "admin_vend", "admin_emergency")   # 管理パネル（同じチャンネルにまとめて置く。足した種類は次の更新で自動で置かれる）
 PANEL_KINDS = GAMES + ("ticket", "admin", "status", "shop", "record", "verify", "qa", "news", "console", "ai", "kuji", "psp", "recruit", "invite",
-                         "promo_mutual", "promo_paid", "promo_ticket", "intro", "market", "wanted", "vend", "xbot") + ADMIN_KINDS   # "admin" は前の1枚（起動時に4枚へ置き換える）
+                         "promo_mutual", "promo_paid", "promo_ticket", "intro", "market", "wanted", "vend", "xbot", "guide") + ADMIN_KINDS   # "admin" は前の1枚（起動時に4枚へ置き換える）
 
 
 class UserIndex:

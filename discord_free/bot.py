@@ -27,7 +27,7 @@ from discord import app_commands
 import puni_service
 import tsum_service
 import admin_ops
-from discord_free import admin, adminai, aichat, community, core, invite, kuji, mypage, ops, psp as psp_mod, machealth, maclink, promo, qa, records, recruit, shell, subadmin, support, terms, vend, vpslink, watch
+from discord_free import admin, adminai, aichat, community, core, guide, invite, kuji, mypage, ops, psp as psp_mod, machealth, maclink, promo, qa, records, recruit, shell, subadmin, support, terms, vend, vpslink, watch
 from discord_shop.bot import load_config
 
 log = logging.getLogger("discord_free")
@@ -1504,7 +1504,7 @@ SETUP_LABELS = {"admin": "🛠 管理パネル（全部まとめて）", "ticket
                 "record": "🏆 代行実績", "news": "📢 お知らせ", "status": "📡 対応状況の表示", "verify": "✅ 認証",
                 "recruit": "📣 管理者募集", "invite": "🤝 招待キャンペーン",
                 "promo_mutual": "🤝 相互宣伝", "promo_paid": "💰 有料宣伝", "promo_ticket": "📩 宣伝のお問い合わせ",
-                "intro": "🙋 自己紹介", "market": "🛍️ 売りたいもの", "wanted": "🔎 買いたいもの", "vend": "🥤 ソースコード自販機", "console": "🖥 Mac の遠隔操作（管理者だけのチャンネルに）"}
+                "intro": "🙋 自己紹介", "market": "🛍️ 売りたいもの", "wanted": "🔎 買いたいもの", "vend": "🥤 ソースコード自販機", "guide": "📖 利用方法", "console": "🖥 Mac の遠隔操作（管理者だけのチャンネルに）"}
 
 
 class PanelNotPrivate(Exception):
@@ -1605,6 +1605,7 @@ class FreeBot(discord.Client):
             self.add_view(view_cls())
         self.add_view(BuyPanel())
         self.add_view(RecordPanel())
+        self.add_view(guide.GuidePanel())
         self.add_view(support.VerifyPanel())
         self.add_view(QAPanel())
         self.add_view(AIPanel())
@@ -1815,7 +1816,7 @@ class FreeBot(discord.Client):
             if interaction.user.id not in self.cfg.owners:
                 return await interaction.response.send_message(DENIED, ephemeral=True)
             v = kind.value
-            if v in promo.KINDS or v in community.PANEL_KINDS or v == "vend":
+            if v in promo.KINDS or v in community.PANEL_KINDS or v in ("vend", "guide"):
                 return await self.place_panel(interaction, v, SETUP_LABELS[v] + "パネル")
             if v in core.GAMES:
                 return await free_setup.callback(interaction, app_commands.Choice(name=core.GAME_LABELS[v], value=v))
@@ -2145,6 +2146,29 @@ class FreeBot(discord.Client):
         if sig != getattr(self, "_xbot_sig", None):
             self._xbot_sig = sig
             await self.refresh_panels({"xbot"})
+
+    async def guide_install(self, guild) -> str:
+        """📖 利用方法のチャンネルを「📌 はじめに」のいちばん上に作り（見え方はカテゴリと同じ・書き込みは締める）、パネルを置く。
+        もうあればパネルを最新にするだけ。"""
+        if guild is None:
+            raise ValueError("サーバーが見つかりません。")
+        cid = self.settings.get("guide_channel")
+        ch = guild.get_channel(int(cid)) if cid else None
+        if ch is None:
+            cat = next((c for c in guild.categories if guide.CATEGORY_HINT in c.name), None)
+            if cat is None:
+                raise ValueError("カテゴリ「はじめに」が見つかりません。")
+            ch = await guild.create_text_channel(guide.CHANNEL_NAME, category=cat, reason="利用方法のパネル",
+                                                 topic="はじめての方へ：注文の流れ・各チャンネルの案内")
+            self.settings.set("guide_channel", int(ch.id))
+            try:
+                await ch.move(beginning=True, category=cat, sync_permissions=True, reason="はじめに のいちばん上へ")
+            except discord.HTTPException:
+                log.warning("free: 利用方法のチャンネルを上に動かせませんでした")
+            if self.settings.get("lock_public"):   # ほかの公開チャンネルと同じく、書き込みは締める（ボット・管理者は書ける）
+                await support.lock_channel(ch, guild, await support.keep_list(guild, self.cfg.owners))
+        state = await self._place(ch, "guide")
+        return f"📖 <#{ch.id}> に利用方法のパネルを{'置きました' if state == 'placed' else '最新にしました'}。"
 
     XBOT_CHANNEL_NAME = "🐦｜x自動化"
 
@@ -3043,6 +3067,8 @@ class FreeBot(discord.Client):
             return community.wanted_text(), community.WantedPanel()
         if kind == "vend":
             return "", vend.VendPanel()   # 中身は埋め込み（panel_embed・商品ごとの欄）
+        if kind == "guide":
+            return "", guide.GuidePanel()   # 中身は埋め込み（panel_embed・各チャンネルへのリンク）
         if kind == "console":
             return admin.console_panel_text(self), admin.ConsoleView(self.console_live())
         if kind == "verify":
@@ -3065,6 +3091,8 @@ class FreeBot(discord.Client):
             return recruit.embed(self.settings)
         if kind == "vend":
             return vend.panel_embed(self.vend.active())
+        if kind == "guide":
+            return guide.embed(self._panel_channel)
         return None
 
     def private_problems(self, ch) -> list[str]:
