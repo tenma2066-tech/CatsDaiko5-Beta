@@ -1134,7 +1134,11 @@ async def _psp_done(bot, a):
     c = await asyncio.to_thread(bot.psp_creds.get, a["ref"])   # 情報を消す前に、お客さんへ完了を知らせる
     sent = False
     if c:
-        sent = await bot.dm(int(c["uid"]), P.done_text(c.get("product", ""), int(c.get("laps") or 0)))
+        from discord_free import records
+        key = "dc:" + a["ref"]   # 感想の番号は受付番号（引き継ぎ情報は消すので、何を頼んだかは先に控える）
+        await asyncio.to_thread(records.note_item, key, P.product_label(c.get("product", ""), int(c.get("laps") or 0)))
+        rv = await bot.optional_review_view(int(c["uid"]), key, "psp")
+        sent = await bot.dm(int(c["uid"]), P.done_text(c.get("product", ""), int(c.get("laps") or 0)), rv)
     await asyncio.to_thread(bot.psp_creds.forget, a["ref"])
     tail = ("お客さんに完了DMを送りました。" if sent else "（お客さんがDMを閉じているため、完了DMは届いていません。）" if c else "")
     return "✅ 完了にしました。預かっていた引き継ぎ情報を消しました。" + tail

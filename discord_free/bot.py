@@ -153,10 +153,26 @@ def record_embed() -> discord.Embed:
     per = "\n".join(f"{label}　**{st['per'][k]['count']:,}件**" + (f"（★{st['per'][k]['average']}）" if st['per'][k]['count'] else "")
                      for k, label in records.LABELS.items())
     e.add_field(name="部門ごと", value=per, inline=False)
-    e.add_field(name="\u200b", value="**🗨️ 最近の感想**", inline=False)
-    for r in records.recent_mixed():   # 部門ごとに数件ずつ（にゃんこだけで埋まらないように）
-        _review_field(e, r, 120)
-    e.set_footer(text="「📜 もっと見る」で最新20件・部門のボタンで部門ごとの感想を表示します。感想は代行の完了時に書いていただいたものです（お名前・注文の内容は出ません）。")
+    # 感想は1件ずつ、このパネルの下に新しく投稿する（2026-12-06〜 record_post_embed）。パネルは合計だけ。
+    e.add_field(name="\u200b", value="**🗨️ 新しい感想は、このチャンネルに1件ずつ投稿されます ⬇️**", inline=False)
+    e.set_footer(text="「📜 もっと見る」で最新20件・部門のボタンで部門ごとの感想を表示します。感想はご利用いただいた方に書いていただいたものです。")
+    return e
+
+
+RECORD_POST_COLORS = {5: 0xF5B301, 4: 0xF7C948, 3: 0x9AA5B1, 2: 0x7B8794, 1: 0x616E7C}
+
+
+def record_post_embed(r: dict, m: dict, st: dict | None = None) -> discord.Embed:
+    """実績チャンネルに1件ずつ投稿する感想。いちばん上に大きく星・だれが・いつ・何を頼んだか・感想。"""
+    e = discord.Embed(color=RECORD_POST_COLORS.get(r["stars"], RECORD_COLOR))
+    e.set_author(name=f"🏆 新しい実績｜{records.LABELS.get(r['shop'], '')}")
+    text = r["text"] if len(r["text"]) <= 900 else r["text"][:900] + "…"
+    e.description = f"# {records.stars(r['stars'])}\n**{r['stars']} / 5**\n\n>>> {text}"
+    e.add_field(name="👤 ご依頼者", value=(m.get("name") or records.ANON)[:100], inline=True)
+    e.add_field(name="🕒 日時", value=r["when"], inline=True)
+    e.add_field(name="🛒 ご依頼内容", value=(m.get("item") or records.LABELS.get(r["shop"], "—"))[:200], inline=False)
+    if st and st.get("count"):
+        e.set_footer(text=f"TN SHOP 代行実績　累計 {st['count']:,}件・平均 ★{st['average']}")
     return e
 
 
@@ -176,6 +192,8 @@ def record_list_embed(shop: str | None = None, limit: int = 20) -> discord.Embed
 class ReviewModal(discord.ui.Modal, title="感想を書く"):
     star = discord.ui.TextInput(label="星（1〜5。5がいちばん良い）", min_length=1, max_length=1)
     body = discord.ui.TextInput(label="感想（20文字以上）", style=discord.TextStyle.paragraph, max_length=400)
+    anon = discord.ui.TextInput(label="名前を出さないときは「匿名」と入力", required=False, max_length=10,
+                                placeholder="空欄なら、あなたのDiscordの名前と注文の内容が実績に載ります")
 
     def __init__(self, key: str, shop: str, reveal: str | None = None, lookup: bool = False):
         super().__init__()
@@ -184,14 +202,14 @@ class ReviewModal(discord.ui.Modal, title="感想を書く"):
 
     async def on_submit(self, interaction: discord.Interaction):
         await interaction.client.review_submit(interaction, self.key, self.shop, str(self.star.value), str(self.body.value),
-                                               self.reveal, lookup=self.lookup)
+                                               self.reveal, lookup=self.lookup, anon="匿名" in str(self.anon.value or ""))
 
 
-_SHOP_CODE = {"nyanko": "n", "tsum": "t", "puni": "p", "ai": "a"}
+_SHOP_CODE = {"nyanko": "n", "tsum": "t", "puni": "p", "ai": "a", "psp": "b", "vend": "v"}
 _CODE_SHOP = {v: k for k, v in _SHOP_CODE.items()}
 
 
-class ReviewButton(discord.ui.DynamicItem[discord.ui.Button], template=r"rv:(?P<m>[mn]):(?P<s>[ntpa]):(?P<id>[^:]{1,80})"):
+class ReviewButton(discord.ui.DynamicItem[discord.ui.Button], template=r"rv:(?P<m>[mn]):(?P<s>[ntpabv]):(?P<id>[^:]{1,80})"):
     """感想ボタン。注文の番号をボタン自体に持たせるので、Bot の再起動や時間がたった後でも押せる
     （以前は1時間・再起動で無効になり「感想の欄が出ない」と言われた）。結果の文は持たせず、送信のときに注文から探す。"""
 
@@ -221,12 +239,12 @@ def review_button(key: str, shop: str, reveal: str | None = None, label: str = "
 REVIEW_GATE_DAYS = 30   # これより前に完了した注文は、感想がなくても次の注文を止めない
 REVIEW_FIRST = ("✅ 完了しました！\n"
                 "結果（引継ぎコードなど）は、**星と感想（20文字以上）**を書くと表示されます。"
-                "感想は代行実績に載ります（お名前や注文の内容は出ません）。")
+                "感想は代行実績に載ります（Discordの名前・注文の内容も載ります。名前は「匿名」にもできます）。")
 
 
 AI_REVIEW_FIRST = ("✅ お支払いを確認しました。\n"
                    "AIチャットの回数は、**星と感想（20文字以上）**を書くと追加されます。"
-                   "感想は実績に載ります（お名前や注文の内容は出ません）。")
+                   "感想は実績に載ります（Discordの名前・注文の内容も載ります。名前は「匿名」にもできます）。")
 
 
 def ai_review_view(order_ids: list[str]) -> discord.ui.View:
@@ -3354,6 +3372,14 @@ class FreeBot(discord.Client):
             + pay_steps(self.free, amount, "入金を確認でき次第、引き継ぎコードを**あなたにだけ**お渡しします。30分以内にお支払いください（それを過ぎると在庫に戻ります）。"),
             ephemeral=True, view=PayView(self, order, amount))
 
+    async def optional_review_view(self, uid: int | None, key: str, shop: str) -> discord.ui.View | None:
+        """プロスピ・ソスコの受け渡しにつける「⭐ 感想を書く」（任意。受け取りは止めない）。もう書いていれば None。"""
+        if not uid or await asyncio.to_thread(records.has, key):
+            return None
+        v = discord.ui.View(timeout=None)
+        v.add_item(review_button(key, shop))
+        return v
+
     async def psp_acct_deliver(self, order_id: str, res: dict, uid: int | None, interaction=None) -> None:
         """支払い済み：予約していた在庫を本人に渡す。sell は1回だけ成功するので二重に渡らない。"""
         ref = res.get("ref", "")
@@ -3377,9 +3403,14 @@ class FreeBot(discord.Client):
                 await self._reply(interaction, msg, ephemeral=True)
             return
         text = "✅ お支払いを確認しました。\n\n" + psp_mod.acct_result_line({"cred": cred})
-        sent = await self.dm(uid, text) if (uid and first) else False
+        rkey = "dc:" + order_id
+        if first:
+            await asyncio.to_thread(records.note_item, rkey, f"プロスピ初期アカウント（{cred.get('rank') or '在庫'}）")
+        rv = await self.optional_review_view(uid, rkey, "psp")
+        sent = await self.dm(uid, text, rv) if (uid and first) else False
         if interaction is not None:   # その場の本人には、いつでも見せる（DM が届かなかった人が受け取り直せる）
-            await self._reply(interaction, "✅ お支払いを確認しました。引き継ぎコードを DM でお送りしました。" if sent else text, ephemeral=True)
+            await self._reply(interaction, "✅ お支払いを確認しました。引き継ぎコードを DM でお送りしました。" if sent else text, ephemeral=True,
+                              **({"view": rv} if rv else {}))
         if not first:
             return
         if not sent and interaction is None:   # あとから入金が分かったが DM が届かない → 本人は「🔄 状況を見る」から受け取れる
@@ -4013,11 +4044,18 @@ class FreeBot(discord.Client):
             if first and uid:
                 await self.dm(uid, msg)
             return
+        rkey = "dc:" + order_id
+        if first:
+            await asyncio.to_thread(records.note_item, rkey, f"ソースコード「{item['name']}」")
+        rv = await self.optional_review_view(uid, rkey, "vend")
         if interaction is not None:
             f = vend.file_of(self.vend, item)
-            await self._reply(interaction, text, ephemeral=True, **({"file": f} if f else {}))
+            await self._reply(interaction, text, ephemeral=True, **({"file": f} if f else {}), **({"view": rv} if rv else {}))
         if first:
-            sent = bool(uid) and await self.dm_file(uid, text, vend.file_of(self.vend, item), vend.again_view(order_id))
+            dv = vend.again_view(order_id)
+            if rv:
+                dv.add_item(review_button(rkey, "vend"))
+            sent = bool(uid) and await self.dm_file(uid, text, vend.file_of(self.vend, item), dv)
             if not sent and interaction is None:   # あとから入金が分かったのに DM が届かない → だれにも渡っていない
                 await self.notify("⚠️ 自販機：DM を送れませんでした" + (f"（<@{uid}>）" if uid else "（相手が分かりません）")
                                   + f"：{item['name']}・注文 `{order_id}`。本人が「🔄 自分の状況」から開けば受け取れます（7日以内）。")
@@ -4665,7 +4703,7 @@ class FreeBot(discord.Client):
         return core.result_text({"result": res}) + core.coupon_line(mo)
 
     async def review_submit(self, interaction: discord.Interaction, key: str, shop: str, star: str, body: str,
-                            reveal: str | None = None, lookup: bool = False):
+                            reveal: str | None = None, lookup: bool = False, anon: bool = False):
         await interaction.response.defer(ephemeral=True, thinking=True)
         if lookup and not reveal:
             reveal = await asyncio.to_thread(self.secret_for, interaction.user.id, key)
@@ -4704,7 +4742,37 @@ class FreeBot(discord.Client):
         head = "⭐ ありがとうございます！感想は実績に載ります。" if saved else "この注文の感想は、もういただいています。ありがとうございました！"
         await interaction.followup.send(head + ("\n\n" + reveal[:1800] if reveal else ""), ephemeral=True)
         if saved:
+            try:
+                name = records.ANON if anon else community.member_label(interaction.user)
+                item = await asyncio.to_thread(self.review_item, key, shop)
+                await asyncio.to_thread(records.set_author, key, interaction.user.id, name, item)
+                await self.post_review(key)
+            except Exception:  # noqa: BLE001  投稿できなくても感想は保存済み（パネルの合計には入る）
+                log.exception("free: review post failed")
             await self.refresh_panels({"record"})
+
+    def review_item(self, key: str, shop: str) -> str:
+        """その感想の注文で「何を頼んだか」。受け渡しのときの控え → 注文の要約 → 部門の名前 の順。"""
+        m = records.meta(key)
+        if m["item"]:
+            return m["item"]
+        ident = key.removeprefix("dc:")
+        o = self.free.order_of_job(ident) or self.free.order(ident)
+        if o and o.get("summary"):
+            return records.clean_item(o["summary"])
+        return records.LABELS.get(shop, "").split(" ", 1)[-1] + "代行"
+
+    async def post_review(self, key: str) -> bool:
+        """実績チャンネル（実績パネルのあるチャンネル）に、その感想を1件の投稿として出す（同じ感想は1回だけ）。"""
+        r = await asyncio.to_thread(records.get, key)
+        m = await asyncio.to_thread(records.meta, key)
+        ch = self._panel_channel("record")
+        if r is None or m["posted"] or ch is None:
+            return False
+        st = await asyncio.to_thread(records.summary)
+        msg = await ch.send(embed=record_post_embed(r, m, st), allowed_mentions=discord.AllowedMentions.none())
+        await asyncio.to_thread(records.mark_posted, key, msg.id)
+        return True
 
     # ---- 注文を始める（パネルのボタン）
     def is_blocked(self, uid: int) -> bool:

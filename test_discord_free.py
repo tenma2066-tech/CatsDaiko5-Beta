@@ -763,7 +763,7 @@ class Verify(unittest.TestCase):
             ia = SimpleNamespace(client=c)
             for b in support.VerifyPanel().children + B.RecordPanel().children:
                 await b.callback(ia)
-            self.assertEqual((c.verify_begin.await_count, c.show_terms.await_count, c.show_records.await_count), (1, 1, 5))   # 実績はもっと見る＋4部門（AI 相談を含む）
+            self.assertEqual((c.verify_begin.await_count, c.show_terms.await_count, c.show_records.await_count), (1, 1, 7))   # 実績はもっと見る＋6部門（AI 相談・プロスピ・ソスコを含む）
             from discord_free import admin
             ids = {x.custom_id for x in admin.ServerView().children}
             self.assertTrue({"free:admin:gate", "free:admin:ungate"} <= ids)
@@ -1132,9 +1132,9 @@ class RecordLook(unittest.TestCase):
             records.add(f"dc:n{i}", "nyanko", 5, "にゃんこの代行がとても早くて助かりました。")
         shops = [r["shop"] for r in records.recent_mixed()]
         self.assertEqual((shops.count("nyanko"), shops.count("tsum"), shops.count("puni")), (2, 1, 1))
-        names = " ".join(f.name for f in B.record_embed().fields)
-        self.assertIn("ツムツム", names)
-        self.assertIn("ぷにぷに", names)
+        per = " ".join(f.value for f in B.record_embed().fields if f.name == "部門ごと")   # パネルは合計だけ（感想は1件ずつ投稿）
+        self.assertIn("ツムツム", per)
+        self.assertIn("ぷにぷに", per)
 
     def test_bars(self):
         from discord_free import records
@@ -1156,7 +1156,7 @@ class RecordLook(unittest.TestCase):
             c = SimpleNamespace(show_records=AsyncMock())
             for b in B.RecordPanel().children:
                 await b.callback(SimpleNamespace(client=c))
-            self.assertEqual([a.args[1] for a in c.show_records.await_args_list], [None, "nyanko", "tsum", "puni", "ai"])
+            self.assertEqual([a.args[1] for a in c.show_records.await_args_list], [None, "nyanko", "tsum", "puni", "ai", "psp", "vend"])
         asyncio.run(run())
 
 
@@ -4213,8 +4213,11 @@ class Psp(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
+        self.p = patch.object(G, "_LEDGER_FILE", Path(self.tmp.name) / "ledger.sqlite3")   # 完了で感想の控えを書く
+        self.p.start()
 
     def tearDown(self):
+        self.p.stop()
         self.tmp.cleanup()
 
     def test_price_and_check(self):
@@ -4284,12 +4287,14 @@ class Psp(unittest.TestCase):
         from unittest.mock import AsyncMock
 
         from discord_free import admin, psp
+        from discord_free import bot as B
         creds = psp.CredStore(None)                            # path None＝暗号化なしの素の保持（テスト用）
         creds.put("refX", U1, "m10", 10, "ABCD1234", "pw")
 
         def ia(uid=OWNER, dm_ok=True):
             client = SimpleNamespace(cfg=SimpleNamespace(owners={OWNER}), psp_creds=creds,
                                      dm=AsyncMock(return_value=dm_ok), refresh_panels=AsyncMock())
+            client.optional_review_view = B.FreeBot.optional_review_view.__get__(client)
             return SimpleNamespace(user=SimpleNamespace(id=uid), client=client,
                                    response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock(), is_done=lambda: False))
 

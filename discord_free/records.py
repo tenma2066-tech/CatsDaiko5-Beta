@@ -16,7 +16,8 @@ import paypay_gateway as G
 
 JST = ZoneInfo("Asia/Tokyo")
 SHOP_KEYS = {"にゃんこ代行": "nyanko", "ツムツム代行": "tsum", "ぷにぷに代行": "puni"}
-LABELS = {"nyanko": "🐱 にゃんこ", "tsum": "🟢 ツムツム", "puni": "👻 ぷにぷに", "ai": "🤖 AI相談"}
+LABELS = {"nyanko": "🐱 にゃんこ", "tsum": "🟢 ツムツム", "puni": "👻 ぷにぷに", "ai": "🤖 AI相談",
+          "psp": "⚾ プロスピ", "vend": "💻 ソスコ"}   # psp・vend は 2026-12-06 から（プロスピ代行・リセマラ垢／ソースコード自販機）
 
 
 def stars(n: int) -> str:
@@ -105,7 +106,7 @@ def panel_text(latest: int = 5) -> str:
     for r in G.review_list(latest):
         text = str(r["body"]).replace("\n", " ")
         lines.append(f"{stars(r['stars'])}　{LABELS.get(r['shop'], '')}｜{_when(r['created'])}\n> {text[:90]}{'…' if len(text) > 90 else ''}")
-    lines.append("\n「📜 もっと見る」で最新20件を表示します。感想は、代行が完了したときに書いていただいたものです（お名前・注文の内容は出ません）。")
+    lines.append("\n「📜 もっと見る」で最新20件を表示します。感想は、ご利用いただいた方に書いていただいたものです。")
     return "\n".join(lines)[:1990]
 
 
@@ -136,7 +137,7 @@ def recent(limit: int = 5, shop: str | None = None) -> list[dict]:
 
 # パネルの「最近の感想」は部門ごとに数件ずつ出す。全部門まとめて新しい順だと、件数の多いにゃんこだけで埋まり、
 # ツムツム・ぷにぷにが出てこなかったため（2026-12-01）。感想が無い部門は飛ばす。
-RECENT_PER = {"nyanko": 2, "tsum": 2, "puni": 1, "ai": 1}
+RECENT_PER = {"nyanko": 2, "tsum": 2, "puni": 1, "ai": 1, "psp": 1, "vend": 1}
 
 
 def recent_mixed(per: dict | None = None) -> list[dict]:
@@ -156,3 +157,70 @@ def bars(dist: dict, width: int = 14) -> str:
         fill = max(1, round(width * n / top)) if n else 0   # 少なくても1件あれば1マスは出す（0件と見分けがつくように）
         lines.append(f"★{star} {'█' * fill}{'░' * (width - fill)} {n:>4,}")
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- 実績チャンネルへの1件ずつの投稿（2026-12-06）
+# だれが・何を頼んだかは reviews テーブルに入れず、別の review_meta に持つ（reviews は VPS の公開 API と同じ形のまま）。
+# item（何を頼んだか）は、ボタンを出すとき（受け渡しのとき）に控える：プロスピは完了で引き継ぎ情報を消すため、あとから分からない。
+ANON = "匿名"
+NAME_MAX = 40
+
+
+def _meta_table(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS review_meta (order_id TEXT PRIMARY KEY, uid INTEGER NOT NULL DEFAULT 0,
+                  name TEXT NOT NULL DEFAULT '', item TEXT NOT NULL DEFAULT '', posted INTEGER NOT NULL DEFAULT 0)""")
+
+
+def note_item(key: str, item: str) -> None:
+    """その注文で「何を頼んだか」を控える（感想より前。あとで書かれたら使う）。"""
+    item = " ".join(str(item or "").split())[:120]
+    if not item:
+        return
+    with G._ledger() as db:
+        _meta_table(db)
+        db.execute("INSERT INTO review_meta(order_id, item) VALUES(?,?) ON CONFLICT(order_id) DO UPDATE SET item=excluded.item",
+                   (key, item))
+
+
+def set_author(key: str, uid: int, name: str, item: str = "") -> None:
+    """感想を書いた人（表示する名前）。item は控えが無いときだけ入れる。"""
+    name = " ".join(str(name or "").split())[:NAME_MAX]
+    item = " ".join(str(item or "").split())[:120]
+    with G._ledger() as db:
+        _meta_table(db)
+        db.execute("""INSERT INTO review_meta(order_id, uid, name, item) VALUES(?,?,?,?) ON CONFLICT(order_id) DO UPDATE SET
+                      uid=excluded.uid, name=excluded.name, item=CASE WHEN review_meta.item='' THEN excluded.item ELSE review_meta.item END""",
+                   (key, int(uid or 0), name, item))
+
+
+def meta(key: str) -> dict:
+    with G._ledger() as db:
+        _meta_table(db)
+        r = db.execute("SELECT uid, name, item, posted FROM review_meta WHERE order_id=?", (key,)).fetchone()
+    return {"uid": int(r["uid"]), "name": r["name"], "item": r["item"], "posted": int(r["posted"])} if r else \
+        {"uid": 0, "name": "", "item": "", "posted": 0}
+
+
+def mark_posted(key: str, message_id: int) -> None:
+    with G._ledger() as db:
+        _meta_table(db)
+        db.execute("UPDATE review_meta SET posted=? WHERE order_id=?", (int(message_id), key))
+
+
+def get(key: str) -> dict | None:
+    """その注文の感想（表示用）。無い・非表示なら None。"""
+    with G._ledger() as db:
+        G._review_table(db)
+        r = db.execute("SELECT id, created, shop, stars, body FROM reviews WHERE order_id=? AND hidden=0", (key,)).fetchone()
+    if r is None:
+        return None
+    return {"id": int(r["id"]), "stars": int(r["stars"]), "shop": r["shop"], "when": _when(r["created"]),
+            "text": " ".join(str(r["body"]).split())}
+
+
+def clean_item(summary: str) -> str:
+    """注文の要約から、お客さんに見せない印（管理者・無料など）を外す。"""
+    s = " ".join(str(summary or "").split())
+    for tag in ("【管理者・無料】",):
+        s = s.replace(tag, "")
+    return s.strip()[:120]

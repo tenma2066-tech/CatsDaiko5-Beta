@@ -447,7 +447,7 @@ def started_text(product: str, laps: int) -> str:
 def done_text(product: str, laps: int) -> str:
     """代行が終わったときに、お客さんへ送る定型DM。"""
     return (f"✅ **{product_label(product, laps)}** の代行が完了しました。ありがとうございました！\n"
-            "ご本人でログインしてご確認ください。よければ実績に感想をいただけると嬉しいです。")
+            "ご本人でログインしてご確認ください。よければ下の「⭐ 感想を書く」から実績に感想をいただけると嬉しいです。")
 
 
 def result_line(res: dict) -> str:

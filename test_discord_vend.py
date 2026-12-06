@@ -91,7 +91,7 @@ def fake_bot(tmp, **kw):
                            settings=S.Settings(os.path.join(tmp, "s.json")), is_blocked=lambda u: False,
                            refresh_panels=AsyncMock(return_value=1), notify=AsyncMock(), dm=AsyncMock(return_value=True),
                            dm_file=AsyncMock(return_value=True), **kw)
-    for name in ("vend_add", "vend_set_price", "vend_remove", "vend_buy", "vend_pick", "vend_deliver", "vend_again", "_reply"):
+    for name in ("vend_add", "vend_set_price", "vend_remove", "vend_buy", "vend_pick", "vend_deliver", "vend_again", "_reply", "optional_review_view"):
         setattr(fake, name, getattr(B.FreeBot, name).__get__(fake))
     return fake
 
@@ -137,8 +137,11 @@ class Admin(unittest.TestCase):
 class Buy(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
+        self.p = patch.object(G, "_LEDGER_FILE", Path(self.tmp.name) / "ledger.sqlite3")   # 受け渡しで感想の控えを書く
+        self.p.start()
 
     def tearDown(self):
+        self.p.stop()
         self.tmp.cleanup()
 
     def _free(self, admin_free=False, calls=None):
