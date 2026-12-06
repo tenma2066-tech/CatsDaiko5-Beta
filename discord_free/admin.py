@@ -2043,7 +2043,9 @@ async def _con_menu(ia):
 
 async def _con_full(ia):
     await _thinking(ia)
-    text = ia.client.screen.transcript or "（まだ出力はありません）"
+    sess = ia.client.console
+    text = (await asyncio.to_thread(sess.full_text) if sess is not None and hasattr(sess, "full_text")
+            else ia.client.screen.transcript) or "（まだ出力はありません）"
     await _send(ia, "📄 このコンソールの全部の出力です（最後の約40万文字まで）。",
                 file=discord.File(io.BytesIO(text.encode()), "console.txt"))
 
@@ -2128,8 +2130,13 @@ async def _con_screen(ia):
     from discord_free import shell as _sh
     if not ia.client.console_live():
         return await _send(ia, "⚪ コンソールは閉じています。")
-    ia.client.console.take_into(ia.client.screen)
-    await _send(ia, _sh.Screen.render(ia.client.screen.view() or "（まだ出力はありません）"))
+    sess = ia.client.console
+    if hasattr(sess, "screen_text"):   # tmux 版：tmux の画面から（再起動の前の分も）
+        text = await asyncio.to_thread(sess.screen_text)
+    else:
+        sess.take_into(ia.client.screen)
+        text = ia.client.screen.view()
+    await _send(ia, _sh.Screen.render(text[-1800:] or "（まだ出力はありません）"))
 
 
 async def _con_lock(ia):

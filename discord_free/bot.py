@@ -1747,7 +1747,8 @@ class FreeBot(discord.Client):
         log.warning("discord free bot ready as %s（管理者 %d人）", self.user, len(self.cfg.owners))
         if not self._refreshed:
             self._refreshed = True
-            for step in (self.refresh_panels, self.after_restart, self.resume_watches, self.psp_tidy, self.run_boot_ops,
+            for step in (self.refresh_panels, self.after_restart, self.resume_watches, self.psp_tidy, self.console_resume,
+                         self.run_boot_ops,
                          self.open_bots_on_boot):   # ここで失敗しても、見張り・VPS との連絡は必ず始める
                 try:
                     await step()
@@ -1764,13 +1765,25 @@ class FreeBot(discord.Client):
     def console_live(self) -> bool:
         return bool(self.console and self.console.alive())
 
+    def console_tail(self) -> str:
+        """パスワードを聞かれているかを見る文（tmux 版は tmux の画面・再起動の前の分も）。"""
+        sess = self.console
+        if sess is not None and hasattr(sess, "screen_text"):
+            return sess.screen_text(5)
+        return self.screen.transcript
+
     async def console_open(self, ia: discord.Interaction) -> None:
         if self.console_live() or getattr(self, "_console_opening", False):
             return await admin._send(ia, "🟢 もう開いています。")
         self._console_opening = True   # 2回続けて押しても、シェルは1つだけ
         try:
             await ia.response.defer(ephemeral=True, thinking=True)
-            self.console = await asyncio.to_thread(shell.Session, ia.user.id, ia.channel_id)
+            if shell.tmux_ok():   # tmux があれば、ボットを再起動しても続くシェルにする
+                self.console = await asyncio.to_thread(shell.TmuxSession, ia.user.id, ia.channel_id)
+            else:
+                self.console = await asyncio.to_thread(shell.Session, ia.user.id, ia.channel_id)
+            self.settings.set("console_live", {"owner": ia.user.id, "channel": ia.channel_id,
+                                               "persistent": bool(self.console.persistent)})
         finally:
             self._console_opening = False
         self.screen = shell.Screen()
@@ -1794,7 +1807,7 @@ class FreeBot(discord.Client):
         """コンソールへの入力（チャンネルに打った・⌨️ 入力・🔁 さっきの、で共通）。戻り値 "password"／"script"／"line"。
         パスワードを聞かれている → その1行はパスワード（記録しない）。何行も → 1つの台本にしてまとめて実行。"""
         self.console.take_into(self.screen)
-        if shell.asks_password(self.screen.transcript):   # sudo などのパスワードを聞かれている → 記録に残さない
+        if shell.asks_password(self.console_tail()):   # sudo などのパスワードを聞かれている → 記録に残さない
             self.console.write(text.strip("\n") + "\n")
             admin.console.audit(uid, "パスワードを入力（中身は記録しない）")
             return "password"
@@ -1820,7 +1833,7 @@ class FreeBot(discord.Client):
                 self.screen.feed(out)
             self.screen.dirty = False
             res = sess.last_result()
-            text = shell.result_message(res, waiting_pw=shell.asks_password(self.screen.transcript))
+            text = shell.result_message(res, waiting_pw=shell.asks_password(self.console_tail()))
             if text != self.screen.shown or self.screen.message is None or self.screen.pushed_down:   # 変わったときだけ書き換える
                 try:
                     ch = self.get_channel(sess.channel_id) or await self.fetch_channel(sess.channel_id)
@@ -1844,10 +1857,41 @@ class FreeBot(discord.Client):
             elif sess.idle():
                 await self.console_close("しばらく何も起きなかったので自動で閉じました")
 
+    async def console_resume(self) -> None:
+        """起動時：再起動の前から tmux で動いているコンソールにつなぎ直す（画面を一番下に出し直す）。
+        持ち主の記録が無いのに残っている tmux は止める（だれのものか分からないシェルを残さない）。"""
+        rec = self.settings.get("console_live") or {}
+        alive = await asyncio.to_thread(shell.tmux_exists)
+        if not rec.get("persistent") or not alive:
+            if alive:
+                await asyncio.to_thread(shell.tmux_kill)
+                log.warning("free: 持ち主の分からない tmux のコンソールを止めました")
+            if rec:
+                self.settings.set("console_live", {})
+            return
+        try:
+            self.console = await asyncio.to_thread(shell.TmuxSession, int(rec["owner"]), int(rec["channel"]), True)
+        except Exception:  # noqa: BLE001
+            log.exception("free: console resume failed")
+            self.settings.set("console_live", {})
+            return
+        self.screen = shell.Screen()
+        admin.console.audit(int(rec["owner"]), "コンソールにつなぎ直した（ボットの再起動のあと・シェルは続いている）")
+        try:
+            ch = self.get_channel(int(rec["channel"])) or await self.fetch_channel(int(rec["channel"]))
+            await ch.send("🔄 ボットが再起動しましたが、**コンソールはそのまま続いています**（動いていたコマンドも止まっていません）。")
+            self.screen.shown = shell.result_message(None)
+            self.screen.message = await ch.send(self.screen.shown, view=admin.ScreenView())
+        except discord.HTTPException:
+            log.exception("free: console resume message failed")
+        self._console_task = asyncio.create_task(self.console_pump())
+        await self.refresh_panels({"console"})
+
     async def console_close(self, why: str) -> None:
         sess, self.console = self.console, None
         if sess is None:
             return
+        self.settings.set("console_live", {})
         await asyncio.to_thread(sess.close)
         admin.console.audit(sess.owner, "コンソールを閉じた：" + why)
         try:
@@ -2136,7 +2180,8 @@ class FreeBot(discord.Client):
             return
         self.free.A._drain_until = max(self.free.A._drain_until, time.time() + 300)   # 待っているあいだ、新しい実行は始めない
         busy = await asyncio.to_thread(self.busy_now)
-        con = self.console_live() and self.console.running()   # コンソールでコマンドが動いている → 終わるまで待つ（再起動で切らない）
+        con = (self.console_live() and not getattr(self.console, "persistent", False)
+               and self.console.running())   # pty 版のコンソールでコマンドが動いている → 終わるまで待つ（tmux 版は再起動しても続く）
         if busy or con:
             if time.time() - float(p.get("at") or 0) > ops.RESTART_WARN_AFTER and not p.get("warned"):
                 self.settings.set("restart_pending", {**p, "warned": True})

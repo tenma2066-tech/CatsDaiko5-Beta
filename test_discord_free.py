@@ -2246,6 +2246,7 @@ class ConsoleSudo(unittest.TestCase):
                                cfg=SimpleNamespace(owners={OWNER}), open_channel_ids=lambda: set())
         fake._drop_chat_invite = B.FreeBot._drop_chat_invite.__get__(fake)
         fake.console_send = B.FreeBot.console_send.__get__(fake)
+        fake.console_tail = B.FreeBot.console_tail.__get__(fake)
         msg = SimpleNamespace(author=SimpleNamespace(bot=False, id=OWNER), guild=object(), channel=SimpleNamespace(id=10),
                               content="my-secret-pass", delete=AsyncMock(), add_reaction=AsyncMock())
         audits = []

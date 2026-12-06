@@ -29,10 +29,12 @@ IDLE_CLOSE = 30 * 60        # なにもしないで、これだけたったら�
 RUNNING_IDLE = 2 * 3600     # コマンドが動いたまま、入力も出力もなくこれだけたったら閉じる（入力待ちで放置など）
 CHUNK = 1800
 HISTORY = 10                # 「🔁 さっきの」で選べる数（メモリだけ・保存しない）
+SCREEN_LINES_TMUX = 22      # tmux 版の「🖥 画面全体」の行数
 RESULTS = 5                 # 覚えておく結果の数
 RESULT_MAX = 400_000        # 1つの結果で覚える最大の文字数（最後の部分を残す）
 _MARK = re.compile(r"\x1b\]777;tn(B|E;(\d+))\x07")
 RC = r'''PS1='\w $ '
+unset HISTFILE
 __tn_ready=1
 __tn_pre() { [ "$__tn_ready" = 1 ] || return 0; case "$BASH_COMMAND" in __tn_post*) return 0;; esac; __tn_ready=0; printf '\033]777;tnB\007'; }
 __tn_post() { local rc=$?; printf '\033]777;tnE;%s\007' "$rc"; __tn_ready=1; return $rc; }
@@ -126,25 +128,14 @@ def to_input(text: str) -> str:
     return iphone_fix(t) + "\n"
 
 
-class Session:
-    """1つのシェル。出力はたまったものを take() で取り出す（画面全体用）。
-    あわせて、コマンドごとの結果（直前の結果）を目印で分けて覚える（last_result）。"""
+class _Base:
+    """シェルの共通部分：出力の受け取り・コマンドごとの結果（直前の結果）・履歴・貼り付け・閉じる規則。
+    出力は take() で取り出す（画面全体用）。あわせて、コマンドごとの結果を目印で分けて覚える（last_result）。"""
+    persistent = False   # ボットを再起動しても続くか（tmux 版だけ True）
 
-    def __init__(self, owner: int, channel_id: int):
+    def _common(self, owner: int, channel_id: int) -> None:
         import codecs
-        import pty
-        import tempfile
         self.owner, self.channel_id = owner, channel_id
-        self.dir = tempfile.mkdtemp(prefix="tn-console-")   # 権限700。台本と設定だけ置き、閉じたら消す
-        rcfile = os.path.join(self.dir, "rc")
-        fd = os.open(rcfile, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(RC)
-        self.master, slave = pty.openpty()
-        self.proc = subprocess.Popen(["/bin/bash", "--noprofile", "--rcfile", rcfile, "-i"], stdin=slave, stdout=slave,
-                                     stderr=slave, cwd=os.path.expanduser("~"), env=safe_env(), start_new_session=True,
-                                     close_fds=True)
-        os.close(slave)
         self._dec = codecs.getincrementaldecoder("utf-8")("replace")   # 日本語が読み取りの区切りで割れても化けない
         self._carry = ""
         self._buf: list[str] = []
@@ -156,10 +147,8 @@ class Session:
         self.pending = ""                     # 次に始まるコマンドの見出し（送ったもの）
         self._scripts: list[str] = []         # 貼り付けを入れた台本（終わったら消す）
         self._ready = threading.Event()       # 最初のプロンプトが出た（設定を読み終えた）
-        threading.Thread(target=self._reader, daemon=True, name="console-reader").start()
-        self._ready.wait(5.0)                 # 開いた直後に打っても、設定の読み込みと混ざらないように
 
-    # ---- 読む係：目印で「コマンドの結果」を分ける
+    # ---- 読む係（pty 版）：目印で「コマンドの結果」を分ける
     def _reader(self):
         while True:
             try:
@@ -242,8 +231,7 @@ class Session:
 
     # ---- 入れる
     def write(self, text: str) -> None:
-        self.last_used = time.time()
-        os.write(self.master, text.encode())
+        raise NotImplementedError
 
     def send(self, line: str) -> None:
         """1行を送る（プロンプトで待っているときは、次のコマンドの見出しにする・🔁 の履歴に足す）。"""
@@ -282,14 +270,37 @@ class Session:
     def interrupt(self) -> None:
         self.write("\x03")
 
-    def alive(self) -> bool:
-        return self.proc.poll() is None
-
     def idle(self, now: float | None = None) -> bool:
         """閉じてよいか：動いていないなら、入力も出力も IDLE_CLOSE ない。動いているなら RUNNING_IDLE ない。"""
         now = time.time() if now is None else now
         quiet = now - max(self.last_used, self.last_out)
         return quiet > (RUNNING_IDLE if self.running() else IDLE_CLOSE)
+
+
+class Session(_Base):
+    """pty 版：ボットの中でシェルを動かす（tmux が無いとき）。ボットを再起動すると終わる。"""
+
+    def __init__(self, owner: int, channel_id: int):
+        import pty
+        import tempfile
+        self._common(owner, channel_id)
+        self.dir = tempfile.mkdtemp(prefix="tn-console-")   # 権限700。台本と設定だけ置き、閉じたら消す
+        rcfile = os.path.join(self.dir, "rc")
+        _write600(rcfile, RC)
+        self.master, slave = pty.openpty()
+        self.proc = subprocess.Popen(["/bin/bash", "--noprofile", "--rcfile", rcfile, "-i"], stdin=slave, stdout=slave,
+                                     stderr=slave, cwd=os.path.expanduser("~"), env=safe_env(), start_new_session=True,
+                                     close_fds=True)
+        os.close(slave)
+        threading.Thread(target=self._reader, daemon=True, name="console-reader").start()
+        self._ready.wait(5.0)                 # 開いた直後に打っても、設定の読み込みと混ざらないように
+
+    def write(self, text: str) -> None:
+        self.last_used = time.time()
+        os.write(self.master, text.encode())
+
+    def alive(self) -> bool:
+        return self.proc.poll() is None
 
     def close(self) -> None:
         try:
@@ -309,6 +320,191 @@ class Session:
             pass
         import shutil
         shutil.rmtree(self.dir, ignore_errors=True)
+
+
+# ---------------------------------------------------------------- tmux 版：ボットを再起動しても続くシェル
+TMUX_SOCK = "tnshop"     # 専用のソケット（ふだんの tmux とは別。/tmp/tmux-<uid>/ は本人だけ＝700）
+TMUX_SOCKET = ""         # ソケットの場所をじかに決めるとき（テスト用。空なら TMUX_SOCK の名前で /tmp/tmux-<uid>/ に）
+TMUX_NAME = "console"
+RUN_DIR = os.path.expanduser("~/catsdaiko-host/run/console")   # 設定・台本・出力の受け口（700）
+TMUX_CONF = "set -g history-limit 20000\nset -g status off\nset -g default-terminal dumb\nset -g remain-on-exit off\n"
+_SHELLS = {"bash", "-bash", "sh", "zsh", "-zsh"}
+_KEYS = {"\x03": "C-c", "\x04": "C-d", "\x1a": "C-z", "\x1c": "C-\\"}
+
+
+def tmux_path() -> str:
+    import shutil
+    return shutil.which("tmux") or next((p for p in ("/opt/homebrew/bin/tmux", "/usr/local/bin/tmux") if os.path.exists(p)), "")
+
+
+def tmux_ok() -> bool:
+    return bool(tmux_path())
+
+
+def _tmux(*args, data: bytes | None = None, timeout: float = 5.0) -> subprocess.CompletedProcess:
+    conf = os.path.join(RUN_DIR, "tmux.conf")
+    sock = ["-S", TMUX_SOCKET] if TMUX_SOCKET else ["-L", TMUX_SOCK]
+    return subprocess.run([tmux_path(), *sock, "-f", conf if os.path.exists(conf) else "/dev/null", *args],
+                          input=data, capture_output=True, timeout=timeout, env=safe_env())
+
+
+def tmux_exists() -> bool:
+    if not tmux_ok():
+        return False
+    try:
+        return _tmux("has-session", "-t", TMUX_NAME).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def tmux_kill() -> None:
+    """残っている tmux のコンソールを止める（持ち主の記録が無いのに残っていたときなど）。"""
+    if tmux_ok():
+        try:
+            _tmux("kill-server")
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
+class TmuxSession(_Base):
+    """tmux の中でシェルを動かす。ボット（とその再起動）とは別に動き続け、起動し直したら attach=True でつなぎ直す。
+    出力は tmux の pipe-pane で、名前つきパイプ（FIFO・中身はディスクに残らない）から受け取る（目印もそのまま届く）。
+    画面全体・全部は tmux の画面（capture-pane）から取るので、再起動の前の分も見られる。"""
+    persistent = True
+
+    def __init__(self, owner: int, channel_id: int, attach: bool = False):
+        self._common(owner, channel_id)
+        self.dir = RUN_DIR
+        os.makedirs(RUN_DIR, mode=0o700, exist_ok=True)
+        os.chmod(RUN_DIR, 0o700)
+        self._cache: dict = {}
+        if not attach or not tmux_exists():
+            tmux_kill()   # 新しく開く：前のものは残さない（設定もこのとき読ませる）
+            _write600(os.path.join(RUN_DIR, "tmux.conf"), TMUX_CONF)
+            rcfile = os.path.join(RUN_DIR, "rc")
+            _write600(rcfile, RC)
+            r = _tmux("new-session", "-d", "-s", TMUX_NAME, "-x", "200", "-y", "50", "-c", os.path.expanduser("~"),
+                      "/bin/bash", "--noprofile", "--rcfile", rcfile, "-i")
+            if r.returncode != 0:
+                raise OSError("tmux のコンソールを開けませんでした：" + r.stderr.decode("utf-8", "replace")[:200])
+        self._ready.set()   # tmux 版は、設定の読み込みを待たなくてよい（打った文字は tmux が受け取っておく）
+        self._fifo = os.path.join(RUN_DIR, "out.fifo")
+        try:
+            os.remove(self._fifo)
+        except OSError:
+            pass
+        os.mkfifo(self._fifo, 0o600)
+        self._fd = os.open(self._fifo, os.O_RDWR | os.O_NONBLOCK)   # 自分も書き手として開く＝読む係が EOF で回り続けない
+        self._stop = threading.Event()
+        threading.Thread(target=self._fifo_reader, daemon=True, name="console-tmux-reader").start()
+        _tmux("pipe-pane", "-t", TMUX_NAME)   # 前の受け口（再起動の前のもの）を外してから、つなぎ直す
+        _tmux("pipe-pane", "-t", TMUX_NAME, f"cat >> '{self._fifo}'")
+
+    def _fifo_reader(self) -> None:
+        while not self._stop.is_set():
+            try:
+                r, _w, _x = select.select([self._fd], [], [], 1.0)
+                if not r:
+                    continue
+                data = os.read(self._fd, 65536)
+            except BlockingIOError:
+                continue
+            except OSError:
+                break
+            if data:
+                self._feed(self._dec.decode(data))
+
+    # ---- 入れる：文字は tmux のバッファ経由（コマンドの引数に出さない＝ps に見えない）、特別なキーは名前で
+    def write(self, text: str) -> None:
+        self.last_used = time.time()
+        buf = ""
+
+        def flush():
+            nonlocal buf
+            if buf:
+                _tmux("load-buffer", "-b", "tnin", "-", data=buf.encode())
+                _tmux("paste-buffer", "-d", "-b", "tnin", "-t", TMUX_NAME)
+                buf = ""
+        for ch in text:
+            if ch == "\n":
+                flush()
+                _tmux("send-keys", "-t", TMUX_NAME, "Enter")
+            elif ch in _KEYS:
+                flush()
+                _tmux("send-keys", "-t", TMUX_NAME, _KEYS[ch])
+            else:
+                buf += ch
+        flush()
+
+    def _cached(self, key: str, fn, ttl: float = 1.0):
+        now = time.time()
+        hit = self._cache.get(key)
+        if hit and now - hit[0] < ttl:
+            return hit[1]
+        val = fn()
+        self._cache[key] = (now, val)
+        return val
+
+    def alive(self) -> bool:
+        return bool(self._cached("alive", tmux_exists))
+
+    def pane_command(self) -> str:
+        def ask():
+            try:
+                return _tmux("display", "-p", "-t", TMUX_NAME, "#{pane_current_command}").stdout.decode().strip()
+            except (OSError, subprocess.SubprocessError):
+                return ""
+        return self._cached("cmd", ask)
+
+    def running(self) -> bool:
+        """目印で動いているか＋tmux から見たいま動いているプログラム（再起動のあと、目印を見逃したコマンドも分かる）。"""
+        if super().running():
+            return True
+        cmd = self.pane_command()
+        return bool(cmd) and cmd not in _SHELLS
+
+    def screen_text(self, lines: int = SCREEN_LINES_TMUX) -> str:
+        """いまの画面（前の出力も含めた最後の lines 行・tmux が覚えている分）。"""
+        try:
+            out = _tmux("capture-pane", "-p", "-J", "-t", TMUX_NAME, "-S", f"-{int(lines)}").stdout.decode("utf-8", "replace")
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        return clean(out).rstrip("\n")
+
+    def full_text(self) -> str:
+        try:
+            out = _tmux("capture-pane", "-p", "-J", "-t", TMUX_NAME, "-S", "-", timeout=10).stdout.decode("utf-8", "replace")
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        return clean(out).rstrip("\n")
+
+    def detach(self) -> None:
+        """ボットが止まるとき：受け口だけ外す（シェルは動かし続ける）。"""
+        self._stop.set()
+        try:
+            _tmux("pipe-pane", "-t", TMUX_NAME)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        try:
+            os.close(self._fd)
+        except OSError:
+            pass
+
+    def close(self) -> None:
+        self.detach()
+        tmux_kill()
+        self._drop_scripts()
+        for name in ("out.fifo", "rc"):
+            try:
+                os.remove(os.path.join(RUN_DIR, name))
+            except OSError:
+                pass
+
+
+def _write600(path: str, text: str) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
 
 
 SCREEN_LINES = 22          # 「🖥 画面全体」で見せる行数（全部は「📄 全部」でファイルに）

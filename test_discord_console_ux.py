@@ -174,5 +174,75 @@ class RestartWaitsForConsole(unittest.TestCase):
             self.assertTrue(st.get("restart_pending").get("at"))
 
 
+@unittest.skipUnless(shell.tmux_ok(), "tmux が無い環境")
+class TmuxBackend(unittest.TestCase):
+    """tmux 版：ボットを再起動しても続く。テストは別のソケット・フォルダで（本番のコンソールには触れない）。"""
+
+    def setUp(self):
+        self.p = [patch.object(shell, "TMUX_SOCK", f"tnshop-test-{os.getpid()}"),
+                  patch.object(shell, "RUN_DIR", tempfile.mkdtemp()),
+                  patch.object(shell, "TMUX_SOCKET", os.path.join(tempfile.gettempdir(), f"tx{os.getpid()}"))]   # ソケットもテスト用の短い場所に
+        for x in self.p:
+            x.start()
+
+    def tearDown(self):
+        shell.tmux_kill()
+        for x in reversed(self.p):
+            x.stop()
+
+    def done(self, s, cmd_has=""):
+        return lambda: (r := s.last_result()) is not None and r["rc"] is not None and cmd_has in r["cmd"]
+
+    def test_result_and_survives_reconnect(self):
+        s = shell.TmuxSession(OWNER, 1)
+        s.send("echo before-out")
+        self.assertTrue(wait(self.done(s, "before")))
+        self.assertEqual(s.last_result()["out"].strip(), "before-out")
+        s.send("sleep 2; echo after-sleep")
+        self.assertTrue(wait(s.running))
+        s.detach()                                                              # ボットが止まったまね（シェルは動いたまま）
+        self.assertTrue(shell.tmux_exists())
+        s2 = shell.TmuxSession(OWNER, 1, attach=True)                         # 起動し直して、つなぎ直す
+        self.assertTrue(s2.running())                                         # 目印は見逃したが、tmux から実行中と分かる
+        self.assertTrue(wait(lambda: not s2.running(), 6))
+        self.assertIn("after-sleep", s2.screen_text())                        # 再起動の前からの出力も画面に残る
+        self.assertIn("before-out", s2.full_text())
+        s2.send("echo resumed")
+        self.assertTrue(wait(self.done(s2, "resumed")))
+        s2.close()
+        self.assertFalse(shell.tmux_exists())
+
+    def test_paste_and_special_keys(self):
+        s = shell.TmuxSession(OWNER, 1)
+        try:
+            s.send_script("v=3\necho got-$v\nfalse")
+            self.assertTrue(wait(self.done(s, "貼り付け"), 10))
+            self.assertEqual((s.last_result()["out"].strip(), s.last_result()["rc"]), ("got-3", 1))
+            s.send("sleep 30")
+            self.assertTrue(wait(s.running))
+            s.send("^C")                                                      # Ctrl+C が tmux 経由で届く
+            self.assertTrue(wait(lambda: not s.running(), 5))
+        finally:
+            s.close()
+
+    def test_resume_on_boot_and_orphan_kill(self):
+        st = support.Settings(os.path.join(tempfile.mkdtemp(), "s.json"))
+        ch = SimpleNamespace(send=AsyncMock(return_value=SimpleNamespace(id=1)))
+        fake = SimpleNamespace(settings=st, console=None, get_channel=lambda cid: ch, refresh_panels=AsyncMock())
+        fake.console_pump = AsyncMock()
+        s = shell.TmuxSession(OWNER, 99)
+        s.detach()
+        st.set("console_live", {"owner": OWNER, "channel": 99, "persistent": True})
+        asyncio.run(B.FreeBot.console_resume(fake))
+        self.assertIsNotNone(fake.console)                                    # つなぎ直した
+        self.assertIn("続いています", ch.send.await_args_list[0].args[0])
+        fake.console.detach()
+        st.set("console_live", {})                                            # 持ち主の記録が無い → 残っている tmux は止める
+        fake2 = SimpleNamespace(settings=st, console=None)
+        asyncio.run(B.FreeBot.console_resume(fake2))
+        self.assertFalse(shell.tmux_exists())
+        self.assertIsNone(fake2.console)
+
+
 if __name__ == "__main__":
     unittest.main()
