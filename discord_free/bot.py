@@ -2692,23 +2692,29 @@ class FreeBot(discord.Client):
         err = psp_mod.check_order(product, trans_cd, password, laps)
         if err:
             return await interaction.followup.send(f"⚠️ {err}", ephemeral=True)
-        if not await asyncio.to_thread(self.free.pay_ready):
-            return await interaction.followup.send("いまはお支払いを受け付けていません。少し時間をおいてお試しください。", ephemeral=True)
         uid = interaction.user.id
+        if not self.free.unlimited(uid) and not await asyncio.to_thread(self.free.pay_ready):   # 管理者タダは受付オフでも通す
+            return await interaction.followup.send("いまはお支払いを受け付けていません。少し時間をおいてお試しください。", ephemeral=True)
         self.free.remember(uid)
         ref = "psp" + secrets.token_urlsafe(12)
         await asyncio.to_thread(self.psp_creds.put, ref, uid, product, psp_mod.laps_of(product, laps), trans_cd, password)
+        free = self.free.unlimited(uid)   # 管理者（オーナー）はタダ
         s, d, _r = await asyncio.to_thread(self.free.shop._call, uid, "post", "/api/psp/order",
                                            {"product": product, "ref": ref, "laps": psp_mod.laps_of(product, laps),
-                                            "energy": psp_mod.PRODUCTS[product][3]})
+                                            "energy": psp_mod.PRODUCTS[product][3], "admin_free": free})
         if s != 200 or not d.get("order"):
             await asyncio.to_thread(self.psp_creds.forget, ref)
             return await interaction.followup.send(f"⚠️ {d.get('error') or '注文を作れませんでした。'}", ephemeral=True)
+        order = str(d["order"])
+        if d.get("admin_free"):   # 管理者タダ：支払いを飛ばして、入金時と同じ受け渡しをその場で走らせる
+            await interaction.followup.send("👑 管理者なので **無料** で受け付けます。", ephemeral=True)
+            kind, job, msg, data = await asyncio.to_thread(self.free.retry, uid, order)
+            return await after_pay(self, interaction, order, 0, None, kind, job, msg, data, "")
         amount = int(d.get("amount") or 0)
         await interaction.followup.send(
             f"🎌 **プロスピ代行：{psp_mod.product_label(product, laps)}**：**{amount:,}円**\n"
             + pay_steps(self.free, amount, "引き継ぎ情報は暗号化して預かりました（管理者だけが扱います）。入金を確認でき次第、受け付けます。"),
-            ephemeral=True, view=PayView(self, str(d["order"]), amount))
+            ephemeral=True, view=PayView(self, order, amount))
 
     async def psp_acct_buy(self, interaction: discord.Interaction):
         if self.is_blocked(interaction.user.id):
@@ -2730,24 +2736,31 @@ class FreeBot(discord.Client):
 
     async def psp_acct_pick(self, interaction: discord.Interaction, item_id: str):
         await interaction.response.defer(ephemeral=True, thinking=True)
-        if not await asyncio.to_thread(self.free.pay_ready):
-            return await interaction.followup.send("いまはお支払いを受け付けていません。少し時間をおいてお試しください。", ephemeral=True)
         uid = interaction.user.id
+        if not self.free.unlimited(uid) and not await asyncio.to_thread(self.free.pay_ready):   # 管理者タダは受付オフでも通す
+            return await interaction.followup.send("いまはお支払いを受け付けていません。少し時間をおいてお試しください。", ephemeral=True)
         self.free.remember(uid)
         ref = "pspacct" + secrets.token_urlsafe(10)
         item = await asyncio.to_thread(self.psp_stock.reserve, item_id, ref)
         if not item:
             return await interaction.followup.send("⚠️ そのアカウントは、ちょうど他の方に売れたようです。もう一度選び直してください。", ephemeral=True)
+        free = self.free.unlimited(uid)   # 管理者（オーナー）はタダ
         s, d, _r = await asyncio.to_thread(self.free.shop._call, uid, "post", "/api/psp/account/order",
-                                           {"ref": ref, "rank": item.get("rank") or "", "price": int(item.get("price") or 0)})
+                                           {"ref": ref, "rank": item.get("rank") or "", "price": int(item.get("price") or 0),
+                                            "admin_free": free})
         if s != 200 or not d.get("order"):
             await asyncio.to_thread(self.psp_stock.release, ref)
             return await interaction.followup.send(f"⚠️ {d.get('error') or '注文を作れませんでした。'}", ephemeral=True)
+        order = str(d["order"])
+        if d.get("admin_free"):   # 管理者タダ：支払いを飛ばして、その場で引き継ぎコードをお渡し
+            await interaction.followup.send("👑 管理者なので **無料** でお渡しします。", ephemeral=True)
+            kind, job, msg, data = await asyncio.to_thread(self.free.retry, uid, order)
+            return await after_pay(self, interaction, order, 0, None, kind, job, msg, data, "")
         amount = int(d.get("amount") or 0)
         await interaction.followup.send(
             f"🎁 **初期アカウント：{item.get('rank') or '垢'}**：**{amount:,}円**\n"
             + pay_steps(self.free, amount, "入金を確認でき次第、引き継ぎコードを**あなたにだけ**お渡しします。30分以内にお支払いください（それを過ぎると在庫に戻ります）。"),
-            ephemeral=True, view=PayView(self, str(d["order"]), amount))
+            ephemeral=True, view=PayView(self, order, amount))
 
     async def psp_acct_deliver(self, order_id: str, res: dict, uid: int | None, interaction=None) -> None:
         """支払い済み：予約していた在庫を本人に渡す。sell は1回だけ成功するので二重に渡らない。"""

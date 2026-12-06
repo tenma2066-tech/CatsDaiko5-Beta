@@ -4317,6 +4317,27 @@ class ThroughAppPsp(ThroughApp):
         self.assertEqual(self.free.shop._call(U1, "post", "/api/psp/order", {"product": "xxx", "ref": ref})[0], 400)
         self.assertEqual(self.free.shop._call(U1, "post", "/api/psp/order", {"product": "m10", "ref": "bad ref!"})[0], 400)
 
+    def test_psp_admin_free(self):
+        """管理者タダ：ボットから admin_free を付けると 0円の支払い済み注文になり、そのまま受け渡しへ進む。"""
+        ref = "pspfree123456"
+        r = self.free.shop._call(U1, "post", "/api/psp/order",
+                                 {"product": "m20", "ref": ref, "laps": 20, "energy": False, "admin_free": True})
+        self.assertEqual(r[0], 200, r[1])
+        self.assertEqual((r[1]["amount"], r[1].get("admin_free")), (0, True))
+        o = A._orders[r[1]["order"]]
+        self.assertEqual((o["state"], o["amount"], o.get("admin_free")), ("paid", 0, True))
+        with A.app.test_request_context():
+            A._start_paid_order(o)
+        self.assertEqual((o["state"], o["result"]["product"]), ("done", "psp"))
+
+    def test_admin_free_only_from_bot(self):
+        """admin_free を honor するのは Discord ボットの中からの呼び出し（REMOTE_ADDR が discord:）のときだけ。"""
+        with A.app.test_request_context(environ_overrides={"REMOTE_ADDR": "1.2.3.4"}):
+            self.assertFalse(A._bot_admin_free({"admin_free": True}))          # 外からの HTTP では無効
+        with A.app.test_request_context(environ_overrides={"REMOTE_ADDR": "discord:5"}):
+            self.assertTrue(A._bot_admin_free({"admin_free": True}))           # ボットの中からは有効
+            self.assertFalse(A._bot_admin_free({}))                            # フラグが無ければ当然 False
+
 
 class PspAccounts(unittest.TestCase):
     """リセマラ垢の在庫・予約・販売。"""
@@ -4372,6 +4393,35 @@ class PspAccounts(unittest.TestCase):
         self.assertIn("在庫", B.psp_mod.stock_summary([{"state": "available", "rank": "S", "price": 300}]))
         self.assertIn("在庫なし", B.psp_mod.stock_summary([]))
 
+    def test_psp_create_admin_free_skips_payview(self):
+        """管理者（unlimited）がプロスピ代行を頼むと、body に admin_free を付け、PayView を出さずに受け渡しへ流す。"""
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+
+        from discord_free import bot as B
+        calls = {}
+
+        def _call(uid, method, path, body=None):
+            calls["body"] = body
+            return 200, {"order": "o1", "admin_free": True, "amount": 0}, None
+
+        free = SimpleNamespace(unlimited=lambda u: True, remember=lambda u: None,
+                               shop=SimpleNamespace(_call=_call),
+                               retry=lambda u, o: ("done", "", "", {"result": {"product": "psp"}}))
+        creds = SimpleNamespace(put=lambda *a: None, forget=lambda *a: None)
+        fake = SimpleNamespace(free=free, psp_creds=creds)
+        ia = SimpleNamespace(user=SimpleNamespace(id=OWNER),
+                             response=SimpleNamespace(defer=AsyncMock()),
+                             followup=SimpleNamespace(send=AsyncMock()))
+        with patch.object(B, "after_pay", new=AsyncMock()) as ap:
+            asyncio.run(B.FreeBot.psp_create(fake, ia, "m20", "ABCD1234", "pw", 20))
+        self.assertTrue(calls["body"]["admin_free"])            # オーナーなので admin_free を付けた
+        ap.assert_awaited_once()                                 # 支払いを飛ばして受け渡しへ
+        self.assertEqual(ap.await_args.args[3], 0)               # 金額 0 で after_pay
+        sent = [c.args[0] for c in ia.followup.send.await_args_list]
+        self.assertTrue(any("無料" in s for s in sent))          # 「管理者なので無料」を見せた
+
 
 class ThroughAppPspAcct(ThroughApp):
     def test_account_order_clamps_and_delivers(self):
@@ -4386,6 +4436,17 @@ class ThroughAppPspAcct(ThroughApp):
                                               {"ref": "pspacct12345", "price": 999999})[0], 400)   # 上限超え
         self.assertEqual(self.free.shop._call(U1, "post", "/api/psp/account/order",
                                               {"ref": "bad ref", "price": 300})[0], 400)
+
+    def test_account_admin_free(self):
+        """管理者タダ：初期アカウントも admin_free で 0円の支払い済み注文になる。"""
+        r = self.free.shop._call(U1, "post", "/api/psp/account/order",
+                                 {"ref": "pspacctfree1", "rank": "S", "price": 500, "admin_free": True})
+        self.assertEqual((r[0], r[1]["amount"], r[1].get("admin_free")), (200, 0, True))
+        o = A._orders[r[1]["order"]]
+        self.assertEqual((o["state"], o["amount"]), ("paid", 0))
+        with A.app.test_request_context():
+            A._start_paid_order(o)
+        self.assertEqual(o["result"], {"product": "psp_acct", "ref": "pspacctfree1", "rank": "S"})
 
 
 class Recruit(unittest.TestCase):

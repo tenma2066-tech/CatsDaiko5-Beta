@@ -286,6 +286,14 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-12-06（プロスピ系メニューも管理者はタダに）
+- にゃんこ等の代行は、管理者（Discord のオーナー）は `Free.unlimited`＝いつでも無料（`/run` の `admin_free`）。**プロスピ代行・初期アカウント**だけ、注文がバックエンド `/api/psp/...` 経由なので無料にならず支払い画面が出ていた → 管理者もタダに統一。
+- 判定は**ボット側**（`self.free.unlimited(uid)`＝オーナー）。バックエンドの `_is_admin()` は VPS のブラウザ用セッションで、ボットの内部呼び出し（同じプロセスの test_client）では常に False なので使えない。
+- バックエンド：`/api/psp/order`・`/api/psp/account/order` が body の `admin_free` を受けるが、**honor するのはボットの中からの呼び出しのときだけ**（`_bot_admin_free`：`request.remote_addr` が `discord:` で始まる＝test_client。外から来た HTTP では偽装できない）。`admin_free` のとき `_create_product_order` は 0円の「支払い済み」注文を作る（`_checkout` の admin_free と同じ扱い。メンテ中・受付オフでも通す）。
+- ボット：`psp_create`/`psp_acct_pick` はオーナーなら body に `admin_free` を付け、戻りが `admin_free` なら PayView を出さず `retry`→`after_pay`→`psp_announce`/`psp_acct_deliver` へ（入金時と同じ受け渡し）。受付オフ（`pay_ready` False）でもオーナーは通す。
+- テスト：`test_psp_admin_free`・`test_admin_free_only_from_bot`（ガード）・`test_account_admin_free`・`test_psp_create_admin_free_skips_payview`。全体のテスト成功。
+- ファイル：`app.py`（`_bot_admin_free`・`_create_product_order`・`psp_order`・`psp_account_order`）、`discord_free/bot.py`（`psp_create`・`psp_acct_pick`）、`test_discord_free.py`。
+
 ### 2026-12-06（プロスピ：入金で自動実行＋決済の親和性／🔄 全パネル更新の不具合修正）
 - **🔄 全パネルを今すぐ最新に が失敗する不具合**：約21枚を書き換えるのに「考え中」を先に返しておらず、3秒でタイムアウトしていた → `_run_op(..., defer=True)` に修正。
 - プロスピの決済は元々 他の商品と同じ `PayView`（PayPay/Kyash）。入金が確認できたら（paid_new→`psp_announce`）、`PSP_ENGINE_ON=1` かつエンジンありのとき`psp_run_vroad` を自動起動（にゃんこ等が入金で自動実行するのと同じ親和性）。既定オフのときは従来どおり手作業の作業待ち。

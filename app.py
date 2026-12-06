@@ -4642,11 +4642,32 @@ def _period_label(days: int) -> str:
     return "無制限" if days == 0 else f"{days}日間"
 
 
-def _create_product_order(product: dict, amount: int, summary: str):
+def _bot_admin_free(data: dict) -> bool:
+    """注文の body の admin_free を honor してよいか。Discord ボットの中からの呼び出し（同じプロセスの
+    test_client。REMOTE_ADDR が "discord:<uid>"）のときだけ True。外から来た HTTP では偽装できない
+    （本番は Caddy 越しで remote_addr は 127.0.0.1 など、"discord:" にはならない）。管理者タダはボット側で
+    self.free.unlimited(uid)（＝オーナー）を見て body に admin_free を入れる。"""
+    return bool(data.get("admin_free")) and (request.remote_addr or "").startswith("discord:") and PAYMENTS_ENABLED
+
+
+def _create_product_order(product: dict, amount: int, summary: str, admin_free: bool = False):
     """チケット・支援の注文（支払い待ち）を作る。支払いは代行と同じ PayPay 送金リンクの流れ。
-    クーポンは使えない（チケットをチケットで買う・割引で買うのを防ぐ）。"""
+    クーポンは使えない（チケットをチケットで買う・割引で買うのを防ぐ）。
+    admin_free：管理者（Discord のオーナー）はタダ。この場合は 0 円の「支払い済み」注文を作って、
+    メンテ中・受付オフ・回数制限に関係なく通す（呼び出し元が discord: からのときだけ honor。下の各 order 参照）。"""
     if not PAYMENTS_ENABLED:
         return jsonify(error="このサーバーは支払いなしの動作確認モードのため、購入はできません。", code="payments_off"), 400
+    if admin_free:   # 管理者タダ：0円の支払い済み注文をそのまま作る（_checkout の admin_free と同じ扱い）
+        me = _owner()
+        with _orders_lock:
+            order_id = secrets.token_urlsafe(16)
+            breakdown = [{"label": summary, "count": 1, "unit": 0}]
+            _orders[order_id] = {"owner": me, "uid": _uid(me), "state": "paid", "amount": 0, "created": time.time(),
+                                 "job": None, "arguments": None, "transfer_key": None, "product": product,
+                                 "breakdown": breakdown, "skipped": [], "summary": summary, "coupon": None,
+                                 "base_amount": amount, "admin_free": True, "ip": _client_ip()}
+        _persist_orders()
+        return jsonify(order=order_id, amount=0, admin_free=True, breakdown=breakdown)
     if _maint()["on"]:
         return _maintenance_response()
     if not _rate_ok("product:" + _client_ip(), 10, 600):
@@ -4921,7 +4942,8 @@ def psp_account_order():
     if not re.fullmatch(r"[A-Za-z0-9_-]{6,64}", ref) or not (1 <= price <= psp.ACCT_MAX_PRICE):
         return jsonify(error="注文の内容が正しくありません。", code="bad_product"), 400
     label = f"{PRODUCT_LABELS['psp_acct']}（{rank or '在庫'}）"
-    return _create_product_order({"type": "psp_acct", "ref": ref, "rank": rank, "price": price}, price, label)
+    return _create_product_order({"type": "psp_acct", "ref": ref, "rank": rank, "price": price}, price, label,
+                                 admin_free=_bot_admin_free(data))
 
 
 @app.post("/api/psp/order")
@@ -4941,7 +4963,7 @@ def psp_order():
     amount = psp.price(product, laps)
     label = f"{PRODUCT_LABELS['psp']}（{psp.product_label(product, laps)}" + ("・エナジー有" if energy else "") + "）"
     return _create_product_order({"type": "psp", "ref": ref, "product_key": product, "laps": laps, "energy": energy},
-                                 amount, label)
+                                 amount, label, admin_free=_bot_admin_free(data))
 
 
 @app.post("/api/kuji/order")
