@@ -1721,7 +1721,7 @@ class FreeBot(discord.Client):
         log.warning("discord free bot ready as %s（管理者 %d人）", self.user, len(self.cfg.owners))
         if not self._refreshed:
             self._refreshed = True
-            for step in (self.refresh_panels, self.after_restart, self.open_bots_on_boot):   # ここで失敗しても、見張り・VPS との連絡は必ず始める
+            for step in (self.refresh_panels, self.after_restart, self.resume_watches, self.open_bots_on_boot):   # ここで失敗しても、見張り・VPS との連絡は必ず始める
                 try:
                     await step()
                 except Exception:  # noqa: BLE001
@@ -2294,6 +2294,22 @@ class FreeBot(discord.Client):
         except discord.HTTPException:
             log.exception("free: notify failed")
             return False
+
+    async def resume_watches(self) -> None:
+        """起動時：すでに実行中のジョブ（再起動前から走っているもの・後から入金が分かったもの）にも
+        進捗の見張りを付け直す。watch_job は同じジョブを二重に見張らないので、重ねて呼んでも安全。"""
+        try:
+            rows = await asyncio.to_thread(self.free.recent_orders, None, 300)
+        except Exception:  # noqa: BLE001
+            log.exception("free: resume_watches の一覧取得に失敗")
+            return
+        n = 0
+        for r in rows:
+            if r.get("state") in ("started", "starting") and r.get("job_id") and r.get("user"):
+                self.watch_job(int(r["user"]), str(r["job_id"]))
+                n += 1
+        if n:
+            log.warning("free: 実行中の代行 %d 件に進捗の見張りを付け直しました", n)
 
     def watch_job(self, uid: int | None, job_id: str) -> None:
         """ジョブが始まったら、裏で進み具合を見張って、変わるたびに本人へ DM する（詳しい進捗）。

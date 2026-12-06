@@ -291,7 +291,8 @@ python3 mint_paypay_token.py
 - `watch_job(uid, job_id)`：ジョブが始まったら見張りタスクを1本だけ起こす（同じジョブは二重に見張らない）。`_watch_job` が `PROGRESS_POLL`（5秒）おきに `free.status` を見て、**段・ステップ・直近ログが変わったときだけ** DM。順番待ち→実行中（バー＋直近ログ2行）→完了/失敗。保険で最大 `PROGRESS_WATCH_MAX`（1時間）で見張りを終える（実行自体は止めない）。
 - **結果そのもの（引き継ぎコード等の機微）は DM に出さない**。完了時は「✅ 完了。『🔄 状況を見る』から受け取ってください」＋そのボタンを付けるだけ（受け取りは従来どおり、レビュー導線のある pull のまま）。
 - 差し込み口：無料実行（ConfirmView）・クーポン0円（show_quote）・支払い完了（after_pay）・やり直し（retry_order）・再起動後の自動やり直し・状況を開いたとき（render_order。再起動後はここから DM 再開）。
-- テスト：`JobProgressDM`（変化時のみ DM・完了で受け取り導線・結果は出さない・二重に見張らない）。全体のテスト成功。
+- **起動時に実行中のジョブへ見張りを付け直す**（`resume_watches`・on_ready の起動ステップ）：すでに走っているジョブ（再起動前から・後から入金）にも DM を効かせる。`recent_orders` から state=started/starting でジョブと相手があるものを拾って `watch_job`（二重に見張らない）。
+- テスト：`JobProgressDM`（変化時のみ DM・完了で受け取り導線・結果は出さない・二重に見張らない・起動時の付け直し）。全体のテスト成功。
 - ファイル：`discord_free/bot.py`（`watch_job`・`_watch_job`・`_progress_key`・`_progress_text`・`PROGRESS_POLL`/`PROGRESS_WATCH_MAX`）、`test_discord_free.py`。
 
 ### 2026-12-06（プロスピ系メニューも管理者はタダに）

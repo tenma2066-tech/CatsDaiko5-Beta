@@ -4479,6 +4479,26 @@ class JobProgressDM(unittest.TestCase):
         self.assertTrue(all("SECRET" not in t for t in texts))       # 結果（引き継ぎコード等）は DM に出さない
         self.assertIsNotNone(fake.dm.await_args_list[-1].args[2])     # 完了 DM には受け取り導線（🔄 状況を見る）を付ける
 
+    def test_resume_watches_attaches_to_running_jobs(self):
+        """起動時：実行中のジョブ（started/starting でジョブと相手がある）だけ見張りを付け直す。"""
+        import asyncio
+        from types import SimpleNamespace
+
+        from discord_free import bot as B
+        rows = [
+            {"state": "started", "job_id": "j1", "user": 10},
+            {"state": "starting", "job_id": "j2", "user": 11},
+            {"state": "done", "job_id": "j3", "user": 12},       # 終わっている → 付けない
+            {"state": "started", "job_id": None, "user": 13},    # ジョブなし → 付けない
+            {"state": "started", "job_id": "j5", "user": None},  # 相手不明 → 付けない
+        ]
+        watched = []
+        fake = SimpleNamespace(free=SimpleNamespace(recent_orders=lambda u, n: rows),
+                               watch_job=lambda uid, jid: watched.append((uid, jid)))
+        fake.resume_watches = B.FreeBot.resume_watches.__get__(fake)
+        asyncio.run(fake.resume_watches())
+        self.assertEqual(watched, [(10, "j1"), (11, "j2")])
+
     def test_watch_job_is_idempotent(self):
         import asyncio
         from types import SimpleNamespace
