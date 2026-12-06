@@ -1,0 +1,118 @@
+"""🎌 プロスピA Vロード代行エンジン（リポジトリ外 ~/catsdaiko-host/purosupi/）への橋渡し。
+
+- エンジン本体（KONAMI の API を直接叩く）は**公開リポジトリに入れない**（前からの方針）。ここは、お店が預かった
+  引き継ぎコード＋パスワードで「引き継ぎ→Vロード周回」を回し、進み具合を知らせ、途中で止める、だけのうすい層。
+- Vロードの“代行”だけ。アカウントの量産（account_creator）・複製（clone_service）は**つながない**（規約・BAN・安全のため）。
+- KONAMI と実際に通信する所は、この Mac で実機の垢を使わないと確かめられない。ここで確かめるのは橋渡しの形だけ。
+"""
+from __future__ import annotations
+
+import logging
+import os
+import secrets
+import sys
+import threading
+
+log = logging.getLogger("discord_free.psp_engine")
+ENGINE_DIR = os.path.expanduser("~/catsdaiko-host/purosupi")
+_engine = None
+_lock = threading.Lock()
+_jobs: dict[str, object] = {}   # ref → VroadStatus（走っているもの。止める・状況を見るため）
+
+
+def available() -> bool:
+    return os.path.isfile(os.path.join(ENGINE_DIR, "vroad_runner.py"))
+
+
+def _load():
+    """エンジンを読み込む（1回だけ）。無ければ OpError 相当の RuntimeError。"""
+    global _engine
+    with _lock:
+        if _engine is not None:
+            return _engine
+        if not available():
+            raise RuntimeError("プロスピのエンジンが入っていません（~/catsdaiko-host/purosupi/）。")
+        if ENGINE_DIR not in sys.path:
+            sys.path.insert(0, ENGINE_DIR)
+        import device_profiles
+        import psp_client
+        import storage
+        import vroad_runner
+        _engine = (psp_client, vroad_runner, storage, device_profiles)
+        return _engine
+
+
+def _device_id() -> str:
+    return "A02-" + secrets.token_hex(16)
+
+
+def active(ref: str) -> bool:
+    st = _jobs.get(ref)
+    return bool(st and getattr(st, "running", False))
+
+
+def stop(ref: str, reason: str = "manual") -> bool:
+    """走っている周回を止める（いまの試合が区切りまで行ったら終わる）。"""
+    st = _jobs.get(ref)
+    if st is None or not getattr(st, "running", False):
+        return False
+    st.request_stop(reason)
+    return True
+
+
+def status(ref: str) -> dict | None:
+    st = _jobs.get(ref)
+    if st is None:
+        return None
+    s = st.stats
+    return {"running": bool(st.running), "done": int(getattr(s, "matches_done", 0)),
+            "won": int(getattr(s, "won", 0)), "lost": int(getattr(s, "lost", 0)),
+            "reason": getattr(s, "stopped_reason", "") or ""}
+
+
+async def run_vroad(ref: str, trans_cd: str, password: str, laps: int, use_energy: bool, note: str, on_event) -> dict:
+    """引き継ぎ→Vロード周回を1本。on_event(kind, payload) で進み具合を知らせる。戻り値 {ok, error?, preview?, stats?}。
+    同じ ref が走っていれば断る。KONAMI と実際に通信するのはここから先（実機でないと確かめられない）。"""
+    if active(ref):
+        return {"ok": False, "error": "この注文はもう実行中です。"}
+    try:
+        psp_client, vroad_runner, storage, device_profiles = _load()
+    except RuntimeError as exc:
+        return {"ok": False, "error": str(exc)}
+
+    prof = device_profiles.pick()
+    device_id = _device_id()
+    # ① 引き継ぎ（お客さんの垢を、この端末プロファイルへ引き継ぐ＝代行の入口。にゃんこ等のログインと同じ位置づけ）
+    try:
+        async with psp_client.PspClient(login_id="", token="", device_unique_id=device_id,
+                                        d9_val="error:empty uc.", user_agent=prof.user_agent()) as c:
+            try:
+                await c.get_system_info()
+            except psp_client.PspApiError:
+                pass
+            res = await c.takeover_by_password(trans_cd, password)
+    except Exception as exc:  # noqa: BLE001  通信・エンジンの失敗はここで止める（お店は落とさない）
+        log.exception("psp takeover failed")
+        return {"ok": False, "error": f"引き継ぎでエラー（{type(exc).__name__}）。"}
+    if not res.get("ok"):
+        return {"ok": False, "error": "引き継ぎに失敗（" + str(res.get("step") or "?") + "）：" + "; ".join(res.get("errors") or [])[:400]}
+
+    # ② Vロード周回
+    acc = storage.Account(discord_user_id=0, login_id=res["login_id"], token=res["token"], device_unique_id=device_id,
+                          user_agent=prof.user_agent(), device_name=getattr(prof, "model", ""), note=str(note)[:120],
+                          use_energy=bool(use_energy), target_laps=int(laps or 0), job_active=True)
+    st = vroad_runner.VroadStatus(account=acc, store=None)
+    st.on_event = on_event
+    _jobs[ref] = st
+    try:
+        await vroad_runner.VroadRunner(st).run()
+    except Exception as exc:  # noqa: BLE001
+        log.exception("psp vroad run failed")
+        return {"ok": False, "error": f"周回中にエラー（{type(exc).__name__}）。途中まで回っている可能性があります。",
+                "preview": res.get("preview") or {}}
+    finally:
+        st.running = False
+    s = st.stats
+    return {"ok": True, "preview": res.get("preview") or {},
+            "stats": {"done": int(getattr(s, "matches_done", 0)), "won": int(getattr(s, "won", 0)),
+                      "lost": int(getattr(s, "lost", 0)), "reason": getattr(s, "stopped_reason", "") or ""}}

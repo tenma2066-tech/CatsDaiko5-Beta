@@ -23,7 +23,7 @@
   - 中身の追加モジュール：代行3種のほか `aichat.py`（AIに相談・有料）・`kuji.py`（TNくじ）・`psp.py`（プロスピ代行の受付＋リセマラ垢販売）・
     `ops.py`（安全再起動・日報・購入履歴）。パネル設置コマンドは `/free-setup /ai-setup /kuji-setup /psp-setup /buy-setup /recruit-setup` など（全16個）。
   - **プロスピA代行**：受付と垢販売だけ実装。購入エンジン本体は**リポジトリ外** `~/catsdaiko-host/purosupi/`（まだ完成していない）。
-    自動実行(Vロード周回)と自動アカ作成はまだ作れていない（この機能は管理者のみが実行できる Bot にする方針）。
+    **Vロード周回の代行**はエンジンを統合（2026-12-06・`~/catsdaiko-host/purosupi/`＋`discord_free/psp_engine.py`・`PSP_ENGINE_ON=1`で有効・既定オフ・管理者のみ）。自動アカ作成（量産/複製）は規約・BANのため入れない。
     詳細は §16 と、この Mac の Claude の記憶 project-prospi-daiko。
   - お金：無料期間は終了（`free_max=0`・すべて有料）。支払いは **Kyash**（Mac 接続済み）。
     **PayPay（請求リンク方式）も導入済み**：管理パネル「🟥 PayPay」でログイン・受付オン/オフ（接続済み・受付はオーナーの判断）。残高はポイント抜き表示。

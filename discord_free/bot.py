@@ -2747,6 +2747,46 @@ class FreeBot(discord.Client):
         if uid:
             await self.give_customer_role(uid)
 
+    async def psp_run_vroad(self, ref: str) -> str:
+        """🎌 プロスピ Vロード代行を実際に回す（エンジンは ~/catsdaiko-host/purosupi/・既定オフ）。管理者だけが呼ぶ。
+        引き継ぎ情報は psp_creds から取り、進み具合はお客さんに DM。走っているあいだは1本だけ（二重起動しない）。"""
+        from discord_free import psp as P, psp_engine
+        if not psp_engine.available():
+            return "⚠️ プロスピのエンジンが入っていません（~/catsdaiko-host/purosupi/）。手作業の『▶️ 開始をDM』をお使いください。"
+        if not P.engine_on():
+            return "⚠️ エンジンは既定オフです。有効にするには ~/.catsdaiko5.env に PSP_ENGINE_ON=1 を足して再起動してください（オーナー判断）。"
+        if psp_engine.active(ref):
+            return "すでに実行中です。"
+        c = await asyncio.to_thread(self.psp_creds.get, ref)
+        if not c:
+            return "⚠️ その受付の引き継ぎ情報がありません（完了済み・期限切れの可能性）。"
+        uid = int(c.get("uid") or 0)
+        label = P.product_label(c.get("product", ""), int(c.get("laps") or 0))
+
+        async def on_event(kind: str, payload: dict):
+            if kind == "vroad_status" and uid:   # 引き継ぎ成功・周回開始
+                await self.dm(uid, f"▶️ プロスピ代行を開始しました（{label}）。残り周回：{payload.get('rem_cnt', '—')}。"
+                                   "終わったらまた連絡します。")
+            elif kind == "session_end" and uid:
+                await self.dm(uid, f"✅ プロスピ代行が一区切りつきました（{label}）。"
+                                   f"消化 {payload.get('matches', 0)}試合・勝ち {payload.get('won', 0)}。")
+
+        async def run():
+            r = await psp_engine.run_vroad(ref, c["trans_cd"], c["password"], int(c.get("laps") or 0),
+                                           bool(c.get("energy") or P.PRODUCTS.get(c.get("product", ""), (0, 0, 0, False))[3]),
+                                           label, on_event)
+            st = (r.get("stats") or {})
+            msg = (f"🎌 プロスピ代行 結果（{label}・<@{uid}>）：" +
+                   ("成功" if r.get("ok") else "⚠️ " + str(r.get("error") or "失敗")) +
+                   (f"・消化 {st.get('done', 0)}試合・勝ち {st.get('won', 0)}（{st.get('reason', '')}）" if r.get("ok") else ""))
+            await self.notify(msg)
+            for o in self.cfg.owners:
+                await self.dm(int(o), msg + "\n（完了にするときは「🎌 プロスピ」→「🎌 作業待ち」→「✅ 完了にする」で情報を消してください）")
+
+        self._psp_tasks = getattr(self, "_psp_tasks", {})
+        self._psp_tasks[ref] = asyncio.create_task(run())
+        return f"▶️ エンジンで Vロード代行を始めました（{label}）。進み具合はお客さんに DM します。「⏹ 止める」で止められます。"
+
     async def psp_announce(self, order_id: str, res: dict, uid: int | None, interaction=None) -> None:
         """プロスピの入金を確認したとき（同期の支払い・あとからの入金の両方から呼ぶ。同じ注文は1回だけ）。"""
         product, laps = res.get("product_key", ""), int(res.get("laps") or 0)
@@ -2763,7 +2803,11 @@ class FreeBot(discord.Client):
         ref = res.get("ref", "")
         v = discord.ui.View(timeout=None)
         v.add_item(psp_cred_button(ref))
-        v.add_item(admin.psp_start_button(ref))
+        if psp_mod.engine_on():
+            v.add_item(admin.psp_run_button(ref))
+            v.add_item(admin.psp_stop_button(ref))
+        else:
+            v.add_item(admin.psp_start_button(ref))
         v.add_item(admin.psp_done_button(ref))
         await self.notify(f"🎌 **プロスピ代行の入金**：{psp_mod.product_label(product, laps)}"
                           + ("・エナジー有" if res.get("energy") else "") + who + f"\n{extra}")

@@ -1046,6 +1046,17 @@ async def _psp_start(bot, a):
     return "▶️ お客さんに開始の連絡を送りました。" if sent else "⚠️ お客さんがDMを閉じているため、連絡を送れませんでした。"
 
 
+@op("psp_run", "▶️ プロスピ：エンジンで自動で回す", "orders", "change", args=(Arg("ref", "受付番号", max_len=60),))
+async def _psp_run(bot, a):
+    return await bot.psp_run_vroad(a["ref"])
+
+
+@op("psp_stop", "⏹ プロスピ：周回を止める", "orders", "change", args=(Arg("ref", "受付番号", max_len=60),))
+async def _psp_stop(bot, a):
+    from discord_free import psp_engine
+    return "⏹ 止めます（いまの試合が区切りまで行ったら終わります）。" if psp_engine.stop(a["ref"]) else "いま動いている周回はありません。"
+
+
 @op("psp_done", "✅ プロスピ：完了にする（情報を消す）", "orders", "change", args=(Arg("ref", "受付番号", max_len=60),),
     refresh=("admin_psp",))
 async def _psp_done(bot, a):

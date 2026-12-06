@@ -1351,6 +1351,29 @@ def psp_start_button(ref: str) -> discord.ui.Button:
     return b
 
 
+def psp_run_button(ref: str) -> discord.ui.Button:
+    """エンジンがあるとき：自動で Vロードを回す（管理者だけ）。"""
+    b = discord.ui.Button(label="▶️ 自動で回す", style=discord.ButtonStyle.success)
+
+    async def cb(ia):
+        if not _guard(ia):
+            return await ia.response.send_message(DENIED, ephemeral=True)
+        await _run_op(ia, "psp_run", {"ref": ref}, defer=True)
+    b.callback = cb
+    return b
+
+
+def psp_stop_button(ref: str) -> discord.ui.Button:
+    b = discord.ui.Button(label="⏹ 止める", style=discord.ButtonStyle.danger)
+
+    async def cb(ia):
+        if not _guard(ia):
+            return await ia.response.send_message(DENIED, ephemeral=True)
+        await _run_op(ia, "psp_stop", {"ref": ref}, defer=True)
+    b.callback = cb
+    return b
+
+
 def psp_done_button(ref: str) -> discord.ui.Button:
     b = discord.ui.Button(label="✅ 完了にする", style=discord.ButtonStyle.success)
 
