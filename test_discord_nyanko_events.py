@@ -87,6 +87,31 @@ class Picker(unittest.TestCase):
         asyncio.run(pre.callback(self._ia()))
         self.assertTrue(v.events_pre)
 
+    def test_every_option_is_valid_for_discord(self):
+        """選択肢の値・ラベルが1〜100文字（空の値があると Discord が画面ごと断り、ボタンが応答しなくなる・2026-12-07 の不具合）。"""
+        v = wizard()
+        p = B.EventPicker(v)
+        for q in ["", *core.EVENT_PRESETS.values()]:
+            p.query, p.page = q, 0
+            p._build()
+            for row in p.to_components():
+                for c in row["components"]:
+                    for o in c.get("options", []):
+                        self.assertTrue(1 <= len(o["value"]) <= 100 and 1 <= len(o["label"]) <= 100, (q, o))
+                        self.assertLessEqual(len(o.get("description") or ""), 100)
+        preset = p.children[1]
+        preset._values = [B.ALL_MAPS]
+        asyncio.run(preset.callback(self._ia()))
+        self.assertEqual((p.query, len(p._maps())), ("", len(core.event_maps())))   # 「すべて」で絞り込みを外せる
+
+    def test_discord_errors_are_logged(self):
+        import logging
+        B.discord_log_to_stderr()
+        B.discord_log_to_stderr()                                          # 2回呼んでも1つだけ
+        hs = [h for h in logging.getLogger("discord").handlers if getattr(h, "_tnshop", False)]
+        self.assertEqual(len(hs), 1)
+        self.assertEqual(hs[0].level, logging.WARNING)
+
     def test_preset_filter_and_text(self):
         v = wizard()
         p = B.EventPicker(v)

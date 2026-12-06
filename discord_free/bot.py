@@ -849,6 +849,9 @@ class EventSearchModal(discord.ui.Modal, title="イベステを名前で探す")
         await self.picker.show(interaction)
 
 
+ALL_MAPS = "*all"   # 絞り込みの「すべて」（選択肢の値は1文字以上でないと Discord が画面ごと断る・2026-12-07 の不具合）
+
+
 class EventPicker(discord.ui.View):
     """イベステの一覧から選ぶ（25件ずつのページ・よく使う絞り込み・名前で探す・前提はクリア済み）。選んだものは Wizard の events に入る。"""
 
@@ -887,11 +890,11 @@ class EventPicker(discord.ui.View):
             sel.callback = picked
             self.add_item(sel)
         preset = discord.ui.Select(placeholder="🔎 よく使う絞り込み", row=1, options=[
-            discord.SelectOption(label="すべて（番号の順）", value="")] + [
+            discord.SelectOption(label="すべて（番号の順）", value=ALL_MAPS)] + [
             discord.SelectOption(label=k, value=q, default=(q == self.query and bool(q))) for k, q in core.EVENT_PRESETS.items()])
 
         async def filt(ia):
-            self.query, self.page = preset.values[0], 0
+            self.query, self.page = ("" if preset.values[0] == ALL_MAPS else preset.values[0]), 0
             await self.show(ia)
         preset.callback = filt
         self.add_item(preset)
@@ -5402,7 +5405,21 @@ def start(app_module) -> threading.Thread | None:
 CONTENT_INTENT = {"on": True}   # Developer Portal で MESSAGE CONTENT INTENT がオフなら、起動時に断られる → 外してつなぎ直す
 
 
+def discord_log_to_stderr() -> None:
+    """discord.py は自分のロガーに NullHandler を付けるので、ボタン・プルダウンの処理で起きたエラー（「Ignoring exception in view」）が
+    どこにも出ず、押しても応答しない原因が分からなかった（2026-12-07 のイベステのボタン）。警告以上を app.log（標準エラー）に出す。"""
+    lg = logging.getLogger("discord")
+    if any(getattr(h, "_tnshop", False) for h in lg.handlers):
+        return
+    h = logging.StreamHandler()
+    h._tnshop = True
+    h.setLevel(logging.WARNING)
+    h.setFormatter(logging.Formatter("%(asctime)s [%(name)s] %(levelname)s: %(message)s", "%Y-%m-%d %H:%M:%S"))
+    lg.addHandler(h)
+
+
 async def _serve(free: core.Free, cfg, panels: core.PanelStore, tickets: support.TicketStore, settings: support.Settings):
+    discord_log_to_stderr()
     bot = FreeBot(free, cfg, panels, tickets, settings)
     await asyncio.to_thread(maclink.first_beat, {"bot": "starting"})   # VPS の緊急用ボットが動いていれば、先に切ってもらう
     async with bot:
