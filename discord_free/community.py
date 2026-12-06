@@ -116,13 +116,14 @@ class Store:
         return str(uid) if kind == "sell" else f"{uid}:{kind}"   # 売りたい は前からの形のまま
 
     def add_listing(self, uid: int, title: str, price: str, desc: str, contact: str, now: float | None = None,
-                    kind: str = "sell") -> dict:
+                    kind: str = "sell", name: str = "", handle: str = "") -> dict:
         now = time.time() if now is None else now
         kind = kind if kind in LIST_KINDS else "sell"
         with self._lock:
             lid = "mk" + secrets.token_urlsafe(8).replace("-", "x").replace("_", "y")
             item = {"id": lid, "uid": int(uid), "kind": kind, "title": str(title).strip()[:60], "price": str(price).strip()[:30],
-                    "desc": str(desc or "").strip()[:800], "contact": str(contact or "").strip()[:80], "msg": 0, "ch": 0, "ts": now}
+                    "desc": str(desc or "").strip()[:800], "contact": str(contact or "").strip()[:80], "msg": 0, "ch": 0, "ts": now,
+                    "name": str(name or "").strip()[:40], "handle": str(handle or "").strip()[:40]}
             self._d["listings"][lid] = item
             key = self._pkey(uid, kind)
             day = [t for t in self._d["posted"].get(key, []) if now - float(t) < 86400]
@@ -134,6 +135,16 @@ class Store:
         with self._lock:
             if lid in self._d["listings"]:
                 self._d["listings"][lid].update(ch=int(ch), msg=int(msg))
+                self._save()
+
+    def listings(self) -> list[dict]:
+        with self._lock:
+            return [dict(v) for v in self._d["listings"].values()]
+
+    def set_names(self, lid: str, name: str, handle: str) -> None:
+        with self._lock:
+            if lid in self._d["listings"]:
+                self._d["listings"][lid].update(name=str(name or "")[:40], handle=str(handle or "")[:40])
                 self._save()
 
     def listing(self, lid: str) -> dict | None:
@@ -218,15 +229,31 @@ def intro_embed(member, name: str, games: str, word: str) -> discord.Embed:
     return e
 
 
+def who_text(item: dict) -> str:
+    """出した人を「名前（@ユーザー名）」の文字で。埋め込みの中の <@ID> はスマホで数字のまま出ることがあるため。"""
+    name, handle = str(item.get("name") or "").strip(), str(item.get("handle") or "").strip()
+    if name and handle and name != handle:
+        return f"{name}（@{handle}）"
+    if handle or name:
+        return f"@{handle}" if handle else name
+    return f"ID {item['uid']}"
+
+
+def listing_content(item: dict) -> str:
+    """埋め込みの上の本文。メンションは本文なら名前で出やすく、タップでプロフィールが開く（通知は飛ばさない）。"""
+    verb = "さんの「買いたい」" if item.get("kind") == "buy" else "さんの出品"
+    return f"<@{item['uid']}> {verb}"
+
+
 def listing_embed(item: dict, seller_name: str = "") -> discord.Embed:
     buy = item.get("kind") == "buy"
     e = discord.Embed(title=("🔎 買いたい：" if buy else "🛍️ ") + item["title"], color=COLOR_WANTED if buy else COLOR_MARKET,
                       description=item.get("desc") or "（説明なし）")
     e.add_field(name="💴 予算" if buy else "💴 値段", value=item.get("price") or "要相談")
-    e.add_field(name="🙋 出した人" if buy else "🙋 出品者", value=f"<@{item['uid']}>")
+    e.add_field(name="🙋 出した人" if buy else "🙋 出品者", value=who_text(item))
     if item.get("contact"):
         e.add_field(name="📩 連絡方法", value=item["contact"], inline=False)
-    e.set_footer(text="取引は本人どうしの自己責任です（TN SHOP は関わりません）" + (f"・{seller_name}" if seller_name else ""))
+    e.set_footer(text="連絡は「👤 プロフィールを開く」→ メッセージ から。取引は本人どうしの自己責任です（TN SHOP は関わりません）")
     return e
 
 
@@ -312,8 +339,14 @@ class ListingButton(discord.ui.DynamicItem[discord.ui.Button], template=r"mk:(?P
         await interaction.client.market_action(interaction, self.act, self.lid)
 
 
-def listing_view(lid: str) -> discord.ui.View:
+def profile_url(uid: int) -> str:
+    return f"https://discord.com/users/{int(uid)}"
+
+
+def listing_view(lid: str, uid: int | None = None) -> discord.ui.View:
     v = discord.ui.View(timeout=None)
+    if uid:   # 押すと相手のプロフィールが開く → そこから DM できる（リンクのボタンなので、ボットが止まっていても開ける）
+        v.add_item(discord.ui.Button(label="👤 プロフィールを開く（DM）", style=discord.ButtonStyle.link, url=profile_url(uid)))
     v.add_item(ListingButton("del", lid))
     v.add_item(ListingButton("rep", lid))
     return v

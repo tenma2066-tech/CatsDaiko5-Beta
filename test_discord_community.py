@@ -70,7 +70,7 @@ def fake_bot(tmp, **kw):
     fake = SimpleNamespace(settings=S.Settings(os.path.join(tmp, "s.json")), community=C.Store(os.path.join(tmp, "c.json")),
                            cfg=SimpleNamespace(owners={OWNER}), dm=AsyncMock(return_value=True), notify=AsyncMock(),
                            _open_names=set(), panels=SimpleNamespace(all=lambda: []), get_channel=lambda cid: None, **kw)
-    for name in ("open_channel_ids", "community_install", "community_intro", "market_post", "market_action",
+    for name in ("open_channel_ids", "community_install", "community_intro", "market_post", "market_action", "market_refresh",
                  "_panel_channel", "on_message", "on_guild_channel_create", "lock_public"):
         setattr(fake, name, getattr(B.FreeBot, name).__get__(fake))
     fake._open_channel = B.FreeBot._open_channel
@@ -78,7 +78,7 @@ def fake_bot(tmp, **kw):
 
 
 def ia(uid=U1, message=None):
-    return SimpleNamespace(user=SimpleNamespace(id=uid, display_name="ひな", display_avatar=None), message=message,
+    return SimpleNamespace(user=SimpleNamespace(id=uid, display_name="ひな", name="hina", display_avatar=None), message=message,
                            response=SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock(), send_modal=AsyncMock()),
                            followup=SimpleNamespace(send=AsyncMock()))
 
@@ -201,7 +201,8 @@ class IntroAndMarket(unittest.TestCase):
         self.ch.id = 10
         self.sent = []
 
-        async def send(**kw):
+        async def send(content=None, **kw):   # 本物と同じく、本文は1つ目の引数でも渡せる
+            kw["content"] = content
             m = SimpleNamespace(id=500 + len(self.sent), jump_url=f"https://discord.com/channels/1/10/{500 + len(self.sent)}")
             self.sent.append((kw, m))
             return m
@@ -234,10 +235,17 @@ class IntroAndMarket(unittest.TestCase):
         i = ia()
         asyncio.run(fake.market_post(i, "石垢", "500円", "説明", "DMください"))
         kw, m = self.sent[0]
-        ids = [c.custom_id for c in kw["view"].children]
+        kids = kw["view"].children
+        self.assertEqual(kids[0].url, f"https://discord.com/users/{U1}")              # 👤 プロフィールを開く（DM）
+        ids = [c.custom_id for c in kids[1:]]
         lid = ids[0].split(":")[2]
         self.assertEqual(ids, [f"mk:del:{lid}", f"mk:rep:{lid}"])
         self.assertEqual(kw["embed"].title, "🛍️ 石垢")
+        seller = next(f.value for f in kw["embed"].fields if "出品者" in f.name)
+        self.assertEqual(seller, "ひな（@hina）")                                      # 数字ではなく名前の文字
+        self.assertNotIn("<@", seller)
+        self.assertIn(f"<@{U1}>", kw["content"])                                       # 本文のメンション（タップでプロフィール）
+        self.assertEqual(kw["allowed_mentions"].users, False)                           # 通知は飛ばさない
         msg = SimpleNamespace(delete=AsyncMock(), jump_url=m.jump_url)
         other = ia(U2, msg)
         asyncio.run(fake.market_action(other, "del", lid))                              # 他人は取り下げられない
@@ -273,6 +281,34 @@ class IntroAndMarket(unittest.TestCase):
         j = ia()
         asyncio.run(fake.market_post(j, "a", "1円", "", ""))                            # 売りたいのチャンネルが無い
         self.assertIn("見つかりません", j.followup.send.await_args.args[0])
+
+    def test_who_text_fallbacks(self):
+        self.assertEqual(C.who_text({"uid": 1, "name": "ひな", "handle": "hina"}), "ひな（@hina）")
+        self.assertEqual(C.who_text({"uid": 1, "name": "hina", "handle": "hina"}), "@hina")
+        self.assertEqual(C.who_text({"uid": 1, "name": "", "handle": ""}), "ID 1")
+
+    def test_refresh_rewrites_old_listings(self):
+        import discord
+        fake = self._fake("market")
+        old = fake.community.add_listing(U1, "石垢", "500円", "", "")                  # 名前を覚えていない古い出品
+        fake.community.set_posted(old["id"], 10, 900)
+        gone = fake.community.add_listing(U2, "消えた", "1円", "", "")
+        fake.community.set_posted(gone["id"], 10, 901)
+        edits = {}
+
+        def partial(mid):
+            async def edit(**kw):
+                if mid == 901:
+                    raise discord.NotFound(MagicMock(status=404, reason="x"), "gone")
+                edits[mid] = kw
+            return SimpleNamespace(edit=edit)
+        self.ch.get_partial_message = partial
+        fake.fetch_user = AsyncMock(return_value=SimpleNamespace(display_name="ひな", name="hina"))
+        text = asyncio.run(fake.market_refresh(SimpleNamespace(get_member=lambda uid: None)))
+        self.assertIn("1 件", text)
+        self.assertEqual(next(f.value for f in edits[900]["embed"].fields if "出品者" in f.name), "ひな（@hina）")
+        self.assertEqual(edits[900]["view"].children[0].url, f"https://discord.com/users/{U1}")
+        self.assertIsNone(fake.community.listing(gone["id"]))                          # 手で消された出品は忘れる
 
     def test_market_limits_and_links(self):
         fake = self._fake("market")

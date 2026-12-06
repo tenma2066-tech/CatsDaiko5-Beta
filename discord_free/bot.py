@@ -3357,10 +3357,11 @@ class FreeBot(discord.Client):
                or await asyncio.to_thread(self.community.can_list, uid, None, "buy" if buy else "sell"))
         if err:
             return await interaction.followup.send(f"⚠️ {err.replace('出品', '募集') if buy else err}", ephemeral=True)
-        item = await asyncio.to_thread(self.community.add_listing, uid, title, price, desc, contact, None, "buy" if buy else "sell")
+        item = await asyncio.to_thread(self.community.add_listing, uid, title, price, desc, contact, None, "buy" if buy else "sell",
+                                       interaction.user.display_name, getattr(interaction.user, "name", ""))
         try:
-            m = await ch.send(embed=community.listing_embed(item, interaction.user.display_name), view=community.listing_view(item["id"]),
-                              allowed_mentions=discord.AllowedMentions.none())
+            m = await ch.send(community.listing_content(item), embed=community.listing_embed(item),
+                              view=community.listing_view(item["id"], uid), allowed_mentions=discord.AllowedMentions.none())
         except discord.HTTPException:
             await asyncio.to_thread(self.community.remove_listing, item["id"])
             log.exception("free: market post failed")
@@ -3368,6 +3369,37 @@ class FreeBot(discord.Client):
         await asyncio.to_thread(self.community.set_posted, item["id"], ch.id, m.id)
         await interaction.followup.send((f"✅ 載せました！ → {m.jump_url}\n見つかったら「🗑 取り下げ」で消してください。" if buy else
                                          f"✅ 出品しました！ → {m.jump_url}\n売れたら、出品の「🗑 取り下げ」で消してください。"), ephemeral=True)
+
+    async def market_refresh(self, guild) -> str:
+        """載っている出品（売りたい・買いたい）を、いまの見た目に書き直す（名前を文字で・プロフィールのボタン）。
+        名前を覚えていない古い出品は、Discord から名前を取り直す。"""
+        done = gone = 0
+        for item in await asyncio.to_thread(self.community.listings):
+            if not item.get("msg"):
+                continue
+            if not item.get("handle"):
+                member = guild.get_member(int(item["uid"])) if guild is not None else None
+                try:
+                    user = member or await self.fetch_user(int(item["uid"]))
+                except discord.HTTPException:
+                    user = None
+                if user is not None:
+                    await asyncio.to_thread(self.community.set_names, item["id"], getattr(user, "display_name", ""), getattr(user, "name", ""))
+                    item = await asyncio.to_thread(self.community.listing, item["id"]) or item
+            ch = self.get_channel(int(item.get("ch") or 0))
+            if ch is None:
+                continue
+            try:
+                await ch.get_partial_message(int(item["msg"])).edit(
+                    content=community.listing_content(item), embed=community.listing_embed(item),
+                    view=community.listing_view(item["id"], int(item["uid"])), allowed_mentions=discord.AllowedMentions.none())
+                done += 1
+            except discord.NotFound:   # 手で消された出品は忘れる
+                await asyncio.to_thread(self.community.remove_listing, item["id"])
+                gone += 1
+            except discord.HTTPException:
+                log.exception("free: market refresh failed (%s)", item["id"])
+        return f"🛍️ 出品を {done} 件、新しい見た目（名前・プロフィールのボタン）に書き直しました。" + (f"（消されていた {gone} 件は忘れました）" if gone else "")
 
     async def market_action(self, interaction: discord.Interaction, act: str, lid: str) -> None:
         item = await asyncio.to_thread(self.community.listing, lid)
