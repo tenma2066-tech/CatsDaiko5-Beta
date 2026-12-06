@@ -1452,4 +1452,116 @@ async def _con_web_close(bot, a):
     return "⏹ ターミナルを閉じました。" if closed else "開いているターミナルはありません。"
 
 
+
+# ---------------------------------------------------------------- 🐦 X 自動化（xbot。Mac で動かす。中身は xbotmac.py）
+def _xb():
+    from discord_free import xbotmac
+    return xbotmac
+
+
+async def _xb_run(fn, *args):
+    try:
+        return await asyncio.to_thread(fn, *args)
+    except ValueError as e:
+        raise Fail(str(e)) from None
+
+
+_XB_TOGGLES = (("paused", "⏸ 一時停止"), ("dry_run", "📝 下書きモード"), ("dm_enabled", "💬 DM自動返信"),
+               ("dm_accept_requests", "📨 リクエストの自動許可"))
+
+
+@op("xbot_status", "🐦 X自動化：状態", "status")
+async def _xbot_status(bot, a):
+    return await asyncio.to_thread(_xb().panel_text, bool(bot.settings.get("xbot_on")))
+
+
+@op("xbot_toggle", "🐦 X自動化：切り替え（一時停止・下書き・DM返信・リクエスト）", "status", "change",
+    args=(Arg("key", "項目", "choice", choices=_XB_TOGGLES), Arg("on", "オン／オフ", "choice", choices=(("on", "オン"), ("off", "オフ")))),
+    refresh=("admin_x",))
+async def _xbot_toggle(bot, a):
+    x = _xb()
+    if not await asyncio.to_thread(x.installed):
+        raise Fail("xbot はまだ Mac に移していません。")
+    await _xb_run(x.set_flag, a["key"], a["on"] == "on")
+    text = x.TOGGLES[a["key"]][0 if a["on"] == "on" else 1]
+    if a["key"] == "dry_run" and a["on"] == "off":
+        text += "：予約どおり、実際に投稿・返信します。"
+    return f"✅ {text} にしました。"
+
+
+@op("xbot_power", "🐦 X自動化：Mac で動かす／止める", "status", "change",
+    args=(Arg("on", "動かす／止める", "choice", choices=(("on", "動かす"), ("off", "止める"))),), refresh=("admin_x",))
+async def _xbot_power(bot, a):
+    x = _xb()
+    if not await asyncio.to_thread(x.installed):
+        raise Fail("xbot はまだ Mac に移していません。")
+    bot.settings.set("xbot_on", a["on"] == "on")
+    if a["on"] == "on":
+        pid = await asyncio.to_thread(x.start_worker)
+        return f"🟢 Mac で動かしました（番号 {pid}）。止まっても自動で起動し直します。"
+    ok = await asyncio.to_thread(x.stop_worker)
+    return "🔴 止めました（予約投稿・DM返信も止まります）。" if ok else "⚠️ 止めるよう伝えましたが、まだ動いています（投稿の途中かもしれません）。"
+
+
+@op("xbot_request", "🐦 X自動化：今すぐ確認（DM・ログイン・画面）", "status", "change",
+    args=(Arg("action", "確認", "choice", choices=(("check_dm", "💬 DM"), ("check_login", "🔑 ログイン"), ("snapshot", "📸 画面"))),))
+async def _xbot_request(bot, a):
+    x = _xb()
+    if not await asyncio.to_thread(x.worker_pid):
+        raise Fail("常駐が止まっています（「🔌 動かす」で起動）。")
+    await _xb_run(x.request, a["action"])
+    return "⏳ 頼みました。1〜2分で結果が出ます（失敗・要対応・投稿の結果は通知チャンネルに届きます）。"
+
+
+@op("xbot_posts", "🐦 X自動化：予約の一覧", "status")
+async def _xbot_posts(bot, a):
+    x = _xb()
+    rows = await asyncio.to_thread(x.posts, 15)
+    return "\n".join(x.post_text(p) for p in rows) or "予約はありません。"
+
+
+@op("xbot_post_op", "🐦 X自動化：予約の取り消し・もう一度・削除", "status", "change",
+    args=(Arg("ref", "予約の番号", "int", lo=1, hi=10**9),
+          Arg("action", "どうする", "choice", choices=(("cancel", "⛔ 取り消す"), ("retry", "🔁 もう一度予約"), ("delete", "🗑 削除")))),
+    refresh=("admin_x",))
+async def _xbot_post_op(bot, a):
+    return "✅ " + await _xb_run(_xb().post_op, int(a["ref"]), a["action"])
+
+
+@op("xbot_rules", "🐦 X自動化：DM の返信ルール", "status")
+async def _xbot_rules(bot, a):
+    x = _xb()
+    rows = await asyncio.to_thread(x.rules)
+    return "\n".join(x.rule_text(r) for r in rows) or "ルールはありません（「➕ ルール」で追加）。"
+
+
+@op("xbot_rule_op", "🐦 X自動化：ルールのオン・オフ／削除", "status", "change",
+    args=(Arg("ref", "ルールの番号", "int", lo=1, hi=10**9),
+          Arg("action", "どうする", "choice", choices=(("toggle", "🔁 オン・オフ"), ("delete", "🗑 削除")))),
+    refresh=("admin_x",))
+async def _xbot_rule_op(bot, a):
+    return "✅ " + await _xb_run(_xb().rule_op, int(a["ref"]), a["action"])
+
+
+@op("xbot_handoffs", "🐦 X自動化：要対応の DM", "status")
+async def _xbot_handoffs(bot, a):
+    x = _xb()
+    rows = await asyncio.to_thread(x.handoffs)
+    logic = await asyncio.to_thread(x.load, "logic")
+    return "\n".join(f"`#{h['id']}` {logic.fmt_jst(h['at'])}　{x.one_line(h['who'] or '（名前不明）', 30)}\n　{x.one_line(h['snippet'], 120)}"
+                     for h in rows) or "要対応の DM はありません。"
+
+
+@op("xbot_handoff_done", "🐦 X自動化：要対応を対応済みに", "status", "change",
+    args=(Arg("ref", "要対応の番号", "int", lo=1, hi=10**9),), refresh=("admin_x",))
+async def _xbot_handoff_done(bot, a):
+    return "✅ " + await _xb_run(_xb().handoff_done, int(a["ref"]))
+
+
+@op("xbot_events", "🐦 X自動化：最近の記録", "status")
+async def _xbot_events(bot, a):
+    x = _xb()
+    rows = await asyncio.to_thread(x.recent_events, 25)
+    return "\n".join(x.event_line(e) for e in rows) or "記録はありません。"
+
 _harden()   # すべての登録が済んでから（このファイルの最後）
