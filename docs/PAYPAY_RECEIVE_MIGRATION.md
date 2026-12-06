@@ -286,6 +286,18 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-12-06（🐦 X自動化（xbot）を VPS から Mac に移した・Discord で操作）
+- **予約・ルール・記録・画像・ログインをそのまま移した**（オーナーの依頼）。VPS で xbot を止めて書き出し → **Mac の公開鍵で暗号化**（`xbot/deploy/export.sh`・開けるのは Mac の `~/catsdaiko-host/xbot-migrate/priv.pem` だけ）→ Actions の成果物（1日で消える。受け取ってすぐ消した）→ Mac で `python -m discord_free.xbotmac import`。中身：予約中 5件（定期）・ルール 1件・投稿の記録 427件・画像 14枚・iPhone 側の Cookie（auth_token あり）。設定（本番モード・DM返信オン・上限）もそのまま。
+- Mac での確認：Cookie の取り込みで X にログインできた（2回確認・地域 JP）。予約 #117（23:00 の定期）を Mac から投稿できた。**DM はチャットの暗証番号（4桁）を新しい端末で1回入れる必要がある** → オーナーが管理パネル「🔢 チャットの暗証番号」から入れる（入れるまで DM の確認は失敗し、間隔が倍々にのびる。予約投稿は動く）。
+- VPS の xbot は `retire`（`systemctl disable --now`。再起動しても動かない）。データは VPS の /var/lib/xbot に残した（戻すなら run.txt に `start`）。管理サイト（tnshop-xbot.duckdns.org）はもう使わない。
+- **Mac での動かし方**：データ `~/catsdaiko-host/xbot/data`（700）・ログ `~/catsdaiko-host/logs/xbot.log`。常駐（`xbot.worker`）は Discord のボットが子プロセスとして起動し、30秒ごとに見張って止まっていたら起動し直す（設定 `xbot_on`）。同じデータで2つ動かないよう常駐がロック（`worker.lock`）を持つ → ボットの再起動とも重ならない。ネットワークは家の回線（WARP は使わない）。ブラウザは .venv の Playwright（Chromium・WebKit）。
+- **Discord の管理パネル「🐦 X自動化」**（kind `admin_x`）：状態（動いているか・ログイン・下書き/本番・DM返信・近い予約5件）／⏯ 一時停止／📝 下書き⇔本番（本番にする前に確認）／💬 DM返信／🔄 今すぐDM確認／➕ 予約投稿（本文・日時「12/7 9:00」「今すぐ」・くり返し「毎日」「毎週 月水金」「3時間ごと」・画像4枚）／📋 予約の一覧（選んで ✏️ 変える・⛔ 取り消す・🔁 もう一度・🗑 削除）／📜 返信ルール（追加・オンオフ・削除）／📮 要対応／🔑 ログイン（Cookie を貼る・保存しない）／🔢 チャットの暗証番号／📸 画面を見る／🧾 記録／🔌 Mac で動かす・止める。台帳 `xbot_*`（opsreg）。
+- **通知**：投稿の結果・失敗・要対応の DM・ログインの警告を通知チャンネルへ（DM の細かい記録は出さない）。常駐が起動してもすぐ止まるときは警告。
+- **xbot 本体の改良**（実験ブランチ `claude/xbot-next` の分を取り込み・テスト31件成功）：DM の「その他」のリクエストは Cloudflare に警戒されるので別のブラウザで1時間に1回・1件だけ（ふつうの会話が毎回0件だった原因）／会話を開けないのが続いたら打ち切り・間隔を倍々に（最大3時間）・予約投稿の時刻が来たら DM の確認を切り上げる／ルールの種類「要対応」（返信せず知らせる）／返信文に `{name}`（相手の名前）。
+- その他：Playwright のブラウザを入れるとき、`~/Library/Caches/ms-playwright/.links` に `~/Downloads` の中を指す記録があり、macOS の保護で読めずに止まっていた → その記録を `~/catsdaiko-host/pw-links-backup/` に移した（古い chromium-1223 は片づけられた。PayPay の発行ツールはシステムの Chrome を使うので影響なし）。
+- ファイル：`discord_free/xbotmac.py`（新規）・`discord_free/admin.py`（XAdminView ほか）・`discord_free/opsreg.py`（xbot_*）・`discord_free/bot.py`（xbot_tick）・`discord_free/core.py`・`xbot/xbot/{worker,logic,store,web,browser}.py`・`xbot/deploy/export.sh`・`xbot/deploy/migrate_pub.pem`（公開鍵）・`.github/workflows/xbot-deploy.yml`（main：export/start/retire）。
+- テスト：`test_discord_xbot.py`（13件：日時・くり返しの入力・予約の追加/変更/取り消し/もう一度/削除・画像のチェック・投稿中は触れない・ルールと要対応・通知する記録・常駐は1つだけ・暗号化した書き出しの取り込み・見張り（起動し直し・同じ記録は1回）・台帳の操作・パネルの登録）。全体のテスト成功。
+
 ### 2026-12-06（🏆 実績を1件ずつ投稿／⚾ プロスピ・💻 ソスコにも感想）
 - **実績チャンネルに、感想を1件ずつ新しい投稿として出す**（オーナーの依頼：1つのパネルではなく毎回新しい実績を）。いちばん上に大きく **★★★★★**（見出し）、その下に感想（引用）、**👤 ご依頼者（表示名＋@ユーザー名）・🕒 日時・🛒 ご依頼内容**。色は星の数で変わる。フッターに累計件数と平均。投稿先は実績パネルのあるチャンネル（`_panel_channel("record")`）。同じ感想は1回だけ（`review_meta.posted`）。メンションは飛ばさない。
 - 実績パネル（`record_embed`）は合計・★ごとの棒グラフ・部門ごとだけに（最近の感想の一覧は外し、「新しい感想は1件ずつ投稿されます」と案内）。ボタンの「もっと見る」・部門ごとの一覧はそのまま。

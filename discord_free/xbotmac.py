@@ -115,7 +115,7 @@ def start_worker() -> int:
     return p.pid
 
 
-def stop_worker(wait: float = 40) -> bool:
+def stop_worker(wait: float = 90) -> bool:
     """常駐を止める（投稿の途中なら、区切りまで待つ）。止まったら True。"""
     pid = worker_pid()
     if not pid or pid < 0:

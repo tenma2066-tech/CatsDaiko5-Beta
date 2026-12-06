@@ -402,7 +402,7 @@ class Browser:
         sel = ('[data-testid^="dm-message-request-item-"]' if requests else '[data-testid^="dm-conversation-item-"]')
         for i in range(20 if not requests else 12):
             if chat_pin_visible(p):
-                raise ChatLocked("チャットの暗証番号が必要です（「DM返信」タブの「チャットの暗証番号を入力する」から入れてください）")
+                raise ChatLocked("チャットの暗証番号が必要です（Discord の管理パネル「🐦 X自動化」→「🔢 チャットの暗証番号」から入れてください）")
             if p.locator(sel).count():     # 一覧の中身が出るまで待つ（右側の「会話を選択」の表示は目印にしない）
                 break
             time.sleep(1)

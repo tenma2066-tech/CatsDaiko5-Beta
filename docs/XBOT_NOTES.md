@@ -1,5 +1,9 @@
 # xbot（X の予約投稿・DM自動返信）引き継ぎメモ
 
+> **2026-12-06 から Mac で動いています**（VPS は `retire` で停止・データは残してある）。操作は Discord の管理パネル「🐦 X自動化」。
+> データ `~/catsdaiko-host/xbot/data`・ログ `~/catsdaiko-host/logs/xbot.log`・中身は `discord_free/xbotmac.py`。経緯は `docs/PAYPAY_RECEIVE_MIGRATION.md` §16。
+> 下の「構成」「ログインまわり」は VPS 時代の記録（DM の仕組み・Cloudflare の話はいまも同じ）。
+
 最終更新：2026-11-19
 
 ## 構成

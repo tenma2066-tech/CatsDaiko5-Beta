@@ -10,8 +10,9 @@ APP=/opt/xbot
 DATA=/var/lib/xbot/data
 ENVF=/etc/xbot/env
 OUT=/tmp/xbot-export
+umask 077
 WORK=$(mktemp -d /tmp/xbot-exp.XXXXXX)
-chmod 700 "$WORK"
+chmod 711 "$WORK"   # 中は見せない（名前を知っている b・s にだけ xbot が入れる）。鍵 k は root だけ
 trap 'rm -rf "$WORK"' EXIT
 rm -rf "$OUT"; install -d -m 700 "$OUT"
 
@@ -21,8 +22,8 @@ for i in $(seq 1 30); do systemctl is-active --quiet xbot-worker || break; sleep
 systemctl is-active xbot-worker xbot-web || true
 
 echo "== 2. まとめる"
-install -d -o xbot -g xbot -m 700 "$WORK/b"
-cat > "$WORK/dump.py" <<'PY'
+install -d -o xbot -g xbot -m 700 "$WORK/b" "$WORK/s"
+cat > "$WORK/s/dump.py" <<'PY'
 import json, os, sqlite3, sys
 from playwright.sync_api import sync_playwright
 data, out = sys.argv[1], sys.argv[2]
@@ -51,8 +52,8 @@ with open(os.path.join(out, "cookies.json"), "w") as f:
 print("件数:", json.dumps(n), "cookie:", {k: len(v) for k, v in cookies.items()},
       "auth_token:", {k: any(c["name"] == "auth_token" for c in v) for k, v in cookies.items()})
 PY
-chmod 644 "$WORK/dump.py"
-sudo -u xbot bash -c "set -a; . $ENVF; set +a; cd /tmp && $APP/venv/bin/python $WORK/dump.py $DATA $WORK/b"
+chown xbot:xbot "$WORK/s/dump.py"
+sudo -u xbot bash -c "set -a; . $ENVF; set +a; cd /tmp && $APP/venv/bin/python $WORK/s/dump.py $DATA $WORK/b"
 if [ -d "$DATA/uploads" ]; then cp -a "$DATA/uploads" "$WORK/b/uploads"; fi
 echo "画像: $(ls "$WORK/b/uploads" 2>/dev/null | wc -l)件"
 
