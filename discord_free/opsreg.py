@@ -1467,7 +1467,7 @@ async def _xb_run(fn, *args):
 
 
 _XB_TOGGLES = (("paused", "⏸ 一時停止"), ("dry_run", "📝 下書きモード"), ("dm_enabled", "💬 DM自動返信"),
-               ("dm_accept_requests", "📨 リクエストの自動許可"))
+               ("dm_accept_requests", "📨 リクエストの自動許可"), ("ai_reply", "🤖 AI返信"))
 
 
 @op("xbot_status", "🐦 X自動化：状態", "status")
@@ -1477,7 +1477,7 @@ async def _xbot_status(bot, a):
 
 @op("xbot_toggle", "🐦 X自動化：切り替え（一時停止・下書き・DM返信・リクエスト）", "status", "change",
     args=(Arg("key", "項目", "choice", choices=_XB_TOGGLES), Arg("on", "オン／オフ", "choice", choices=(("on", "オン"), ("off", "オフ")))),
-    refresh=("admin_x",))
+    refresh=("xbot",))
 async def _xbot_toggle(bot, a):
     x = _xb()
     if not await asyncio.to_thread(x.installed):
@@ -1490,7 +1490,7 @@ async def _xbot_toggle(bot, a):
 
 
 @op("xbot_power", "🐦 X自動化：Mac で動かす／止める", "status", "change",
-    args=(Arg("on", "動かす／止める", "choice", choices=(("on", "動かす"), ("off", "止める"))),), refresh=("admin_x",))
+    args=(Arg("on", "動かす／止める", "choice", choices=(("on", "動かす"), ("off", "止める"))),), refresh=("xbot",))
 async def _xbot_power(bot, a):
     x = _xb()
     if not await asyncio.to_thread(x.installed):
@@ -1523,7 +1523,7 @@ async def _xbot_posts(bot, a):
 @op("xbot_post_op", "🐦 X自動化：予約の取り消し・もう一度・削除", "status", "change",
     args=(Arg("ref", "予約の番号", "int", lo=1, hi=10**9),
           Arg("action", "どうする", "choice", choices=(("cancel", "⛔ 取り消す"), ("retry", "🔁 もう一度予約"), ("delete", "🗑 削除")))),
-    refresh=("admin_x",))
+    refresh=("xbot",))
 async def _xbot_post_op(bot, a):
     return "✅ " + await _xb_run(_xb().post_op, int(a["ref"]), a["action"])
 
@@ -1538,7 +1538,7 @@ async def _xbot_rules(bot, a):
 @op("xbot_rule_op", "🐦 X自動化：ルールのオン・オフ／削除", "status", "change",
     args=(Arg("ref", "ルールの番号", "int", lo=1, hi=10**9),
           Arg("action", "どうする", "choice", choices=(("toggle", "🔁 オン・オフ"), ("delete", "🗑 削除")))),
-    refresh=("admin_x",))
+    refresh=("xbot",))
 async def _xbot_rule_op(bot, a):
     return "✅ " + await _xb_run(_xb().rule_op, int(a["ref"]), a["action"])
 
@@ -1553,9 +1553,17 @@ async def _xbot_handoffs(bot, a):
 
 
 @op("xbot_handoff_done", "🐦 X自動化：要対応を対応済みに", "status", "change",
-    args=(Arg("ref", "要対応の番号", "int", lo=1, hi=10**9),), refresh=("admin_x",))
+    args=(Arg("ref", "要対応の番号", "int", lo=1, hi=10**9),), refresh=("xbot",))
 async def _xbot_handoff_done(bot, a):
     return "✅ " + await _xb_run(_xb().handoff_done, int(a["ref"]))
+
+
+@op("xbot_install", "🐦 X自動化：専用のチャンネルを作ってパネルを置く", "server", "change")
+async def _xbot_install(bot, a):
+    try:
+        return await bot.xbot_install(await _guild(bot))
+    except ValueError as e:
+        raise Fail(str(e)) from None
 
 
 @op("xbot_events", "🐦 X自動化：最近の記録", "status")

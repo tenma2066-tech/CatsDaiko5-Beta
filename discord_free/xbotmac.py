@@ -36,6 +36,7 @@ TOGGLES = {   # 管理パネルで切り替えられるもの（store の設定�
     "dry_run": ("📝 下書きモード（投稿・送信しない）", "🚀 本番モード"),
     "dm_enabled": ("💬 DM自動返信 オン", "💬 DM自動返信 オフ"),
     "dm_accept_requests": ("📨 リクエストを自動で許可", "📨 リクエストは許可しない"),
+    "ai_reply": ("🤖 AI返信 オン（Haiku が返事を書く）", "🤖 AI返信 オフ（ルールの文をそのまま）"),
 }
 REQUESTS = ("check_dm", "check_login", "snapshot")
 IMG_EXT = (".jpg", ".jpeg", ".png", ".gif", ".webp")
@@ -106,7 +107,8 @@ def start_worker() -> int:
     d.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(d, 0o700)
     LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
-    env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "PLAYWRIGHT_BROWSERS_PATH", "XBOT_LOGIN_PORT")}
+    env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "PLAYWRIGHT_BROWSERS_PATH", "XBOT_LOGIN_PORT",
+                                                  "ANTHROPIC_API_KEY", "ANTHROPIC_WORKSPACE_ID", "AI_USD_JPY", "XBOT_AI_MODEL")}   # AI（Haiku）の鍵も渡す
     env.update({"XBOT_DATA_DIR": str(d), "PYTHONPATH": str(XBOT_DIR), "PYTHONUNBUFFERED": "1", "LANG": env.get("LANG") or "ja_JP.UTF-8"})
     log = open(LOG_FILE, "ab")   # 子プロセスに渡す（渡したら閉じる）
     p = subprocess.Popen([sys.executable, "-m", "xbot.worker"], cwd=str(XBOT_DIR), env=env, stdin=subprocess.DEVNULL,
@@ -158,7 +160,7 @@ def _q(sql: str, args=()) -> list[dict]:
 def summary() -> dict:
     s = settings()
     st = s.get("status") or {}
-    upcoming = _q("SELECT id, text, images, at, repeat FROM posts WHERE state='scheduled' ORDER BY at, id LIMIT 5")
+    upcoming = _q("SELECT id, text, images, at, repeat, source FROM posts WHERE state='scheduled' ORDER BY at, id LIMIT 5")
     n = _q("SELECT COUNT(*) AS n FROM posts WHERE state='scheduled'")[0]["n"]
     open_h = _q("SELECT COUNT(*) AS n FROM handoffs WHERE done=0")[0]["n"]
     rules = _q("SELECT COUNT(*) AS n, SUM(enabled) AS on_ FROM rules")[0]
@@ -193,11 +195,12 @@ def panel_text(on: bool) -> str:
              f"{TOGGLES['dry_run'][0 if s.get('dry_run') else 1]}　／　{login}",
              f"{TOGGLES['dm_enabled'][0 if s.get('dm_enabled') else 1]}（ルール {sm['rules_on']}/{sm['rules']}・"
              f"最後の確認 {_ago(st.get('last_dm_check'))}）" + (f"　📮 **要対応 {sm['handoffs']}件**" if sm["handoffs"] else ""),
+             ai_line(s),
              f"\n**⏳ 予約 {sm['scheduled']}件**" + ("（近い順）" if sm["upcoming"] else "")]
     for p in sm["upcoming"]:
         rep = json.loads(p["repeat"]) if p.get("repeat") else None
         img = len(json.loads(p.get("images") or "[]"))
-        lines.append(f"`#{p['id']}` {logic.fmt_jst(p['at'])}" + (f"（🔁 {logic.describe_repeat(rep)}）" if rep else "")
+        lines.append(f"`#{p['id']}` {'🤖 ' if p.get('source') == 'ai' else ''}{logic.fmt_jst(p['at'])}" + (f"（🔁 {logic.describe_repeat(rep)}）" if rep else "")
                      + (f" 🖼{img}" if img else "") + f"\n　{one_line(p['text'], 50) or '（画像だけ）'}")
     if st.get("note"):
         lines.append(f"\n-# {one_line(st['note'], 120)}")
@@ -308,7 +311,7 @@ def add_post(text: str, when: str, repeat: str = "", images: list[tuple[str, byt
 
 def posts(limit: int = 15) -> list[dict]:
     """予約中・失敗・取り消しを先に、そのあと最近の投稿（定期の記録は除く）。"""
-    return _q("SELECT id, text, images, at, state, repeat, error, done_at FROM posts WHERE parent IS NULL "
+    return _q("SELECT id, text, images, at, state, repeat, error, done_at, source FROM posts WHERE parent IS NULL "
               "ORDER BY CASE state WHEN 'scheduled' THEN 0 WHEN 'posting' THEN 0 WHEN 'failed' THEN 1 WHEN 'canceled' THEN 2 ELSE 3 END, "
               "CASE WHEN state IN ('scheduled','posting') THEN at ELSE -COALESCE(done_at, at) END LIMIT ?", (int(limit),))
 
@@ -322,7 +325,7 @@ def post_text(p: dict) -> str:
     logic = load("logic")
     rep = json.loads(p["repeat"]) if p.get("repeat") else None
     img = len(json.loads(p.get("images") or "[]"))
-    out = (f"`#{p['id']}` {STATE_JA.get(p['state'], p['state'])}　{logic.fmt_jst(p['at'])}"
+    out = (f"`#{p['id']}` {'🤖 ' if p.get('source') == 'ai' else ''}{STATE_JA.get(p['state'], p['state'])}　{logic.fmt_jst(p['at'])}"
            + (f"（🔁 {logic.describe_repeat(rep)}）" if rep else "") + (f"　🖼 {img}枚" if img else ""))
     if p.get("error") and p["state"] in ("failed", "scheduled"):
         out += f"\n　⚠️ {one_line(p['error'], 80)}"
@@ -388,6 +391,73 @@ def edit_post(pid: int, text: str | None = None, when: str = "", repeat: str | N
     if not n:
         raise ValueError("保存できませんでした（ちょうど投稿が始まったところです）。")
     return f"#{pid} を保存しました（{'🔁 ' + logic.describe_repeat(rep) + '・次回 ' if rep else ''}{logic.fmt_jst(at)}）。"
+
+
+# ---------------------------------------------------------------- Claude（Haiku）：返信・ふつうの投稿（xbot/xbot/ai.py）
+AI_PER_DAY_MAX = 12
+
+
+def ai_line(s: dict) -> str:
+    import datetime as dt
+    ai = load("ai")
+    if not ai.enabled():
+        return "🤖 AI：⚠️ 鍵（ANTHROPIC_API_KEY）が無いので使っていません"
+    u = s.get("ai_usage") or {}
+    today = load("logic").jst_day_start(time.time())
+    used = f"・今日 {int(u.get('n') or 0)}回 約{float(u.get('yen') or 0):.1f}円" if u.get("day") == today and u.get("n") else ""
+    plan = s.get("ai_plan") or {}
+    nxt = [t for t in plan.get("times", []) if t > time.time() and t not in plan.get("done", [])] if plan.get("day") == today else []
+    nxt_s = f"・次 {dt.datetime.fromtimestamp(min(nxt), load('logic').JST).strftime('%H:%M')}ごろ" if nxt else ""
+    n = int(s.get("ai_posts_per_day") or 0)
+    return (f"🤖 AI（Haiku）：返信 {'オン' if s.get('ai_reply') else 'オフ'}・ふつうの投稿 "
+            + (f"1日{n}件（{s.get('ai_hours') or '9-23'}時{nxt_s}）" if n else "オフ") + used)
+
+
+def ai_settings_text() -> str:
+    ai, s = load("ai"), settings()
+    return (ai_line(s) + "\n\n"
+            f"**人柄・口調**\n{one_line(s.get('ai_persona') or ai.DEFAULT_PERSONA, 300)}\n"
+            f"**話題の候補**\n{one_line(s.get('ai_topics') or ai.DEFAULT_TOPICS, 300)}\n"
+            f"**お店の事実**（ここに無いことは書かせない）\n{one_line(s.get('ai_facts') or ai.DEFAULT_FACTS, 600)}\n\n"
+            "-# 返信：ルールに当てはまったら、その文の内容とリンクを必ず入れて AI が言いかえる。返金・トラブルは「📮 要対応」にして返信しない。"
+            "AI がだめなときはルールの文をそのまま送る。投稿：予約のあいだに、時刻を散らしてふつうのつぶやきを入れる（上限・下書きモードは予約と同じ）。")[:3900]
+
+
+def set_ai(per_day: str, hours: str, persona: str, topics: str, facts: str) -> str:
+    """AI の設定を変える（空欄の文は既定に戻す）。"""
+    ai, store = load("ai"), load("store")
+    p = str(per_day or "0").strip()
+    if not p.isdigit() or not 0 <= int(p) <= AI_PER_DAY_MAX:
+        raise ValueError(f"1日の投稿数は 0〜{AI_PER_DAY_MAX} の数字で入れてください（0＝しない）。")
+    ai.parse_hours(hours or "9-23")
+    store.put("ai_posts_per_day", int(p))
+    store.put("ai_hours", str(hours or "9-23").strip())
+    store.put("ai_persona", str(persona or "").strip()[:1000])
+    store.put("ai_topics", str(topics or "").strip()[:1000])
+    store.put("ai_facts", str(facts or "").strip()[:3000])
+    return "AI の設定を保存しました。" + (f"ふつうの投稿は1日{p}件です（今日の残りの時刻は、すぐ決め直します）。" if int(p) else "ふつうの投稿はしません。")
+
+
+def ai_preview() -> tuple[str, float]:
+    """試しに1件書かせる（投稿しない）。"""
+    ai, s = load("ai"), settings()
+    if not ai.enabled():
+        raise ValueError("AI の鍵（ANTHROPIC_API_KEY）がありません。")
+    recent = [r["text"] for r in _q("SELECT text FROM posts WHERE state IN ('posted','dry','scheduled') AND text!='' "
+                                     "ORDER BY COALESCE(done_at, at) DESC LIMIT 12")]
+    try:
+        return ai.write_post(s.get("ai_persona") or "", s.get("ai_topics") or "", s.get("ai_facts") or "", recent,
+                             ai.now_label(time.time()))
+    except ai.AIError as e:
+        raise ValueError(str(e)) from None
+
+
+def add_ai_post(text: str) -> dict:
+    """試しに書かせた文を、今すぐの予約として入れる（AI の投稿の印つき）。"""
+    r = add_post(text, "今すぐ")
+    with load("store").db() as d:
+        d.execute("UPDATE posts SET source='ai' WHERE id=?", (r["id"],))
+    return r
 
 
 # ---------------------------------------------------------------- DM の返信ルール・要対応
@@ -456,7 +526,7 @@ def handoff_done(hid: int) -> str:
 
 
 # ---------------------------------------------------------------- 記録・通知
-NOTIFY_KINDS = {"handoff", "login", "post"}
+NOTIFY_KINDS = {"handoff", "login", "post", "ai"}
 
 
 def events_after(last_id: int, limit: int = 50) -> list[dict]:
@@ -476,6 +546,8 @@ def worth_notifying(e: dict) -> bool:
         return True
     if e["kind"] == "login" and e["level"] == "warn":
         return True
+    if e["kind"] == "ai":
+        return e["level"] == "info"        # AI が投稿を書いた（失敗の warn は細かいので、error＝続いたときだけ）
     return e["kind"] == "post" and e["level"] in ("info", "warn")
 
 

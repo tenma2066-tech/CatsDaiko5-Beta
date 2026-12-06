@@ -8,7 +8,7 @@ import subprocess
 import time
 import traceback
 
-from . import logic, store
+from . import ai, logic, store
 from .browser import Browser, ChatLocked, DMBrowser, NotLoggedIn
 from . import xlogin
 
@@ -155,20 +155,44 @@ def _handle(b, s, rs, key, got, dry, counts, who=None):
                 d.execute("INSERT INTO replied(conv, msg_hash, rule_id, at, dry, who) VALUES(?,?,?,?,0,?) "
                           "ON CONFLICT(conv, msg_hash) DO NOTHING", (key, h, rule["id"], time.time(), who or None))
             return
-    if not rule:
+    text = None
+    if s.get("ai_reply") and ai.enabled():   # AI が返事を書く（ルールの文は必ず入れさせる）。だめならルールの文に戻す
+        if who is None:
+            who = b.dm_peer()
+        res = ai_reply(s, message, who, logic.render_reply(rule["reply"], who) if rule else "")
+        if res and res["action"] == "handoff":
+            with store.db() as d:
+                new = d.execute("INSERT OR IGNORE INTO handoffs(conv, msg_hash, who, rule_id, snippet, at) VALUES(?,?,?,?,?,?)",
+                                (key, h, who or None, None, (message or "")[:200], time.time())).rowcount
+                d.execute("INSERT INTO replied(conv, msg_hash, rule_id, at, dry, who) VALUES(?,?,?,?,0,?) "
+                          "ON CONFLICT(conv, msg_hash) DO NOTHING", (key, h, None, time.time(), who or None))
+            if new:
+                store.log("warn", "handoff", f"要対応（AI の判断）：{who + ' から' if who else ''}{res['reason'] or '人が答えたほうがよい DM'}")
+            counts["handoff"] = counts.get("handoff", 0) + (1 if new else 0)
+            return
+        if res and res["action"] == "skip":   # スパム・返事のいらない文 → 返さない（ルールに当てはまっても）
+            with store.db() as d:
+                d.execute("INSERT INTO replied(conv, msg_hash, rule_id, at, dry) VALUES(?,?,?,?,1) "
+                          "ON CONFLICT(conv, msg_hash) DO UPDATE SET rule_id=NULL, at=excluded.at, dry=1", (key, h, None, time.time()))
+            store.log("info", "dm", f"🤖 AI が「返事はいらない」と判断しました（{res['reason'] or 'スパム・あいさつだけ など'}）")
+            return
+        if res and res["action"] == "reply":
+            text = res["text"]
+    if not rule and text is None:
         with store.db() as d:   # 当てはまるルールがない → 次からは見ない
             d.execute("INSERT INTO replied(conv, msg_hash, rule_id, at, dry) VALUES(?,?,?,?,1) "
                       "ON CONFLICT(conv, msg_hash) DO UPDATE SET rule_id=NULL, at=excluded.at, dry=1", (key, h, None, time.time()))
         return
     if who is None:
         who = b.dm_peer()
-    b.dm_reply(logic.render_reply(rule["reply"], who), dry)
+    b.dm_reply(text if text is not None else logic.render_reply(rule["reply"], who), dry)
     with store.db() as d:
         d.execute("INSERT INTO replied(conv, msg_hash, rule_id, at, dry, who) VALUES(?,?,?,?,?,?) "
                   "ON CONFLICT(conv, msg_hash) DO UPDATE SET rule_id=excluded.rule_id, at=excluded.at, dry=excluded.dry, who=excluded.who",
-                  (key, h, rule["id"], time.time(), 1 if dry else 0, who or None))
+                  (key, h, rule["id"] if rule else None, time.time(), 1 if dry else 0, who or None))
     counts["replied"] += 1
-    store.log("info", "dm", f"{who + ' に' if who else ''}ルール「{rule['name']}」で{'返信を下書きしました（送っていません）' if dry else '返信しました'}")
+    how = "🤖 AI が" + (f"（ルール「{rule['name']}」の内容で）" if rule else "") if text is not None else f"ルール「{rule['name']}」で"
+    store.log("info", "dm", f"{who + ' に' if who else ''}{how}{'返信を下書きしました（送っていません）' if dry else '返信しました'}")
     time.sleep(random.uniform(20, 60))   # 続けて返さない
 
 
@@ -367,6 +391,80 @@ def _auto_dm(s):
     return time.time() + delay + random.uniform(0, 60)
 
 
+# ---------------------------------------------------------------------- Claude（Haiku）：返信・ふつうの投稿（ai.py）
+AI_FAIL_ALERT = 3   # その日の AI の失敗がこの回数になったら知らせる（1回だけ）
+
+
+def ai_used(yen: float, ok: bool = True) -> None:
+    day = logic.jst_day_start(time.time())
+    u = store.get("ai_usage") or {}
+    if u.get("day") != day:
+        u = {"day": day, "n": 0, "yen": 0.0, "fail": 0}
+    u["n"] += 1
+    u["yen"] = round(float(u.get("yen") or 0) + float(yen or 0), 3)
+    if not ok:
+        u["fail"] = int(u.get("fail") or 0) + 1
+        if u["fail"] == AI_FAIL_ALERT:
+            store.log("error", "ai", f"AI（Haiku）の失敗が今日{AI_FAIL_ALERT}回になりました（ルールの文・予約だけで続けます）")
+    store.put("ai_usage", u)
+
+
+def ai_reply(s, message, who, must):
+    """AI に返事を書かせる。失敗したら None（呼んだ側がルールの文に戻す）。"""
+    try:
+        res, yen = ai.write_reply(s.get("ai_persona") or "", s.get("ai_facts") or "", message, who or "", must)
+    except ai.AIError as e:
+        ai_used(0, ok=False)
+        store.log("warn", "ai", f"DM の返信：{e}。ルールの文で続けます")
+        return None
+    ai_used(yen)
+    return res
+
+
+def recent_texts(n=12):
+    with store.db() as d:
+        return [r["text"] for r in d.execute("SELECT text FROM posts WHERE state IN ('posted','dry','scheduled') AND text!='' "
+                                             "ORDER BY COALESCE(done_at, at) DESC LIMIT ?", (n,))]
+
+
+def ai_tick(s, now=None, rnd=random):
+    """その日の AI 投稿の時刻を決め、時刻が来たら文を書かせて「今すぐの予約」として入れる（投稿は予約と同じ流れ・上限も同じ）。
+    戻り値は入れた予約の id（無ければ None）。"""
+    n = int(s.get("ai_posts_per_day") or 0)
+    if n <= 0 or not ai.enabled():
+        return None
+    now = time.time() if now is None else now
+    day = logic.jst_day_start(now)
+    plan = s.get("ai_plan") or {}
+    if plan.get("day") != day or int(plan.get("n") or 0) != n or plan.get("hours") != s.get("ai_hours"):
+        try:
+            hours = ai.parse_hours(s.get("ai_hours") or "9-23")
+        except ValueError:
+            hours = (9, 23)
+        done = plan.get("done", []) if plan.get("day") == day else []
+        times = ai.plan_times(max(0, n - len(done)), hours, day, now, rnd)
+        plan = {"day": day, "n": n, "hours": s.get("ai_hours"), "times": times, "done": done}
+        store.put("ai_plan", plan)
+    due = [t for t in plan.get("times", []) if t <= now and t not in plan.get("done", [])]
+    if not due:
+        return None
+    plan["done"] = plan.get("done", []) + due      # 先に「済み」にする（失敗しても同じ時刻で何度も書かせない）
+    store.put("ai_plan", plan)
+    try:
+        text, yen = ai.write_post(s.get("ai_persona") or "", s.get("ai_topics") or "", s.get("ai_facts") or "",
+                                  recent_texts(), ai.now_label(now))
+    except ai.AIError as e:
+        ai_used(0, ok=False)
+        store.log("warn", "ai", f"ふつうの投稿：{e}（今回は休み）")
+        return None
+    ai_used(yen)
+    with store.db() as d:
+        pid = d.execute("INSERT INTO posts(text, images, at, created, source) VALUES(?,?,?,?,'ai')",
+                        (text, "[]", now, now)).lastrowid
+    store.log("info", "ai", f"#{pid} 🤖 AI がふつうの投稿を書きました（このあと投稿します）")
+    return pid
+
+
 # ---------------------------------------------------------------------- ログイン画面（Xvfb + x11vnc + noVNC）
 class LoginScreen:
     def __init__(self):
@@ -540,6 +638,10 @@ def main():
             if s["paused"]:
                 time.sleep(TICK)
                 continue
+            try:
+                ai_tick(s)
+            except Exception as e:  # noqa: BLE001  AI がだめでも予約投稿は止めない
+                store.log("error", "ai", f"AI の投稿の準備でつまずきました: {type(e).__name__}")
             row = due_post()
             if row:
                 run_post(s, row)

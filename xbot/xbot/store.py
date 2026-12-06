@@ -29,6 +29,15 @@ DEFAULTS = {
     "engine": "iphone",         # iphone = iPhone の Safari と同じ種類（WebKit） / pc = パソコンの Chrome（Chromium）
     "network": "warp",          # warp = Cloudflare WARP 経由（xbot だけ） / direct = サーバーから直接
     "ua": "",                   # iPhone で貼り付けたときのブラウザ名（同じものに合わせる）
+    # --- Claude（Haiku）：ai.py（2026-12-06〜）
+    "ai_reply": False,          # DM の返信を AI が書く（ルールの文は「必ず伝える内容」として渡す）
+    "ai_posts_per_day": 0,      # 予約のあいだに AI が書くふつうの投稿の数（1日・0＝しない）
+    "ai_hours": "9-23",         # AI の投稿をする時間帯（日本時間）
+    "ai_persona": "",           # 人柄・口調（空なら ai.DEFAULT_PERSONA）
+    "ai_topics": "",            # 話題の候補（空なら ai.DEFAULT_TOPICS）
+    "ai_facts": "",             # お店の事実（空なら ai.DEFAULT_FACTS。ここに無いことは書かせない）
+    "ai_plan": {},              # その日の AI 投稿の時刻 {"day", "times", "done"}
+    "ai_usage": {},             # その日の AI の回数と原価 {"day", "n", "yen", "fail"}
 }
 
 
@@ -52,7 +61,7 @@ def _init(db):
     CREATE TABLE IF NOT EXISTS events (
         id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, level TEXT NOT NULL, kind TEXT NOT NULL, msg TEXT NOT NULL);
     """)
-    for tbl, col in (("posts", "repeat TEXT"), ("posts", "parent INTEGER"), ("replied", "who TEXT")):
+    for tbl, col in (("posts", "repeat TEXT"), ("posts", "parent INTEGER"), ("replied", "who TEXT"), ("posts", "source TEXT")):
         try:                                           # 定期投稿（repeat）・その実行記録（parent）・返信した相手（who）
             db.execute(f"ALTER TABLE {tbl} ADD COLUMN " + col)
         except sqlite3.OperationalError:

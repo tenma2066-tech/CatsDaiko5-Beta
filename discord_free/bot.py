@@ -1522,7 +1522,7 @@ class PanelNotPrivate(Exception):
                 "管理者だけが持つロール・必要なボットなら `/panel-access` で許可してください。")
 
 
-PRIVATE_KINDS = frozenset(core.ADMIN_KINDS) | {"console"}   # 管理者とボットだけが見えるチャンネルにしか置かない
+PRIVATE_KINDS = frozenset(core.ADMIN_KINDS) | {"console", "xbot"}   # 管理者とボットだけが見えるチャンネルにしか置かない
 
 
 class FreeBot(discord.Client):
@@ -2144,7 +2144,30 @@ class FreeBot(discord.Client):
                tuple(p["at"] for p in sm["upcoming"]))
         if sig != getattr(self, "_xbot_sig", None):
             self._xbot_sig = sig
-            await self.refresh_panels({"admin_x"})
+            await self.refresh_panels({"xbot"})
+
+    XBOT_CHANNEL_NAME = "🐦｜x自動化"
+
+    async def xbot_install(self, guild) -> str:
+        """🐦 X自動化の専用チャンネル（管理チャンネルと同じカテゴリ・同じ見え方＝管理者だけ）を作り、パネルを置く。
+        もうあればパネルを最新にするだけ。管理チャンネルにあった前のパネル（admin_x）は、使わない種類として自動で消える。"""
+        if guild is None:
+            raise ValueError("サーバーが見つかりません。")
+        cid = self.settings.get("xbot_channel")
+        ch = guild.get_channel(int(cid)) if cid else None
+        if ch is None:
+            base = self._panel_channel("admin_orders")
+            if base is None:
+                raise ValueError("管理チャンネル（🧾 注文・売上のパネル）が見つかりません。")
+            kw = {"overwrites": base.overwrites} if base.overwrites else {}   # 無ければカテゴリの見え方をそのまま使う
+            ch = await guild.create_text_channel(self.XBOT_CHANNEL_NAME, category=base.category, reason="X自動化のパネル",
+                                                 topic="X（旧Twitter）の予約投稿・DM自動返信・AI（管理者だけ）", **kw)
+            self.settings.set("xbot_channel", int(ch.id))
+        try:
+            state = await self._place(ch, "xbot")
+        except PanelNotPrivate as e:
+            raise ValueError("チャンネルが非公開ではないので、パネルを置きませんでした。\n" + e.text()) from None
+        return f"🐦 <#{ch.id}> に X自動化のパネルを{'置きました' if state == 'placed' else '最新にしました'}。"
 
     # ---- 🤝 招待キャンペーン（くわしくは invite.py）
     INVITE_EVERY = 60
@@ -3026,7 +3049,7 @@ class FreeBot(discord.Client):
             if self.settings.get("verify_external", False):   # 認証はベッドロック → こちらは案内と利用規約だけ
                 return support.VERIFY_TEXT_EXTERNAL, support.TermsOnlyPanel()
             return support.VERIFY_TEXT, support.VerifyPanel()
-        if kind in core.ADMIN_KINDS:
+        if kind in core.ADMIN_KINDS or kind == "xbot":   # 🐦 X自動化は専用のチャンネル（2026-12-06〜。前は管理チャンネルの中）
             return admin.section_text(kind, self), admin.VIEWS[kind]()
         if ready is None:
             ready = await asyncio.to_thread(self.free.pay_ready)

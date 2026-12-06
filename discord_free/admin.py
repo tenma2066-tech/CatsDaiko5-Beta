@@ -69,7 +69,7 @@ def section_text(kind: str, bot) -> str:
         sold = sum(int(v.get("sold") or 0) for v in items)
         return (head + "💻 ソースコードの自販機に並べる商品（ファイルかリンク）と値段。並べるとすぐパネルに出て買えます。\n"
                 + f"🟢 並んでいる：**{on}件**　／　売れた数（合計）：**{sold}**")
-    if kind == "admin_x":
+    if kind == "xbot":
         from discord_free import xbotmac
         try:
             return head + xbotmac.panel_text(bool(bot.settings.get("xbot_on")))
@@ -2728,6 +2728,7 @@ class XAdminView(discord.ui.View):
         _btn(self, "🔢 チャットの暗証番号", "free:adm:x:pin", "x_pin", row=2)
         _btn(self, "📸 画面を見る", "free:adm:x:shot", "x_shot", row=2)
         _btn(self, "🧾 記録", "free:adm:x:events", "x_events", row=2)
+        _btn(self, "🤖 AI（返信・投稿）", "free:adm:x:ai", "x_ai", discord.ButtonStyle.success, row=3)
         _btn(self, "🔌 Mac で動かす／止める", "free:adm:x:power", "x_power", discord.ButtonStyle.danger, row=3)
 
 
@@ -2763,8 +2764,79 @@ def _x_toggle(key: str):
     return run
 
 
+# ---- 待たせない表示：押したらすぐ返事をして、同じメッセージを数秒ごとに書き換える（2026-12-06）
+_LIVE_TASKS: set = set()
+LIVE_EVERY = 3.0
+
+
+def _bar(step: int, total: int) -> str:
+    step = max(0, min(int(step or 0), total))
+    return "▰" * step + "▱" * (total - step)
+
+
+async def _live(ia, first: str, step, *, limit: float = 180.0, every: float = LIVE_EVERY, view=None) -> None:
+    """step(経過秒) -> (文, 終わったか, 書き換えに足す引数)。返事はすぐ・続きは裏で（押した人は待たない）。"""
+    if ia.response.is_done():
+        msg = await ia.followup.send(first, ephemeral=True, wait=True, **({"view": view} if view else {}))
+        edit = msg.edit
+    else:
+        await ia.response.send_message(first, ephemeral=True, **({"view": view} if view else {}))
+        edit = ia.edit_original_response
+
+    async def run():
+        t0, last = time.time(), first
+        while True:
+            await asyncio.sleep(every)
+            el = time.time() - t0
+            try:
+                text, done, kw = await step(el)
+            except Exception as exc:  # noqa: BLE001
+                text, done, kw = f"⚠️ 確かめられませんでした（{type(exc).__name__}）。", True, {}
+            if not done and el > limit:
+                text += "\n-# 時間がかかっています。終わったら通知チャンネルと「🧾 記録」に出ます。"
+                done = True
+            if text != last or kw:
+                try:
+                    await edit(content=text[:1990], **kw)
+                except discord.HTTPException:
+                    return
+                last = text
+            if done:
+                return
+    t = asyncio.create_task(run())
+    _LIVE_TASKS.add(t)
+    t.add_done_callback(_LIVE_TASKS.discard)
+
+
+def _sec(el: float) -> str:
+    return f"{int(el)}秒"
+
+
 async def _x_checkdm(ia):
-    await _run_op(ia, "xbot_request", {"action": "check_dm"})
+    if not await _x_ready(ia):
+        return
+    x = _x()
+    if not await asyncio.to_thread(x.worker_pid):
+        return await _send(ia, "⚠️ 常駐が止まっています（「🔌」で動かす）。")
+    t0, id0 = time.time(), await asyncio.to_thread(x.last_event_id)
+    await asyncio.to_thread(x.request, "check_dm")
+
+    async def step(el):
+        s = await asyncio.to_thread(x.settings)
+        st = s.get("status") or {}
+        evs = [e for e in await asyncio.to_thread(x.events_after, id0) if e["kind"] in ("dm", "login", "ai", "handoff")]
+        failed = any(e["level"] == "error" for e in evs)
+        done = float(st.get("last_dm_check") or 0) >= t0 or failed
+        if done:
+            head = ("⚠️ DM の確認がうまくいきませんでした" if failed else
+                    f"✅ DM の確認が終わりました：会話 {st.get('dm_checked', 0)}件・返信 {st.get('dm_replied', 0)}件"
+                    f"・リクエスト {st.get('dm_requests', 0)}件" + (f"・📮 要対応 {st.get('dm_handoff')}件" if st.get("dm_handoff") else ""))
+        else:
+            head = ("⏳ DM を確認しています…" if s.get("request") != "check_dm" else "⏳ 常駐が受け取るのを待っています（投稿の最中なら、そのあと）…") \
+                + f"（{_sec(el)}）"
+        body = "\n".join(x.event_line(e) for e in evs[-6:])
+        return head + ("\n" + body if body else ""), done, {}
+    await _live(ia, "⏳ DM の確認を頼みました…", step, limit=600)
 
 
 async def _x_power(ia):
@@ -2785,6 +2857,99 @@ async def _x_power(ia):
     v.add_item(b)
     await _send(ia, ("いま：" + ("🟢 動いています" if alive else "🔴 止まっています") + "\n"
                      + ("止めると、予約投稿・DM返信も止まります。" if want == "off" else "動かすと、予約どおりに投稿・返信を始めます。")), view=v)
+
+
+# ---- 🤖 AI（Haiku）：返信・ふつうの投稿
+class XAIModal(discord.ui.Modal, title="AI（Haiku）の設定"):
+    def __init__(self, s: dict, ai):
+        super().__init__()
+        self.per_day = discord.ui.TextInput(label="ふつうの投稿の数（1日・0＝しない・最大12）", max_length=2,
+                                            default=str(int(s.get("ai_posts_per_day") or 0)))
+        self.hours = discord.ui.TextInput(label="投稿する時間帯（例 9-23）", max_length=7, default=str(s.get("ai_hours") or "9-23"))
+        self.persona = discord.ui.TextInput(label="人柄・口調（空欄で既定）", style=discord.TextStyle.paragraph, required=False,
+                                            max_length=1000, default=(s.get("ai_persona") or ai.DEFAULT_PERSONA)[:1000])
+        self.topics = discord.ui.TextInput(label="話題の候補（空欄で既定）", style=discord.TextStyle.paragraph, required=False,
+                                           max_length=1000, default=(s.get("ai_topics") or ai.DEFAULT_TOPICS)[:1000])
+        self.facts = discord.ui.TextInput(label="お店の事実（ここに無いことは書かせない）", style=discord.TextStyle.paragraph,
+                                          required=False, max_length=3000, default=(s.get("ai_facts") or ai.DEFAULT_FACTS)[:3000])
+        for item in (self.per_day, self.hours, self.persona, self.topics, self.facts):
+            self.add_item(item)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if not _guard(interaction):
+            return await interaction.response.send_message(DENIED, ephemeral=True)
+        try:
+            msg = await asyncio.to_thread(_x().set_ai, str(self.per_day.value), str(self.hours.value), str(self.persona.value or ""),
+                                          str(self.topics.value or ""), str(self.facts.value or ""))
+        except ValueError as e:
+            return await _send(interaction, f"⚠️ {e}")
+        await _send(interaction, "✅ " + msg)
+        await interaction.client.refresh_panels({"xbot"})
+
+
+def _x_preview_view(text: str) -> discord.ui.View:
+    v = discord.ui.View(timeout=900)
+    ok = discord.ui.Button(label="📅 この文を今すぐ投稿", style=discord.ButtonStyle.success)
+    again = discord.ui.Button(label="🔄 書き直す", style=discord.ButtonStyle.secondary)
+
+    async def post(i2):
+        if not _guard(i2):
+            return await i2.response.send_message(DENIED, ephemeral=True)
+        try:
+            r = await asyncio.to_thread(_x().add_ai_post, text)
+        except ValueError as e:
+            return await _send(i2, f"⚠️ {e}")
+        await _send(i2, f"✅ 予約しました（`#{r['id']}`・今すぐ）。常駐が1分以内に投稿します。")
+        await i2.client.refresh_panels({"xbot"})
+
+    async def redo(i2):
+        if not _guard(i2):
+            return await i2.response.send_message(DENIED, ephemeral=True)
+        await _x_ai_preview(i2)
+    ok.callback, again.callback = post, redo
+    v.add_item(ok)
+    v.add_item(again)
+    return v
+
+
+async def _x_ai_preview(ia):
+    x = _x()
+    task = asyncio.ensure_future(asyncio.to_thread(x.ai_preview))
+
+    async def step(el):
+        if not task.done():
+            return f"✍️ AI（Haiku）が書いています…（{_sec(el)}）", False, {}
+        try:
+            text, yen = task.result()
+        except ValueError as e:
+            return f"⚠️ {e}", True, {}
+        return (f"✍️ **AI の案**（約{yen:.2f}円・まだ投稿していません）\n>>> {text}"), True, {"view": _x_preview_view(text)}
+    await _live(ia, "✍️ AI（Haiku）が書いています…", step, every=1.5, limit=90)
+
+
+async def _x_ai(ia):
+    if not await _x_ready(ia):
+        return
+    x = _x()
+    s = await asyncio.to_thread(x.settings)
+    ai = await asyncio.to_thread(x.load, "ai")
+    v = discord.ui.View(timeout=900)
+
+    def add(label, style, fn):
+        b = discord.ui.Button(label=label, style=style)
+
+        async def cb(i2):
+            if not _guard(i2):
+                return await i2.response.send_message(DENIED, ephemeral=True)
+            await fn(i2)
+        b.callback = cb
+        v.add_item(b)
+    on = bool(s.get("ai_reply"))
+    add("💬 AI返信をやめる" if on else "💬 AI返信を使う", discord.ButtonStyle.danger if on else discord.ButtonStyle.success,
+        lambda i2: _run_op(i2, "xbot_toggle", {"key": "ai_reply", "on": "off" if on else "on"}))
+    add("⚙️ 設定を変える", discord.ButtonStyle.primary, lambda i2: i2.response.send_modal(XAIModal(s, ai)))
+    add("✍️ 試しに1件書かせる", discord.ButtonStyle.secondary, _x_ai_preview)
+    await _send(ia, await asyncio.to_thread(x.ai_settings_text), title="🤖 AI（Claude Haiku）", view=v)
 
 
 class XPostModal(discord.ui.Modal, title="予約投稿"):
@@ -2813,7 +2978,7 @@ class XPostModal(discord.ui.Modal, title="予約投稿"):
         dry = bool((await asyncio.to_thread(x.settings)).get("dry_run"))
         await _send(interaction, f"✅ 予約しました（`#{r['id']}`・{'🔁 ' + logic.describe_repeat(r['repeat']) + '・初回 ' if r['repeat'] else ''}"
                                  f"{logic.fmt_jst(r['at'])}）。" + ("\n📝 いまは下書きモードなので、実際には投稿されません。" if dry else ""))
-        await interaction.client.refresh_panels({"admin_x"})
+        await interaction.client.refresh_panels({"xbot"})
 
 
 async def _x_add(ia):
@@ -2842,7 +3007,7 @@ class XEditModal(discord.ui.Modal, title="予約を変える"):
         except ValueError as e:
             return await _send(interaction, f"⚠️ {e}")
         await _send(interaction, "✅ " + msg)
-        await interaction.client.refresh_panels({"admin_x"})
+        await interaction.client.refresh_panels({"xbot"})
 
 
 def _x_post_view(p: dict) -> discord.ui.View:
@@ -2918,7 +3083,7 @@ class XRuleModal(discord.ui.Modal, title="DM の返信ルールを追加"):
         except ValueError as e:
             return await _send(interaction, f"⚠️ {e}")
         await _send(interaction, "✅ " + msg)
-        await interaction.client.refresh_panels({"admin_x"})
+        await interaction.client.refresh_panels({"xbot"})
 
 
 async def _x_rules(ia):
@@ -2977,7 +3142,6 @@ class XLoginModal(discord.ui.Modal, title="X のログイン情報（Cookie）�
     async def on_submit(self, interaction: discord.Interaction):
         if not _guard(interaction):
             return await interaction.response.send_message(DENIED, ephemeral=True)
-        await _thinking(interaction)
         x = _x()
         try:
             ck = await asyncio.to_thread(x.login_cookies, str(self.raw.value or ""), str(self.auth_token.value or ""), str(self.ct0.value or ""))
@@ -2987,23 +3151,23 @@ class XLoginModal(discord.ui.Modal, title="X のログイン情報（Cookie）�
             return await _send(interaction, f"⚠️ {e}")
         except Exception as e:  # noqa: BLE001
             return await _send(interaction, f"⚠️ 常駐につながりませんでした（{type(e).__name__}）。「🔌」で動かしてからもう一度。")
-        st = await _x_wait(x, "cookie_status")
-        await _send(interaction, ("✅ " if st.get("state") == "done" else "⚠️ ") + str(st.get("label") or "結果が分かりませんでした。"))
-        await interaction.client.refresh_panels({"admin_x"})
+        await _live(interaction, "🔑 受け付けました。確かめています…", _x_job_step(x, "cookie_status", "🔑 ログイン"))
 
 
-async def _x_wait(x, op: str, limit: float = 150) -> dict:
-    end = time.time() + limit
-    st = {}
-    while time.time() < end:
-        await asyncio.sleep(4)
+def _x_job_step(x, op: str, title: str):
+    """常駐の中の作業（ログインの取り込み・暗証番号）の進み具合を、段階の棒で見せる。"""
+    async def step(el):
         try:
             st = await asyncio.to_thread(x.worker_call, op)
         except Exception:  # noqa: BLE001
-            continue
-        if st.get("state") not in ("running", "busy"):
-            break
-    return st
+            return f"{title}：⏳ 常駐の返事を待っています…（{_sec(el)}）", False, {}
+        state = st.get("state")
+        total = len(st.get("steps") or []) or 4
+        if state in ("running", "busy"):
+            return f"{title}：{_bar(st.get('step') or 1, total)} {st.get('label') or '進めています'}…（{_sec(el)}）", False, {}
+        ok = state == "done"
+        return f"{title}：{'✅' if ok else '⚠️'} {st.get('label') or '結果が分かりませんでした。'}", True, {}
+    return step
 
 
 async def _x_login(ia):
@@ -3021,15 +3185,13 @@ class XPinModal(discord.ui.Modal, title="X のチャットの暗証番号（4桁
         pin = str(self.pin.value or "").strip()
         if not (pin.isascii() and pin.isdigit() and len(pin) == 4):
             return await _send(interaction, "⚠️ 4桁の数字で入れてください。")
-        await _thinking(interaction)
         x = _x()
         try:
             await asyncio.to_thread(x.worker_call, "pin", pin)
             pin = None
         except Exception as e:  # noqa: BLE001
             return await _send(interaction, f"⚠️ 常駐につながりませんでした（{type(e).__name__}）。")
-        st = await _x_wait(x, "pin_status")
-        await _send(interaction, ("✅ " if st.get("state") == "done" else "⚠️ ") + str(st.get("label") or "結果が分かりませんでした。"))
+        await _live(interaction, "🔢 受け付けました。チャットを開いています…", _x_job_step(x, "pin_status", "🔢 暗証番号"))
 
 
 async def _x_pin(ia):
@@ -3039,33 +3201,33 @@ async def _x_pin(ia):
 
 
 async def _x_shot(ia):
-    """常駐に画面の記録を頼み、撮れたら画像を送る（何も送信しない・見るだけ）。"""
+    """常駐に画面の記録を頼み、撮れたら同じメッセージに画像を出す（押した人は待たない・何も送信しない）。"""
     if not await _x_ready(ia):
         return
-    await _thinking(ia)
     x = _x()
     if not await asyncio.to_thread(x.worker_pid):
         return await _send(ia, "⚠️ 常駐が止まっています（「🔌」で動かす）。")
     since = time.time()
     await asyncio.to_thread(x.request, "snapshot")
-    shots = []
-    for _ in range(40):
-        await asyncio.sleep(4)
+
+    async def step(el):
         shots = await asyncio.to_thread(x.latest_shots, since)
         if shots:
-            break
-    if not shots:
-        return await _send(ia, "⚠️ 2分半待っても画面を撮れませんでした（投稿・DM の確認中かもしれません）。少しあとでもう一度。")
-    await _send(ia, "📸 いまの X の画面です（見るだけ・何も送っていません）。",
-                files=[discord.File(str(p), filename=p.name) for p in shots])
+            return ("📸 いまの X の画面です（見るだけ・何も送っていません）。", True,
+                    {"attachments": [discord.File(str(p), filename=p.name) for p in shots]})
+        picked = (await asyncio.to_thread(x.settings)).get("request") != "snapshot"
+        return (("📸 画面を撮っています…" if picked else "📸 常駐が受け取るのを待っています（投稿・DM の確認中なら、そのあと）…")
+                + f"（{_sec(el)}）"), False, {}
+    await _live(ia, "📸 画面を頼みました…", step, limit=300)
 
 
 async def _x_events(ia):
     await _run_op(ia, "xbot_events", title="🧾 X自動化の最近の記録")
 
 
-TITLES["admin_x"] = "🐦 X自動化"
-VIEWS["admin_x"] = XAdminView
+TITLES["xbot"] = "🐦 X自動化"
+VIEWS["xbot"] = XAdminView
 ACTIONS.update({"x_pause": _x_toggle("paused"), "x_dry": _x_toggle("dry_run"), "x_dm": _x_toggle("dm_enabled"),
                 "x_checkdm": _x_checkdm, "x_add": _x_add, "x_posts": _x_posts, "x_rules": _x_rules, "x_handoff": _x_handoff,
-                "x_login": _x_login, "x_pin": _x_pin, "x_shot": _x_shot, "x_events": _x_events, "x_power": _x_power})
+                "x_login": _x_login, "x_pin": _x_pin, "x_shot": _x_shot, "x_events": _x_events, "x_power": _x_power,
+                "x_ai": _x_ai})

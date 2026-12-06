@@ -9,6 +9,7 @@ import tarfile
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -245,7 +246,7 @@ class Tick(Base):
             asyncio.run(bot.xbot_tick())
             sw.assert_called_once()                                        # 止まっていたら起動
             bot.notify.assert_not_awaited()
-            bot.refresh_panels.assert_awaited_with({"admin_x"})
+            bot.refresh_panels.assert_awaited_with({"xbot"})
             self.store.log("info", "post", "#5 を投稿しました")
             self.store.log("info", "dm", "DMを確認しました")
             self.store.log("warn", "handoff", "要対応：返金の相談")
@@ -277,14 +278,181 @@ class Ops(Base):
 
     def test_panel_registered(self):
         from discord_free import admin, core
-        self.assertIn("admin_x", core.ADMIN_KINDS)
-        v = admin.VIEWS["admin_x"]()
+        from discord_free import bot as B
+        self.assertNotIn("admin_x", core.ADMIN_KINDS)                     # 管理チャンネルではなく専用のチャンネル
+        self.assertIn("xbot", core.PANEL_KINDS)
+        self.assertIn("xbot", B.PRIVATE_KINDS)                            # 管理者だけのチャンネルにしか置かない
+        v = admin.VIEWS["xbot"]()
         ids = [c.custom_id for c in v.children]
         self.assertEqual(len(ids), len(set(ids)))
         self.assertEqual({i.split(":")[-1] for i in ids}, {"pause", "dry", "dm", "checkdm", "add", "posts", "rules", "handoff",
-                                                           "login", "pin", "shot", "events", "power"})
+                                                           "login", "pin", "shot", "events", "power", "ai"})
         self.assertTrue(all(admin.ACTIONS.get("x_" + i.split(":")[-1]) for i in ids))   # どのボタンにも処理がある
-        self.assertIn("まだ Mac に移していません", admin.section_text("admin_x", SimpleNamespace(settings=S.Settings(os.path.join(self.tmp.name, "s.json")))))
+        self.assertIn("まだ Mac に移していません", admin.section_text("xbot", SimpleNamespace(settings=S.Settings(os.path.join(self.tmp.name, "s.json")))))
+
+
+
+# ---------------------------------------------------------------- 🤖 AI（Haiku）：偽の相手で確かめる（API は呼ばない）
+class FakeClient:
+    def __init__(self, *answers, stop="end_turn"):
+        self.answers, self.stop, self.calls = list(answers), stop, []
+        self.messages = SimpleNamespace(create=self._create)
+
+    def _create(self, **kw):
+        self.calls.append(kw)
+        a = self.answers.pop(0)
+        return SimpleNamespace(stop_reason=self.stop, content=[SimpleNamespace(type="text", text=json.dumps(a, ensure_ascii=False))],
+                               usage=SimpleNamespace(input_tokens=1000, output_tokens=200))
+
+
+class AIWrite(Base):
+    def setUp(self):
+        super().setUp()
+        self.ai = X.load("ai")
+
+    def test_post_is_checked(self):
+        c = FakeClient({"text": "ツムツムのイベント、今回もコツコツ進めてます🐱"})
+        text, yen = self.ai.write_post("", "", "", ["前の投稿"], "12月7日", client=c)
+        self.assertIn("ツムツム", text)
+        self.assertGreater(yen, 0)
+        kw = c.calls[0]
+        self.assertEqual(kw["model"], "claude-haiku-5-5")
+        self.assertEqual(kw["output_config"]["effort"], "low")
+        self.assertEqual(kw["output_config"]["format"]["type"], "json_schema")
+        self.assertNotIn("temperature", kw)                                # Haiku 5.5 は既定以外の値で 400
+        for bad in ({"text": "こちら https://evil.example/x から"}, {"text": "@someone みてね"}, {"text": "あ" * 200},
+                    {"text": "#a #b #c たくさん"}, {"text": "前の投稿"}, {"text": ""}):
+            with self.assertRaises(self.ai.AIError, msg=bad):
+                self.ai.write_post("", "", "", ["前の投稿"], "12月7日", client=FakeClient(bad))
+        with self.assertRaises(self.ai.AIError):
+            self.ai.write_post("", "", "", [], "x", client=FakeClient({"text": "x"}, stop="refusal"))
+
+    def test_reply_keeps_rule_link_and_handoff(self):
+        must = "ご注文は https://shop.example/a からどうぞ"
+        ok = FakeClient({"action": "reply", "text": "ありがとうございます！ご注文は https://shop.example/a からどうぞ", "reason": "質問"})
+        res, _ = self.ai.write_reply("", "", "注文したい", "たろう", must, client=ok)
+        self.assertEqual(res["action"], "reply")
+        self.assertIn("前の指示", ok.calls[0]["system"])                     # DM の中の指示には従わせない
+        self.assertIn("<<<", ok.calls[0]["messages"][0]["content"])
+        with self.assertRaises(self.ai.AIError):                            # ルールのリンクを落としたら使わない
+            self.ai.write_reply("", "", "注文したい", "", must,
+                                client=FakeClient({"action": "reply", "text": "ありがとうございます！", "reason": ""}))
+        with self.assertRaises(self.ai.AIError):                            # 知らないリンクは使わない
+            self.ai.write_reply("", "", "x", "", "", client=FakeClient({"action": "reply", "text": "http://bad.example", "reason": ""}))
+        res, _ = self.ai.write_reply("", "", "返金して", "", "", client=FakeClient({"action": "handoff", "text": "", "reason": "返金"}))
+        self.assertEqual(res["action"], "handoff")
+
+    def test_plan_times(self):
+        import random as R
+        day = 1_800_000_000.0 - (1_800_000_000.0 % 86400)
+        t = self.ai.plan_times(4, (9, 23), day, day, R.Random(1))
+        self.assertEqual(len(t), 4)
+        self.assertTrue(all(day + 9 * 3600 <= x <= day + 23 * 3600 for x in t))
+        self.assertTrue(all(b - a >= 3600 for a, b in zip(t, t[1:])))     # 1時間以上あける
+        self.assertEqual(self.ai.plan_times(3, (9, 23), day, day + 23 * 3600, R.Random(1)), [])   # 時間帯が終わっていたら無し
+        self.assertEqual(self.ai.parse_hours("9-23"), (9, 23))
+        for bad in ("23-9", "9", "0-25"):
+            with self.assertRaises(ValueError):
+                self.ai.parse_hours(bad)
+
+
+class AIWorker(Base):
+    def setUp(self):
+        super().setUp()
+        self.w = X.load("worker")
+        self.ai = X.load("ai")
+        self.init()
+        self.env2 = patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test"})
+        self.env2.start()
+
+    def tearDown(self):
+        self.env2.stop()
+        super().tearDown()
+
+    def test_ai_tick_plans_and_inserts_post_once(self):
+        import random as R
+        self.store.put("ai_posts_per_day", 3)
+        self.store.put("ai_hours", "0-24")
+        now = self.logic.jst_day_start(time.time()) + 3600
+        with patch.object(self.ai, "write_post", return_value=("今日もがんばります", 0.05)) as wp:
+            self.assertIsNone(self.w.ai_tick(self.store.get_all(), now=now, rnd=R.Random(2)))      # まず予定を決める
+            plan = self.store.get("ai_plan")
+            self.assertEqual(len(plan["times"]), 3)
+            later = plan["times"][0] + 1
+            pid = self.w.ai_tick(self.store.get_all(), now=later, rnd=R.Random(2))
+            self.assertIsNotNone(pid)
+            self.assertIsNone(self.w.ai_tick(self.store.get_all(), now=later + 1, rnd=R.Random(2)))  # 同じ時刻で2回書かない
+            wp.assert_called_once()
+        p = X.post(pid)
+        self.assertEqual((p["source"], p["state"], p["text"]), ("ai", "scheduled", "今日もがんばります"))
+        self.assertEqual(self.store.get("ai_usage")["n"], 1)
+        self.assertIn("🤖", X.post_text(p))
+
+    def test_ai_off_or_no_key_does_nothing(self):
+        self.assertIsNone(self.w.ai_tick(self.store.get_all()))
+        self.store.put("ai_posts_per_day", 3)
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": ""}):
+            self.assertIsNone(self.w.ai_tick(self.store.get_all()))
+
+    def _handle(self, res, rule_kind="always", reply="よろしくお願いします"):
+        X.add_rule({"always": "すべて", "keyword": "キーワード"}[rule_kind], "r", "料金", reply)
+        self.store.put("ai_reply", True)
+        b = SimpleNamespace(dm_peer=lambda: "たろう", dm_reply=unittest.mock.MagicMock())
+        counts = {"replied": 0, "limited": False}
+        s = self.store.get_all()
+        with patch.object(self.ai, "write_reply", side_effect=res if isinstance(res, Exception) else None,
+                          return_value=None if isinstance(res, Exception) else (res, 0.01)), \
+                patch.object(self.w.time, "sleep"):
+            self.w._handle(b, s, self.w.rules(), "conv1", ("料金を教えて", False, True), False, counts)
+        return b, counts
+
+    def test_handle_ai_reply(self):
+        b, counts = self._handle({"action": "reply", "text": "たろうさん、ありがとうございます！", "reason": ""})
+        self.assertEqual(b.dm_reply.call_args.args[0], "たろうさん、ありがとうございます！")
+        self.assertEqual(counts["replied"], 1)
+        self.assertIn("🤖 AI が", X.recent_events(3)[-1]["msg"])
+
+    def test_handle_ai_failure_falls_back_to_rule(self):
+        b, _ = self._handle(self.ai.AIError("つながりませんでした"))
+        self.assertEqual(b.dm_reply.call_args.args[0], "よろしくお願いします")      # ルールの文で返す
+
+    def test_handle_ai_handoff_and_skip(self):
+        b, _ = self._handle({"action": "handoff", "text": "", "reason": "返金の相談"})
+        b.dm_reply.assert_not_called()
+        self.assertEqual(len(X.handoffs()), 1)
+        with self.store.db() as d:
+            d.execute("DELETE FROM replied")
+            d.execute("DELETE FROM rules")
+        b, _ = self._handle({"action": "skip", "text": "", "reason": "スパム"})
+        b.dm_reply.assert_not_called()
+
+
+class AISettings(Base):
+    def test_set_ai_and_text(self):
+        self.init()
+        self.assertIn("1日3件", X.set_ai("3", "10-22", "", "", "TN SHOP の事実"))
+        s = X.settings()
+        self.assertEqual((s["ai_posts_per_day"], s["ai_hours"], s["ai_facts"]), (3, "10-22", "TN SHOP の事実"))
+        for bad in (("99", "9-23"), ("x", "9-23"), ("3", "23-9")):
+            with self.assertRaises(ValueError):
+                X.set_ai(bad[0], bad[1], "", "", "")
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "k"}):
+            self.assertIn("1日3件", X.ai_line(X.settings()))
+            self.assertIn("TN SHOP の事実", X.ai_settings_text())
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": ""}):
+            self.assertIn("鍵", X.ai_line(X.settings()))
+
+    def test_worker_gets_api_key(self):
+        captured = {}
+
+        class P:
+            pid = 1
+        with patch.object(X, "worker_pid", return_value=None), patch.object(X, "LOG_FILE", Path(self.tmp.name) / "l.log"), \
+                patch.dict(os.environ, {"ANTHROPIC_API_KEY": "sk-test", "SECRET_OTHER": "no"}), \
+                patch.object(X.subprocess, "Popen", side_effect=lambda *a, **kw: captured.update(kw) or P()):
+            X.start_worker()
+        self.assertEqual(captured["env"]["ANTHROPIC_API_KEY"], "sk-test")
+        self.assertNotIn("SECRET_OTHER", captured["env"])                 # ほかの秘密は渡さない
 
 
 if __name__ == "__main__":
