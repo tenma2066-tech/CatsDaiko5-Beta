@@ -102,7 +102,9 @@ class CredStore:
         try:
             with open(keyfile, "rb") as f:
                 key = f.read()
-        except OSError:
+            if len(key) != 32:
+                raise ValueError("psp.key の長さが正しくありません（壊れている可能性。上書きしません）")
+        except FileNotFoundError:   # 無いときだけ作る。読めない（権限・一時的なエラー）ときは上書きしない＝預かり情報を読めなくしない
             key = AESGCM.generate_key(bit_length=256)
             fd = os.open(keyfile, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "wb") as f:
@@ -138,7 +140,7 @@ class CredStore:
     def put(self, ref: str, uid: int, product: str, laps: int, trans_cd: str, password: str) -> None:
         with self._lock:
             obj = {"uid": int(uid), "product": product, "laps": int(laps), "trans_cd": str(trans_cd),
-                   "password": str(password), "at": time.time()}
+                   "password": str(password), "at": time.time(), "paid": False}
             self._d[ref] = self._enc(obj) if self._aes else obj
             self._save()
 
@@ -153,9 +155,37 @@ class CredStore:
             return None
 
     def count(self) -> int:
-        """預かっている件数（＝作業待ち）。中身は開けない。"""
+        """作業待ちの件数（入金を確認した分。印の無い古い預かりも数える）。"""
         with self._lock:
-            return len(self._d)
+            refs = list(self._d)
+        return sum(1 for r in refs if (self.get(r) or {}).get("paid", True))
+
+    def mark_paid(self, ref: str) -> None:
+        """入金を確認した（＝作業待ち）。払われなかった預かりと区別して、片づけの対象から外す。"""
+        with self._lock:
+            c = self.get(ref)
+            if c is not None and not c.get("paid"):
+                c["paid"] = True
+                self._d[ref] = self._enc(c) if self._aes else c
+                self._save()
+
+    def purge_unpaid(self, now: float | None = None) -> int:
+        """払われなかった注文の引き継ぎ情報を消す（預かりっぱなしにしない）。入金を確認していないまま UNPAID_KEEP を
+        過ぎたものだけ。印の無い古い預かりは、念のため OLD_KEEP まで待つ。読めない預かりは触らない。戻り値は消した数。"""
+        now = time.time() if now is None else now
+        n = 0
+        with self._lock:
+            for ref in list(self._d):
+                c = self.get(ref)
+                if c is None:
+                    continue
+                age = now - float(c.get("at") or now)
+                if (c.get("paid") is False and age > UNPAID_KEEP) or ("paid" not in c and age > OLD_KEEP):
+                    del self._d[ref]
+                    n += 1
+            if n:
+                self._save()
+        return n
 
     def forget(self, ref: str) -> None:
         """代行が終わったら、引き継ぎ情報を消す（預かりっぱなしにしない）。"""
@@ -164,13 +194,19 @@ class CredStore:
                 self._save()
 
 
+UNPAID_KEEP = 8 * 86400     # 払われなかった注文の引き継ぎ情報を残す長さ（支払いの確認待ちは最長7日）
+OLD_KEEP = 30 * 86400       # 入金の印が無い古い預かりを残す長さ
+
+
 ACCT_MAX_PRICE = 20000      # 在庫1件の値段の上限（打ち間違い・いたずら対策）
 RESERVE_TTL = 30 * 60       # 選んでから支払わない在庫は、この時間で予約を解く
+SOLD_KEEP = 30 * 86400      # 売れた垢の引き継ぎ情報を残す長さ（DM が届かなかった人が、あとから受け取り直せるように）
+PREV_REFS = 5               # 予約が切れた注文の番号を覚えておく数（切れたあとで入金が確定したとき、まだ在庫にあれば渡す）
 
 
 class StockStore:
     """リセマラ垢の在庫。1件＝{id, rank, note, price, trans_cd, password, state, ref, ts}。引き継ぎ情報は暗号化。
-    state: available（在庫）／reserved（お客さんが選んで支払い待ち）／（売れたら消す）。"""
+    state: available（在庫）／reserved（お客さんが選んで支払い待ち）／sold（売れた。SOLD_KEEP のあいだ残して、本人が受け取り直せる）。"""
 
     def __init__(self, path: str | None):
         self.path = path
@@ -219,8 +255,12 @@ class StockStore:
         for k, v in list(self._d["items"].items()):
             it = self._read(v)
             if it and it.get("state") == "reserved" and now - float(it.get("ts") or 0) > RESERVE_TTL:
-                it["state"], it["ref"] = "available", ""
+                it["prev"] = ([it.get("ref")] + list(it.get("prev") or []))[:PREV_REFS]   # あとから入金が確定したとき用
+                it["state"], it["ref"], it["uid"] = "available", "", 0
                 self._write(it)
+                changed = True
+            elif it and it.get("state") == "sold" and now - float(it.get("sold_ts") or 0) > SOLD_KEEP:
+                del self._d["items"][k]
                 changed = True
         if changed:
             self._save()
@@ -240,22 +280,30 @@ class StockStore:
             out = []
             for v in self._d["items"].values():
                 it = self._read(v)
-                if it and (state is None or it.get("state") == state):
+                if it and it.get("state") != "sold" and (state is None or it.get("state") == state):   # 売れたものは在庫に数えない
                     out.append({k: it.get(k) for k in ("id", "rank", "note", "price", "state", "ref")})
             return sorted(out, key=lambda x: (x.get("price") or 0))
 
     def available(self) -> list[dict]:
         return self.items("available")
 
-    def reserve(self, item_id: str, ref: str) -> dict | None:
-        """お客さんが選んだ1件を押さえる。取れたら表向きの情報（引き継ぎ情報は含まない）を返す。"""
+    def reserve(self, item_id: str, ref: str, uid: int = 0) -> dict | None:
+        """お客さんが選んだ1件を押さえる。取れたら表向きの情報（引き継ぎ情報は含まない）を返す。
+        uid を渡すと、その人が前に押さえていた別の1件は在庫に戻す（1人が選び続けて全部を「売り切れ」に見せられないように）。"""
         with self._lock:
             self._release_stale(time.time())
             v = self._d["items"].get(item_id)
             it = self._read(v) if v else None
             if not it or it.get("state") != "available":
                 return None
-            it.update(state="reserved", ref=ref, ts=time.time())
+            if uid:
+                for v2 in list(self._d["items"].values()):
+                    o = self._read(v2)
+                    if o and o.get("state") == "reserved" and int(o.get("uid") or 0) == int(uid) and o["id"] != item_id:
+                        o["prev"] = ([o.get("ref")] + list(o.get("prev") or []))[:PREV_REFS]
+                        o.update(state="available", ref="", uid=0)
+                        self._write(o)
+            it.update(state="reserved", ref=ref, ts=time.time(), uid=int(uid or 0))
             self._write(it)
             self._save()
             return {k: it.get(k) for k in ("id", "rank", "note", "price")}
@@ -279,14 +327,40 @@ class StockStore:
                     return
 
     def sell(self, ref: str) -> dict | None:
-        """支払い済み：予約していた在庫を渡して、在庫から消す。戻り値は引き継ぎ情報つき。"""
+        """支払い済み：予約していた在庫を「売れた」にする（1回だけ成功・2回目は None）。戻り値は引き継ぎ情報つき。
+        予約が30分で切れたあとに入金が確定した場合も、その垢がまだ在庫にあれば渡す（他の人に売れていたら None）。
+        引き継ぎ情報は消さずに残す（sold_cred で受け取り直せる）。"""
+        if not ref:
+            return None
         with self._lock:
-            for k, v in list(self._d["items"].items()):
+            hit = None
+            for v in list(self._d["items"].values()):
                 it = self._read(v)
                 if it and it.get("ref") == ref and it.get("state") == "reserved":
-                    del self._d["items"][k]
-                    self._save()
-                    return it
+                    hit = it
+                    break
+            if hit is None:
+                for v in list(self._d["items"].values()):
+                    it = self._read(v)
+                    if it and it.get("state") == "available" and ref in (it.get("prev") or []):
+                        hit = it
+                        break
+            if hit is None:
+                return None
+            hit.update(state="sold", ref=ref, sold_ts=time.time(), prev=[])
+            self._write(hit)
+            self._save()
+            return dict(hit)
+
+    def sold_cred(self, ref: str) -> dict | None:
+        """もう売れた（渡した）垢の引き継ぎ情報。本人が受け取り直すとき用（注文の番号 ref で引く）。"""
+        if not ref:
+            return None
+        with self._lock:
+            for v in self._d["items"].values():
+                it = self._read(v)
+                if it and it.get("ref") == ref and it.get("state") == "sold":
+                    return dict(it)
             return None
 
     def remove(self, item_id: str) -> bool:

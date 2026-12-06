@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from dataclasses import dataclass, field
 
 log = logging.getLogger("discord_free.opsreg")
@@ -121,11 +122,12 @@ def check_args(o: Op, raw: dict | None) -> tuple[dict, str]:
             continue
         if a.kind == "int":
             v2 = v.replace(",", "")
-            if not v2.lstrip("-").isdigit():
+            if not re.fullmatch(r"-?[0-9]{1,15}", v2):   # 半角の数字だけ（"--5"・"²" などは int() で落ちるので通さない）
                 return {}, f"「{a.label}」は数字で入れてください。"
             n = int(v2)
             if (a.lo is not None and n < a.lo) or (a.hi is not None and n > a.hi):
-                return {}, f"「{a.label}」は {a.lo:,}〜{a.hi:,} で入れてください。"
+                lo, hi = ("" if a.lo is None else f"{a.lo:,}"), ("" if a.hi is None else f"{a.hi:,}")
+                return {}, f"「{a.label}」は {lo}〜{hi} で入れてください。"
             out[a.name] = n
         elif a.kind == "choice":
             ok = {str(c[0]) for c in a.choices}
@@ -150,6 +152,9 @@ async def call(bot, name: str, raw_args: dict | None = None, *, who: str | int =
     o = REG.get(name)
     if o is None:
         return _fail("操作", "その操作はありません。")
+    owners = getattr(getattr(bot, "cfg", None), "owners", None)
+    if via == "discord" and owners is not None and str(who).isdigit() and int(who) > 0 and int(who) not in owners:
+        return _fail(o.label, "この操作は管理者だけができます。")   # 入口のボタン側でも確かめているが、ここでも（二重の守り）
     args, err = check_args(o, raw_args)
     if err:
         return _fail(o.label, err)
@@ -159,9 +164,12 @@ async def call(bot, name: str, raw_args: dict | None = None, *, who: str | int =
             return _fail(o.label, "この操作には二段構え（暗証番号＋iPhone の6桁）の設定が要ります。")
         if ticket and via == "discord" and _take(ticket, who, name):
             pass   # 入力フォームで確かめ済み（その人・その操作・5分以内・1回きり）
+        elif ticket and not pin:   # 確認の時間切れ・使い終わった確認：暗証番号のまちがいには数えない
+            return _fail(o.label, "確認の時間が切れました。お手数ですが、もう一度はじめからお試しください。")
         else:
-            ok, why = console.check_auth(bot.settings, pin, code)
+            ok, why = console.check_auth(bot.settings, pin, code, scope="vps" if via == "vps" else "")
             if not ok:
+                console.audit(who or 0, f"操作[{via}] {o.name} → 二段構えを通りませんでした")   # 失敗も記録（総当たりに気づけるように）
                 return _fail(o.label, why)
     who_label = f"<@{who}>" if str(who).isdigit() and int(who) > 0 else (str(who) or "管理者")
     run_args = {**args, "_who": who_label + ("（VPS から）" if via == "vps" else ""), "_uid": int(who) if str(who).isdigit() else 0}
@@ -190,6 +198,27 @@ async def call(bot, name: str, raw_args: dict | None = None, *, who: str | int =
             log.exception("refresh after %s", name)
         refresh = set()
     return {"ok": ok, "title": o.label, "text": str(text or ""), "kind": o.kind, "refresh": refresh, "data": data}
+
+
+# VPS の管理画面から呼ぶときは二段構え（暗証番号＋6桁）を求める操作。Discord からは今までどおり（管理者のボタンだけ）。
+# VPS は公開サーバーなので、乗っ取られても「入金済みにする・無料クーポン・料金・全員への通知・管理パネルの閲覧許可」などを
+# 署名だけで動かせないようにする。起動時の操作（boot_ops）でも実行しない。
+VPS_AUTH_OPS = frozenset({
+    "order_action", "coupon_free", "invite_link", "free_reset", "block_set",
+    "price_set", "sale_set", "min_order_set", "kyash_off_set", "free_rule_set", "paypay_min_set", "promo_price",
+    "news_add", "private_viewers_set", "vps_admin_set", "force_restart",
+    "pp_receive", "pp_link_cancel", "pp_link_accept", "pp_scan_cfg", "pp_try_link",
+    "pp_login_sms", "pp_login_cancel", "pp_weblogin_cancel", "ky_login_verify", "ky_logout",
+    "psp_done", "psp_addstock", "psp_run", "psp_bulk",
+})
+
+
+def _harden() -> None:
+    import dataclasses
+    for name in VPS_AUTH_OPS:
+        o = REG.get(name)
+        if o is not None and not o.vps_auth:
+            REG[name] = dataclasses.replace(o, vps_auth=True)
 
 
 def catalog() -> list[dict]:
@@ -1417,3 +1446,6 @@ async def _con_web_close(bot, a):
     if closed:
         await _con_notify(bot, a["_who"], "⏹ ターミナルを閉じた（VPS の画面）")
     return "⏹ ターミナルを閉じました。" if closed else "開いているターミナルはありません。"
+
+
+_harden()   # すべての登録が済んでから（このファイルの最後）

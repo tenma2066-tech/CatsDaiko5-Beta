@@ -2778,7 +2778,7 @@ class OpsRegistry(unittest.TestCase):
         from types import SimpleNamespace
         from unittest.mock import AsyncMock
         self.bot.notify, self.bot.dm = AsyncMock(), AsyncMock()
-        self.bot.cfg = SimpleNamespace(owners={OWNER})
+        self.bot.cfg = SimpleNamespace(owners={OWNER, 7})
         return self.bot
 
     def test_ticket_is_single_use_and_bound(self):
@@ -3113,7 +3113,7 @@ class SpendReservation(unittest.TestCase):
         C.set_pin(self.st, "tn-shop-2026")
         self.secret = C.totp_begin(self.st)
         C.totp_activate(self.st, C.totp_code(self.secret, int(time.time() // 30)))
-        self.bot = SimpleNamespace(settings=self.st, notify=AsyncMock(), dm=AsyncMock(), cfg=SimpleNamespace(owners={OWNER}),
+        self.bot = SimpleNamespace(settings=self.st, notify=AsyncMock(), dm=AsyncMock(), cfg=SimpleNamespace(owners={OWNER, 7}),
                                    refresh_panels=AsyncMock())
 
     def _call(self, name, args):
@@ -3318,7 +3318,7 @@ class LogsKeepNoSecrets(unittest.TestCase):
         C.set_pin(self.st, "tn-shop-2026")
         secret = C.totp_begin(self.st)
         C.totp_activate(self.st, C.totp_code(secret, int(time.time() // 30)))
-        self.bot = SimpleNamespace(settings=self.st, notify=AsyncMock(), dm=AsyncMock(), cfg=SimpleNamespace(owners={OWNER}),
+        self.bot = SimpleNamespace(settings=self.st, notify=AsyncMock(), dm=AsyncMock(), cfg=SimpleNamespace(owners={OWNER, 7}),
                                    refresh_panels=AsyncMock(), request_restart=AsyncMock(return_value=""))
 
     def _said(self):
@@ -3472,7 +3472,7 @@ class ScanPayBinding(unittest.TestCase):
         self.secret = C.totp_begin(self.st)
         C.totp_activate(self.st, C.totp_code(self.secret, int(time.time() // 30)))
         ppops.set_scan(self.st, on=True, dry=False)
-        self.bot = SimpleNamespace(settings=self.st, notify=AsyncMock(), dm=AsyncMock(), cfg=SimpleNamespace(owners={OWNER}),
+        self.bot = SimpleNamespace(settings=self.st, notify=AsyncMock(), dm=AsyncMock(), cfg=SimpleNamespace(owners={OWNER, 7}),
                                    refresh_panels=AsyncMock())
         self.store = {"amount": 1200, "merchant_id": "M1", "merchant_order_id": "MO1", "code": "C", "payment_method_id": "P",
                       "store": "店", "store_id": "", "sticker_id": "", "resolved_url": "https://qr.paypay.ne.jp/AAAAAAA"}

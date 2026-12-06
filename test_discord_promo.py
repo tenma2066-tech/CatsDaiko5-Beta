@@ -241,25 +241,56 @@ class BootOps(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_runs_safe_ops_once_and_skips_money(self):
-        path = os.path.join(self.tmp.name, "boot_ops.json")
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump([{"op": "promo_price", "args": {"yen": "700"}}, {"op": "pp_send", "args": {}}, {"op": "nope"}], f)
+    def _fake(self, path):
         fake = SimpleNamespace(settings=S.Settings(os.path.join(self.tmp.name, "s.json")), cfg=SimpleNamespace(owners={OWNER}),
                                dm=AsyncMock(return_value=True), notify=AsyncMock(return_value=True),
-                               refresh_panels=AsyncMock(return_value=0), BOOT_OPS_FILE=path, BOOT_OPS_MAX=10)
+                               refresh_panels=AsyncMock(return_value=3), BOOT_OPS_FILE=path, BOOT_OPS_MAX=10)
         fake.run_boot_ops = B.FreeBot.run_boot_ops.__get__(fake)
+        return fake
+
+    def _write(self, path, items, mode=0o600):
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(items, f)
+        os.chmod(path, mode)
+
+    def test_runs_safe_ops_once_and_skips_guarded(self):
         from discord_free import opsreg
-        self.assertEqual(opsreg.REG["pp_send"].kind, "money")                   # 送金＝お金の操作
+        path = os.path.join(self.tmp.name, "boot_ops.json")
+        self._write(path, [{"op": "refresh_all", "args": {}},                      # 安全な操作 → 実行
+                           {"op": "promo_price", "args": {"yen": "700"}},          # VPS では二段構えの操作 → 実行しない
+                           {"op": "pp_send", "args": {}},                          # お金 → 実行しない
+                           {"op": "nope"}, "形の悪い1件",                           # 無い操作・形の悪いもの → 飛ばして続ける
+                           {"op": "refresh_all", "args": ["配列"]}])               # 引数の形が悪くても落ちない
+        self.assertEqual(opsreg.REG["pp_send"].kind, "money")
+        self.assertTrue(opsreg.REG["promo_price"].auth_for("vps"))
+        fake = self._fake(path)
         asyncio.run(fake.run_boot_ops())
         self.assertFalse(os.path.exists(path))                                  # 1回きり（実行の前に消す）
-        self.assertEqual(fake.settings.get("promo_price"), 700)                 # 安全な操作は実行した
+        self.assertEqual(fake.refresh_panels.await_count, 2)                    # 安全な操作は2件とも実行した
+        self.assertIsNone(fake.settings.get("promo_price"))                     # 値段は変えていない
         text = fake.dm.await_args.args[1]
-        self.assertIn("✅", text)
-        self.assertEqual(text.count("⏭"), 2)                                    # お金の操作・無い操作は実行しない
+        self.assertEqual((text.count("✅"), text.count("⏭")), (2, 4))
         fake.dm.reset_mock()
         asyncio.run(fake.run_boot_ops())                                        # ファイルが無ければ何もしない
         fake.dm.assert_not_awaited()
+
+    def test_refuses_file_others_can_write(self):
+        path = os.path.join(self.tmp.name, "boot_ops.json")
+        self._write(path, [{"op": "refresh_all", "args": {}}], mode=0o644)      # ほかの人が読める・書ける形
+        fake = self._fake(path)
+        asyncio.run(fake.run_boot_ops())
+        fake.refresh_panels.assert_not_awaited()
+        self.assertIn("権限", fake.dm.await_args.args[1])
+        self.assertFalse(os.path.exists(path))
+
+    def test_broken_json_is_reported(self):
+        path = os.path.join(self.tmp.name, "boot_ops.json")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("{こわれた")
+        os.chmod(path, 0o600)
+        fake = self._fake(path)
+        asyncio.run(fake.run_boot_ops())
+        self.assertIn("壊れて", fake.dm.await_args.args[1])                      # 黙って終わらない
 
 
 class ThroughAppPromo(unittest.TestCase):

@@ -88,8 +88,16 @@ def _msg(body) -> str:
     return re.sub(r"\s+", " ", str(m or ""))[:200]
 
 
-def _check(status: int, body, what: str) -> dict:
+UNSURE_NOTE = "\n⚠️ **結果が分かりません（通っているかもしれません）。「🧾 明細」で確かめてから、やり直してください。**"
+
+
+def _check(status: int, body, what: str, money: bool = False) -> dict:
+    """money＝お金を動かす操作。PayPay がはっきり断った（結果コードつきの応答）とき以外は「結果不明」にする：
+    手前のサーバーの 5xx・JSON でない応答・結果コードの無い応答は、PayPay 側では通っているかもしれない
+    （ここを「失敗」にすると上限の予約が戻り、やり直しで二重に出る）。"""
     rc = _rc(body)
+    if money and status not in (401, 403) and (status >= 500 or not isinstance(body, dict) or not rc):
+        raise OpError(f"{what}の結果を受け取れませんでした（{status}）。" + UNSURE_NOTE, unsure=True)
     if status in (401, 403) or rc in ("S0001", "S0002"):
         raise OpError("PayPay の接続が切れています。管理パネル「🟥 PayPay」→「🔑 PayPayに接続」でつなぎ直してください。")
     if rc == "S4002":
@@ -231,10 +239,11 @@ async def link_create(yen: int, passcode: str = "") -> dict:
     if passcode:
         body["passcode"] = str(passcode)
     status, res = await _post(LINK_CREATE, P, body, money=True)
-    p = _check(status, res, "送金リンクの作成")
+    p = _check(status, res, "送金リンクの作成", money=True)
     link = p.get("link")
-    if not isinstance(link, str) or "paypay" not in link:
-        raise OpError("送金リンクを作ったはずですが、リンクが返ってきませんでした。PayPay の取引一覧を確かめてください。")
+    if not isinstance(link, str) or "paypay" not in link:   # 成功の応答なのにリンクが無い＝お金は保留に入っているかもしれない
+        raise OpError("送金リンクを作ったはずですが、リンクが返ってきませんでした。PayPay の取引一覧を確かめてください。" + UNSURE_NOTE,
+                      unsure=True)
     return {"link": link, "order_id": str(p.get("orderId") or "")}
 
 
@@ -363,7 +372,7 @@ async def send_money(external_id: str, yen: int, ack: bool = False) -> dict:
     if _rc(res) == "S4002" and not ack:   # リスク確認（踏んで進める余地あり）。まだ送っていない
         raise HalfSheetError("PayPay が安全のため確認を求めています（リスク確認／risk NG）。この送金はまだ成立していません。",
                              detail="\nPayPay の表示：" + (_msg(res) or "リスクの確認"), can_agree=True, raw=res)
-    p = _check(status, res, "送金")   # ack 済みでも S4002 なら、ここで『止めました』（PayPay がはっきり断った）
+    p = _check(status, res, "送金", money=True)   # ack 済みでも S4002 なら、ここで『止めました』（PayPay がはっきり断った）
     return {"order_id": str(p.get("orderId") or "")}
 
 
@@ -390,7 +399,7 @@ async def payout(method_id: str, yen: int, sender_name: str = "") -> dict:
     body = {"amount": int(yen), "payoutMethodId": method_id, "requestId": str(uuid.uuid4()),
             "agreeSimilarTransactionFlag": False, "senderName": sender_name}
     status, res = await _post(PAYOUT, P, body, money=True)
-    _check(status, res, "出金")
+    _check(status, res, "出金", money=True)
     return {"ok": True}
 
 
@@ -786,7 +795,7 @@ async def scan_pay(info: dict, agree: bool = False) -> dict:
                 f"PayPay が支払いを断りました（S9999{'・' + d['code'] if d['code'] else ''}）。支払いは成立していません。")
         raise HalfSheetError(head,
                              detail=detail, can_agree=d["can_agree"] and not agree, raw=res)
-    p = _check(status, res, "支払い")
+    p = _check(status, res, "支払い", money=True)
     pi = p.get("paymentInfo") or {}
     oi = pi.get("orderInfo") or {}
     pd = pi.get("participantDetails") or {}

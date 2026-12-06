@@ -22,6 +22,7 @@ import discord
 PRICE_MAX = 100000
 FILE_MAX = 10 * 1024 * 1024        # Discord でボットが送れるファイルの大きさ（これより大きいものはリンクで）
 ITEMS_MAX = 25                     # 選ぶメニューに出せる数
+PURCHASES_MAX = 20000              # 買った人の控えを残す数
 COLOR = 0x1ABC9C
 _URL = re.compile(r"https://[^\s<>]{4,400}")
 _SAFE = re.compile(r"[^0-9A-Za-z._\-ぁ-んァ-ヶー一-龥]+")
@@ -53,13 +54,14 @@ def check_item(name: str, price: str, link: str, has_file: bool) -> tuple[str, i
 
 
 class Store:
-    """items：id → {id, name, price, desc, kind(file|link), file, filename, size, link, active, sold, ts}／delivered：注文番号の控え。"""
+    """items：id → {id, name, price, desc, kind(file|link), file, filename, size, link, active, sold, ts}／
+    purchases：注文番号 → {uid, iid, ts}（買った人の控え。お店の注文の記録は7日で消えるので、受け取り直しはこちらで確かめる）。"""
 
     def __init__(self, path: str | None):
         self.path = path
         self.dir = os.path.join(os.path.dirname(path), "vend") if path else None
         self._lock = threading.RLock()
-        self._d: dict = {"items": {}, "delivered": []}
+        self._d: dict = {"items": {}, "delivered": [], "purchases": {}}
         if path:
             try:
                 with open(path, encoding="utf-8") as f:
@@ -69,6 +71,8 @@ class Store:
                         self._d["items"] = raw["items"]
                     if isinstance(raw.get("delivered"), list):
                         self._d["delivered"] = raw["delivered"]
+                    if isinstance(raw.get("purchases"), dict):
+                        self._d["purchases"] = raw["purchases"]
             except (OSError, ValueError):
                 pass
 
@@ -126,24 +130,43 @@ class Store:
             self._save()
             return dict(v)
 
-    def mark_delivered(self, order_id: str, iid: str) -> bool:
-        """この注文を初めて渡すなら True（売れた数を1つ増やす）。2回目以降（DM の受け取り直しなど）は False。"""
+    def mark_delivered(self, order_id: str, iid: str, uid: int | None = None) -> bool:
+        """この注文を初めて渡すなら True（売れた数を1つ増やし、買った人を控える）。2回目以降（受け取り直しなど）は False。"""
         with self._lock:
-            if order_id in self._d["delivered"]:
+            if order_id in self._d["purchases"] or order_id in self._d["delivered"]:
+                p = self._d["purchases"].get(order_id)
+                if p is not None and not p.get("uid") and uid:   # 相手があとから分かった
+                    p["uid"] = int(uid)
+                    self._save()
                 return False
-            self._d["delivered"] = (self._d["delivered"] + [order_id])[-5000:]
+            self._d["purchases"][order_id] = {"uid": int(uid or 0), "iid": str(iid), "ts": time.time()}
+            if len(self._d["purchases"]) > PURCHASES_MAX:
+                for k, _v in sorted(self._d["purchases"].items(), key=lambda kv: float(kv[1].get("ts") or 0))[:len(self._d["purchases"]) - PURCHASES_MAX]:
+                    self._d["purchases"].pop(k, None)
             v = self._d["items"].get(str(iid))
             if v is not None:
                 v["sold"] = int(v.get("sold") or 0) + 1
             self._save()
             return True
 
+    def purchase(self, order_id: str) -> dict | None:
+        with self._lock:
+            p = self._d["purchases"].get(str(order_id))
+            return dict(p) if p else None
+
     def read(self, item: dict) -> bytes | None:
-        try:
-            with open(item.get("file") or "", "rb") as f:
-                return f.read()
-        except OSError:
-            return None
+        """商品のファイル。覚えている場所に無ければ、データ用フォルダの決まった場所（vend/<商品ID>/<ファイル名>）も見る
+        （データを別の場所に移しても読めるように）。"""
+        paths = [item.get("file") or ""]
+        if self.dir and item.get("id") and item.get("filename"):
+            paths.append(os.path.join(self.dir, str(item["id"]), safe_filename(item["filename"])))
+        for path in paths:
+            try:
+                with open(path, "rb") as f:
+                    return f.read()
+            except OSError:
+                continue
+        return None
 
 
 # ---------------------------------------------------------------- 文

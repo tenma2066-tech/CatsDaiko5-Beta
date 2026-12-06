@@ -1464,6 +1464,7 @@ class FreeBot(discord.Client):
         self._review_fails: dict[str, int] = {}
         self._review_rejects: dict[str, int] = {}
         self.login_guard = watch.LoginGuard()
+        self._psp_missing: set[str] = set()   # 「入金済みなのに在庫が無い」を知らせた注文（同じ注文で何度も知らせない）
         self._psp_announced: set[str] = set(self.settings.get("psp_announced") or [])   # プロスピの受付を二重に知らせない
         self._seen: dict[str, str] | None = None     # 見張り：注文 → 前に見た状態（None＝まだ一度も見ていない）
         self._alerted: dict[str, float] = {}          # 同じ異常を何度も知らせない（種類 → 最後に知らせた時刻）
@@ -1744,7 +1745,7 @@ class FreeBot(discord.Client):
         log.warning("discord free bot ready as %s（管理者 %d人）", self.user, len(self.cfg.owners))
         if not self._refreshed:
             self._refreshed = True
-            for step in (self.refresh_panels, self.after_restart, self.resume_watches, self.run_boot_ops,
+            for step in (self.refresh_panels, self.after_restart, self.resume_watches, self.psp_tidy, self.run_boot_ops,
                          self.open_bots_on_boot):   # ここで失敗しても、見張り・VPS との連絡は必ず始める
                 try:
                     await step()
@@ -2329,30 +2330,53 @@ class FreeBot(discord.Client):
     async def run_boot_ops(self) -> None:
         """起動時：Mac に置かれた「起動したら1回だけ実行する管理の操作」（boot_ops.json）を、台帳を通して実行する。
         オーナーは Mac を触れないので、Claude が CLI から管理の操作（例：認証を任意にする・パネルを用意する）を頼むための口。
-        お金・遠隔操作など二段構えの要る操作は実行しない。ファイルは実行の前に消す（失敗をくり返さない）。結果はオーナーに DM。"""
+        実行しないもの：お金・遠隔操作（二段構えの操作）と、VPS から呼ぶと二段構えが要る操作（入金済みにする・無料クーポン・
+        料金・全員への通知・管理パネルの閲覧許可など）。ファイルは、この Mac のユーザー本人のもので、ほかの人が書けない
+        （権限600）ときだけ読む。実行の前に消す（失敗をくり返さない）。結果はオーナーに DM。"""
         from discord_free import opsreg
+        path = self.BOOT_OPS_FILE
+        lines: list[str] = []
+        items: list = []
         try:
-            with open(self.BOOT_OPS_FILE, encoding="utf-8") as f:
-                items = json.load(f)
+            st = os.stat(path)
         except FileNotFoundError:
             return
+        except OSError:
+            log.exception("free: boot_ops.json を確かめられません")
+            return
+        try:
+            if st.st_uid != os.getuid() or (st.st_mode & 0o077):
+                lines.append("⏭ boot_ops.json は、持ち主か権限（600）が正しくないので読みませんでした。")
+            else:
+                with open(path, encoding="utf-8") as f:
+                    raw = json.load(f)
+                if isinstance(raw, list):
+                    items = raw
+                else:
+                    lines.append("⏭ boot_ops.json の形が正しくありません（操作の一覧ではない）。")
         except (OSError, ValueError):
             log.exception("free: boot_ops.json を読めません")
-            items = []
+            lines.append("⏭ boot_ops.json を読めませんでした（中身が壊れています）。")
         try:
-            os.remove(self.BOOT_OPS_FILE)
+            os.remove(path)
         except OSError:
             pass
         owner = min(self.cfg.owners) if self.cfg.owners else 0
-        lines = []
-        for it in (items if isinstance(items, list) else [])[:self.BOOT_OPS_MAX]:
-            name = str((it or {}).get("op") or "") if isinstance(it, dict) else ""
+        if len(items) > self.BOOT_OPS_MAX:
+            lines.append(f"⏭ {self.BOOT_OPS_MAX} 件を超えた分は実行しません。")
+        for it in items[:self.BOOT_OPS_MAX]:
+            name = str(it.get("op") or "") if isinstance(it, dict) else ""
+            args = it.get("args") if isinstance(it, dict) else None
             o = opsreg.REG.get(name)
-            if o is None or o.kind not in ("view", "change") or o.auth_for("boot"):
+            if o is None or o.kind not in ("view", "change") or o.auth_for("vps"):   # 二段構えの要る操作は、ここからは動かさない
                 lines.append(f"⏭ {name or '?'}：起動時には実行しない操作です")
                 continue
-            r = await opsreg.call(self, name, dict(it.get("args") or {}), who=owner, via="boot")
-            lines.append(("✅ " if r["ok"] else "⚠️ ") + f"{r['title']}：{str(r['text'])[:400]}")
+            try:
+                r = await opsreg.call(self, name, args if isinstance(args, dict) else {}, who=owner, via="boot")
+                lines.append(("✅ " if r["ok"] else "⚠️ ") + f"{r['title']}：{str(r['text'])[:400]}")
+            except Exception as exc:  # noqa: BLE001  1件の失敗で、残りを止めない
+                log.exception("free: boot_ops %s failed", name)
+                lines.append(f"⚠️ {name}：うまくいきませんでした（{type(exc).__name__}）")
         if lines:
             text = "🛠 **起動時の操作を実行しました**\n" + "\n".join(lines)
             log.warning("free: boot_ops %d 件", len(lines))
@@ -2395,6 +2419,12 @@ class FreeBot(discord.Client):
             log.exception("free: subadmin failed")
             return f"⚠️ うまくいきませんでした（{exc.status}）。少し待ってからもう一度どうぞ。"
         return "することを選んでください。"
+
+    async def psp_tidy(self) -> None:
+        """起動時：払われなかった注文の引き継ぎ情報を消す（預かりっぱなしにしない）。"""
+        n = await asyncio.to_thread(self.psp_creds.purge_unpaid)
+        if n:
+            log.warning("free: 払われなかったプロスピ注文の引き継ぎ情報を %d 件消しました", n)
 
     async def resume_watches(self) -> None:
         """起動時：すでに実行中のジョブ（再起動前から走っているもの・後から入金が分かったもの）にも
@@ -2947,7 +2977,7 @@ class FreeBot(discord.Client):
             return await interaction.followup.send("いまはお支払いを受け付けていません。少し時間をおいてお試しください。", ephemeral=True)
         self.free.remember(uid)
         ref = "pspacct" + secrets.token_urlsafe(10)
-        item = await asyncio.to_thread(self.psp_stock.reserve, item_id, ref)
+        item = await asyncio.to_thread(self.psp_stock.reserve, item_id, ref, uid)   # 同じ人の前の予約は在庫に戻す
         if not item:
             return await interaction.followup.send("⚠️ そのアカウントは、ちょうど他の方に売れたようです。もう一度選び直してください。", ephemeral=True)
         free = self.free.unlimited(uid)   # 管理者（オーナー）はタダ
@@ -2972,15 +3002,33 @@ class FreeBot(discord.Client):
         """支払い済み：予約していた在庫を本人に渡す。sell は1回だけ成功するので二重に渡らない。"""
         ref = res.get("ref", "")
         cred = await asyncio.to_thread(self.psp_stock.sell, ref)
-        if cred is None:   # もう渡し済み
+        first = cred is not None
+        if cred is None:   # もう渡し済み → 引き継ぎ情報は残してあるので、本人には見せ直せる
+            cred = await asyncio.to_thread(self.psp_stock.sold_cred, ref)
+        if cred is None:   # 渡せる在庫が無い（予約が切れたあと、ほかの人に売れた等）。払ってもらっているので、必ず人が対応する
+            msg = ("⚠️ お支払いは確認できましたが、選んだアカウントを確保できませんでした。\n"
+                   "管理者に知らせました。返金または別のアカウントで対応しますので、少しお待ちください（「🎫 お問い合わせ」からもご連絡いただけます）。")
+            if order_id not in self._psp_missing:
+                self._psp_missing.add(order_id)
+                warn = (f"🚨 **リセマラ垢：入金済みなのに渡せる在庫がありません**（注文 `{order_id}`" + (f"・<@{uid}>" if uid else "")
+                        + "）。予約が切れたあとに入金が確定し、その垢はもう売れています。返金するか、別の垢を渡してください。")
+                if not await self.notify(warn):
+                    for o in self.cfg.owners:
+                        await self.dm(int(o), warn)
+                if interaction is None and uid:
+                    await self.dm(uid, msg)
             if interaction is not None:
-                await self._reply(interaction, "✅ お渡し済みです（DM をご確認ください）。", ephemeral=True)
+                await self._reply(interaction, msg, ephemeral=True)
             return
         text = "✅ お支払いを確認しました。\n\n" + psp_mod.acct_result_line({"cred": cred})
-        sent = await self.dm(uid, text) if uid else False
-        if interaction is not None:
-            await self._reply(interaction, text if not sent else "✅ お支払いを確認しました。引き継ぎコードを DM でお送りしました。",
-                              ephemeral=True)
+        sent = await self.dm(uid, text) if (uid and first) else False
+        if interaction is not None:   # その場の本人には、いつでも見せる（DM が届かなかった人が受け取り直せる）
+            await self._reply(interaction, "✅ お支払いを確認しました。引き継ぎコードを DM でお送りしました。" if sent else text, ephemeral=True)
+        if not first:
+            return
+        if not sent and interaction is None:   # あとから入金が分かったが DM が届かない → 本人は「🔄 状況を見る」から受け取れる
+            await self.notify("⚠️ リセマラ垢：DM を送れませんでした" + (f"（<@{uid}>）" if uid else "（相手が分かりません）")
+                              + f"。本人が「🔄 自分の状況」から開けば受け取れます（{psp_mod.SOLD_KEEP // 86400}日のあいだ）。")
         await self.notify(f"🎁 **リセマラ垢が売れました**：{cred.get('rank') or '垢'}" + (f"・<@{uid}>" if uid else ""))
         if uid:
             await self.give_customer_role(uid)
@@ -3088,7 +3136,9 @@ class FreeBot(discord.Client):
         if order_id in self._psp_announced:
             return
         self._psp_announced.add(order_id)
-        self.settings.set("psp_announced", sorted(self._psp_announced)[-1000:])
+        log_ = [x for x in (self.settings.get("psp_announced") or []) if x != order_id] + [order_id]   # 古い順（新しいものを残す）
+        self.settings.set("psp_announced", log_[-1000:])
+        await asyncio.to_thread(self.psp_creds.mark_paid, res.get("ref", ""))   # 入金済み＝作業待ち（片づけの対象から外す）
         if uid and interaction is None:   # あとから入金が分かった → DM で受付を知らせる
             await self.dm(uid, psp_mod.queued_text(product, laps))
         extra = "🤖 エンジン接続済み：自動で代行します。" if psp_mod.engine_on() else "✋ オーナー作業待ち：手作業で代行してください。"
@@ -3583,13 +3633,25 @@ class FreeBot(discord.Client):
             if uid:
                 await self.dm(uid, msg)
             return
-        first = await asyncio.to_thread(self.vend.mark_delivered, order_id, item["id"])
+        first = await asyncio.to_thread(self.vend.mark_delivered, order_id, item["id"], uid)
         text = vend.delivered_text(item)
+        if item.get("kind") == "file" and vend.file_of(self.vend, item) is None:   # ファイルが読めない → 「下のファイル」と言って何も付けない、をしない
+            await self.notify(f"🚨 **自販機：商品のファイルを読めません**（{item['name']}・注文 `{order_id}`" + (f"・<@{uid}>" if uid else "")
+                              + "）。入金は済んでいます。管理パネル「🥤 自販機」で入れ直すか、手で渡してください。")
+            msg = "⚠️ お支払いは確認できましたが、商品のファイルを用意できませんでした。管理者に知らせました。少しお待ちください。"
+            if interaction is not None:
+                return await self._reply(interaction, msg, ephemeral=True)
+            if first and uid:
+                await self.dm(uid, msg)
+            return
         if interaction is not None:
             f = vend.file_of(self.vend, item)
             await self._reply(interaction, text, ephemeral=True, **({"file": f} if f else {}))
-        if first and uid:
-            await self.dm_file(uid, text, vend.file_of(self.vend, item), vend.again_view(order_id))
+        if first:
+            sent = bool(uid) and await self.dm_file(uid, text, vend.file_of(self.vend, item), vend.again_view(order_id))
+            if not sent and interaction is None:   # あとから入金が分かったのに DM が届かない → だれにも渡っていない
+                await self.notify("⚠️ 自販機：DM を送れませんでした" + (f"（<@{uid}>）" if uid else "（相手が分かりません）")
+                                  + f"：{item['name']}・注文 `{order_id}`。本人が「🔄 自分の状況」から開けば受け取れます（7日以内）。")
             await self.notify(f"🥤 **自販機で売れました**：{item['name']}（{int(item['price']):,}円）")
             await self.refresh_panels({"admin_vend"})
 
@@ -3608,11 +3670,16 @@ class FreeBot(discord.Client):
     async def vend_again(self, interaction: discord.Interaction, order_id: str) -> None:
         """「📦 もう一度受け取る」：その注文を払った本人だけに、もう一度渡す。"""
         await interaction.response.defer(ephemeral=True, thinking=True)
-        o = await asyncio.to_thread(self.free.order, order_id)
-        res = (o or {}).get("result") or {}
-        if not o or o.get("product") != "vend" or o.get("state") != "done" or int(o.get("user") or 0) != interaction.user.id:
+        p = await asyncio.to_thread(self.vend.purchase, order_id)   # 買った人の控え（お店の注文の記録は7日で消えるため、こちらで確かめる）
+        if p is not None:
+            ok, iid = int(p.get("uid") or 0) == interaction.user.id, str(p.get("iid") or "")
+        else:   # 控えを持つ前の注文は、お店の注文の記録で確かめる
+            o = await asyncio.to_thread(self.free.order, order_id)
+            ok = bool(o and o.get("product") == "vend" and o.get("state") == "done" and int(o.get("user") or 0) == interaction.user.id)
+            iid = str(((o or {}).get("result") or {}).get("ref") or "")
+        if not ok:
             return await interaction.followup.send("⚠️ この注文の商品は受け取れません（買った本人だけが受け取れます）。", ephemeral=True)
-        item = self.vend.get(str(res.get("ref") or ""))
+        item = self.vend.get(iid)
         if item is None:
             return await interaction.followup.send("⚠️ 商品が見つかりません。「🎫 お問い合わせ」からご連絡ください。", ephemeral=True)
         f = vend.file_of(self.vend, item)

@@ -6055,4 +6055,8 @@ REVIEWS_HTML = _template("reviews.html")   # 実績（星と感想）
 BOX_HTML = _template("box.html")           # 意見・質問箱
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", "10000")))
+    # Discord だけで完結するモード（Mac の本番）は、外から来る口を開けない：ボットは同じプロセスの中から呼び、
+    # ヘルスチェックも 127.0.0.1。0.0.0.0 だと同じ LAN から web のお店・各 API に直接届く（値段を偽った注文・
+    # X-Forwarded-For の細工などの入口になる）。VPS は Caddy 越しなので従来どおり。BIND_HOST で上書きもできる。
+    _host = os.environ.get("BIND_HOST") or ("127.0.0.1" if os.environ.get("DISCORD_FREE_MODE") == "1" else "0.0.0.0")
+    app.run(host=_host, port=int(os.environ.get("PORT", "10000")))

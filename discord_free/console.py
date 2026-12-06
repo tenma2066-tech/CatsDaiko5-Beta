@@ -49,18 +49,25 @@ def set_pin(settings, pin: str) -> str:
     return ""
 
 
-def locked_minutes(settings, now: float | None = None) -> int:
+def fails_key(scope: str = "") -> str:
+    """まちがいの回数を数える場所。VPS から来たまちがいは別に数える（VPS 側でわざとまちがえ続けて、Discord 側の
+    お金の操作・遠隔操作までロックさせる、をできなくする）。"""
+    return "console_fails_vps" if scope == "vps" else "console_fails"
+
+
+def locked_minutes(settings, now: float | None = None, scope: str = "") -> int:
     now = time.time() if now is None else now
-    fails = [t for t in settings.get("console_fails") or [] if now - t < LOCK_FOR]
+    fails = [t for t in settings.get(fails_key(scope)) or [] if now - t < LOCK_FOR]
     if len(fails) < LOCK_AFTER:
         return 0
     return max(1, int((fails[-LOCK_AFTER] + LOCK_FOR - now) // 60) + 1)
 
 
-def check_pin(settings, pin: str, now: float | None = None, reset: bool = True) -> tuple[bool, str]:
+def check_pin(settings, pin: str, now: float | None = None, reset: bool = True, scope: str = "") -> tuple[bool, str]:
     """戻り値 (合っているか, まちがえたときの文)。ロック中は合っていても通さない。"""
     now = time.time() if now is None else now
-    mins = locked_minutes(settings, now)
+    key = fails_key(scope)
+    mins = locked_minutes(settings, now, scope)
     if mins:
         return False, f"暗証番号を続けてまちがえたため、あと約{mins}分は使えません。"
     rec = settings.get("console_pin") or {}
@@ -68,10 +75,10 @@ def check_pin(settings, pin: str, now: float | None = None, reset: bool = True) 
         return False, "先に暗証番号を決めてください（「🔑 暗証番号を決める」）。"
     if hmac.compare_digest(_hash(str(pin or "").strip(), rec["salt"]), rec["hash"]):
         if reset:   # 2段目があるときは、2段目まで通ってから数え直す（暗証番号だけ合っても、6桁のまちがいは消さない）
-            settings.set("console_fails", [])
+            settings.set(key, [])
         return True, ""
-    fails = [t for t in settings.get("console_fails") or [] if now - t < LOCK_FOR] + [now]
-    settings.set("console_fails", fails)
+    fails = [t for t in settings.get(key) or [] if now - t < LOCK_FOR] + [now]
+    settings.set(key, fails)
     left = LOCK_AFTER - len(fails)
     return False, ("暗証番号がちがいます。" + (f"あと{left}回まちがえると1時間ロックします。" if left > 0 else "1時間ロックしました。"))
 
@@ -148,23 +155,27 @@ def totp_off(settings) -> None:
     settings.set("console_totp", {})
 
 
-def check_auth(settings, pin: str, code: str = "", now: float | None = None) -> tuple[bool, str]:
-    """暗証番号（1段目）＋認証コード（2段目。登録しているときだけ）。どちらのまちがいもロックの回数に数える。"""
+def check_auth(settings, pin: str, code: str = "", now: float | None = None, scope: str = "") -> tuple[bool, str]:
+    """暗証番号（1段目）＋認証コード（2段目。登録しているときだけ）。どちらのまちがいもロックの回数に数える。
+    scope="vps"：VPS から来た分は、まちがいの回数を別に数える。"""
     now = time.time() if now is None else now
+    key = fails_key(scope)
     two = totp_on(settings)
-    ok, why = check_pin(settings, pin, now, reset=not two)
+    ok, why = check_pin(settings, pin, now, reset=not two, scope=scope)
     if not ok or not two:
         return ok, why
     rec = settings.get("console_totp") or {}
     c = _match(rec["secret"], code, now, int(rec.get("last", -1)))
     if c is None:
-        fails = [t for t in settings.get("console_fails") or [] if now - t < LOCK_FOR] + [now]
-        settings.set("console_fails", fails)
+        if _match(rec["secret"], code, now, -1) is not None:   # 正しいが、もう使ったコード → まちがいには数えない（続けて操作する人をロックしない）
+            return False, "この認証コード（6桁）は、もう使いました。次のコードに変わるまで（最大30秒）待って、新しい6桁を入れてください。"
+        fails = [t for t in settings.get(key) or [] if now - t < LOCK_FOR] + [now]
+        settings.set(key, fails)
         left = LOCK_AFTER - len(fails)
         return False, ("認証コード（iPhone の6桁）がちがうか、もう使ったコードです。"
                        + (f"あと{left}回まちがえると1時間ロックします。" if left > 0 else "1時間ロックしました。"))
     settings.set("console_totp", {**rec, "last": c})   # 同じコードはもう使えない
-    settings.set("console_fails", [])
+    settings.set(key, [])
     return True, ""
 
 

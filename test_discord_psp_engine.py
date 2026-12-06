@@ -158,6 +158,7 @@ class AutoRunOnPayment(unittest.IsolatedAsyncioTestCase):
         bot = SimpleNamespace(
             settings=SimpleNamespace(get=lambda k, d=None: settings.get(k, d), set=lambda k, v: settings.__setitem__(k, v)),
             _psp_announced=set(), dm=AsyncMock(return_value=True), notify=AsyncMock(), cfg=SimpleNamespace(owners={9}),
+            psp_creds=SimpleNamespace(mark_paid=lambda ref: None),   # 入金済みの印（本物は CredStore）
             psp_run_vroad=AsyncMock(return_value="▶️ 始めました（★ランク）"))
         res = {"product": "psp", "product_key": "rank", "laps": 8, "ref": "R9", "energy": False}
         with patch("discord_free.psp.engine_on", return_value=True), patch.object(E, "available", return_value=True):
@@ -170,6 +171,7 @@ class AutoRunOnPayment(unittest.IsolatedAsyncioTestCase):
         bot = SimpleNamespace(
             settings=SimpleNamespace(get=lambda k, d=None: settings.get(k, d), set=lambda k, v: settings.__setitem__(k, v)),
             _psp_announced=set(), dm=AsyncMock(return_value=True), notify=AsyncMock(), cfg=SimpleNamespace(owners={9}),
+            psp_creds=SimpleNamespace(mark_paid=lambda ref: None),   # 入金済みの印（本物は CredStore）
             psp_run_vroad=AsyncMock())
         res = {"product": "psp", "product_key": "rank", "laps": 8, "ref": "R9", "energy": False}
         with patch("discord_free.psp.engine_on", return_value=False), patch.object(E, "available", return_value=True):
