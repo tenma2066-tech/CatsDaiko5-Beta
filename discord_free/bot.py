@@ -33,6 +33,8 @@ from discord_shop.bot import load_config
 log = logging.getLogger("discord_free")
 
 VIEW_TIMEOUT = 900
+PROGRESS_POLL = 5          # ジョブの進み具合を何秒おきに見るか（裏で見張って変化を DM）
+PROGRESS_WATCH_MAX = 3600  # 見張りを続ける最大の秒数（保険。実行自体は止めない）
 DENIED = "この操作は管理者だけができます。"
 BLOCKED_MSG = "現在ご利用いただけません。ご不明な点は「🎫 チケット」から管理者にお問い合わせください。"
 PAID_SOON = "💳 この注文は **{amount:,}円** です。お支払いは**準備中**です（もうすぐ対応します）。"
@@ -938,7 +940,8 @@ class ConfirmView(discord.ui.View):
             return await interaction.edit_original_response(content=f"⚠️ {err}\nメニューや入力を直して、もう一度お試しください。")
         self.bot.active[interaction.user.id] = ("job", job_id)
         self.bot.free_jobs[job_id] = interaction.user.id   # 何も渡せずに終わったら、その日の1回を戻すため
-        await interaction.edit_original_response(content="✅ 受け付けました。下の「🔄 状況を見る」で進み具合を確認できます。",
+        self.bot.watch_job(interaction.user.id, job_id)    # 裏で進み具合を見張って、変わるたびに DM
+        await interaction.edit_original_response(content="✅ 受け付けました。進み具合は DM でお知らせします（下の「🔄 状況を見る」でも見られます）。",
                                                  view=StatusView(self.bot))
 
     @discord.ui.button(label="やめる", style=discord.ButtonStyle.secondary)
@@ -1087,8 +1090,9 @@ async def show_quote(bot: "FreeBot", interaction: discord.Interaction, body: dic
         await asyncio.to_thread(bot.free.forget, uid, replaces)   # 前に作ってあった未払いの注文は使わない
     if q.job:      # 期間チケット・1回無料：0円でそのまま実行
         bot.active[uid] = ("job", q.job)
+        bot.watch_job(uid, q.job)   # 裏で進み具合を見張って、変わるたびに DM
         head = "🎟 クーポンで **0円** になりました。実行を始めます。" if before is not None else "✅ 実行を始めます。"
-        await interaction.followup.send(head + "「🔄 状況を見る」で確認してください。", ephemeral=True, view=StatusView(bot))
+        await interaction.followup.send(head + "進み具合は DM でお知らせします（「🔄 状況を見る」でも見られます）。", ephemeral=True, view=StatusView(bot))
         return False
     if q.prepaid:  # 前の支払いを、今回の内容に充てた（お店の本体が、前の注文の中身を今回の内容に入れ替えてある）
         bot.active[uid] = ("order", q.order)
@@ -1182,7 +1186,9 @@ async def after_pay(bot: "FreeBot", interaction: discord.Interaction, order: str
         return await bot.send_product(interaction, order, data["result"])
     if kind == "done":
         bot.active[uid] = ("job", job) if job else ("order", order)
-        return await interaction.followup.send("✅ お支払いを確認しました。実行を始めます。「🔄 状況を見る」で確認してください。",
+        if job:
+            bot.watch_job(uid, job)   # 裏で進み具合を見張って、変わるたびに DM
+        return await interaction.followup.send("✅ お支払いを確認しました。実行を始めます。進み具合は DM でお知らせします（「🔄 状況を見る」でも見られます）。",
                                                ephemeral=True, view=StatusView(bot))
     if kind == "waiting":
         bot.active[uid] = ("order", order)
@@ -1876,6 +1882,7 @@ class FreeBot(discord.Client):
                     kind, job, _msg, _data = await asyncio.to_thread(self.free.retry, uid, r["order"])
                     if kind == "done" and job:
                         self.active[uid] = ("job", job)
+                        self.watch_job(uid, job)   # 裏で進み具合を見張って、変わるたびに DM
                         auto += 1
                         v = discord.ui.View(timeout=None)
                         v.add_item(status_button())
@@ -2287,6 +2294,70 @@ class FreeBot(discord.Client):
         except discord.HTTPException:
             log.exception("free: notify failed")
             return False
+
+    def watch_job(self, uid: int | None, job_id: str) -> None:
+        """ジョブが始まったら、裏で進み具合を見張って、変わるたびに本人へ DM する（詳しい進捗）。
+        同じジョブは1回だけ。結果そのもの（引き継ぎコード等）は DM せず、完了したら受け取り導線（🔄 状況を見る）を出す。"""
+        if not uid or not job_id:
+            return
+        self._watching = getattr(self, "_watching", set())
+        if job_id in self._watching:
+            return
+        self._watching.add(job_id)
+        self._progress_tasks = getattr(self, "_progress_tasks", {})
+        self._progress_tasks[job_id] = asyncio.create_task(self._watch_job(int(uid), job_id))
+
+    @staticmethod
+    def _progress_key(st: dict) -> tuple:
+        """「進捗が変わったか」を見るための目印（段・ステップ・直近ログ1行）。"""
+        logs = [str(x) for x in (st.get("log") or [])]
+        return (st.get("status"), int(st.get("step") or 0), int(st.get("total") or 0),
+                int(st.get("queue_position") or 0), logs[-1] if logs else "")
+
+    def _progress_text(self, st: dict, done: bool) -> str:
+        """進捗の DM 文。実行中はバー＋直近ログ、完了・失敗はそれぞれの案内（結果の中身は出さない）。"""
+        status = st.get("status")
+        if done and (status == "done" or core.has_delivery(st)):
+            return "✅ 代行が完了しました。「🔄 状況を見る」から結果を受け取ってください。"
+        if done and status == "cancelled":
+            return "🟡 代行を止めました。途中まで受け取れる場合は「🔄 状況を見る」からどうぞ。"
+        if done:
+            return f"❌ 代行できませんでした。\n理由：{str(st.get('error') or '不明')[:300]}\n「🔄 状況を見る」からやり直せます。"
+        step, total = int(st.get("step") or 0), int(st.get("total") or 1)
+        pos = st.get("queue_position")
+        if status == "queued" and pos:
+            return f"⏳ 順番待ち（{pos}番目）。始まったらまたお知らせします。"
+        fill = round(10 * step / max(total, 1))
+        bar = "▰" * fill + "▱" * (10 - fill)
+        logs = [str(x) for x in (st.get("log") or [])][-2:]
+        body = "\n".join(f"> {x[:150]}" for x in logs)
+        return f"⚙️ 代行 進行中 {bar} {step}/{total}\n{body}".rstrip()
+
+    async def _watch_job(self, uid: int, job_id: str) -> None:
+        last = None
+        deadline = time.time() + PROGRESS_WATCH_MAX   # 保険（これを過ぎたら見張りをやめる。実行自体は止めない）
+        try:
+            while time.time() < deadline:
+                await asyncio.sleep(PROGRESS_POLL)
+                st = await asyncio.to_thread(self.free.status, uid, job_id)
+                if st is None:
+                    continue   # まだ出来ていない・一時的に取れない → 次の周回で見る
+                status = st.get("status")
+                done = status in ("done", "cancelled", "error") or core.has_delivery(st)
+                key = self._progress_key(st)
+                if key != last:
+                    last = key
+                    view = StatusView(self) if done else None
+                    await self.dm(uid, self._progress_text(st, done), view)
+                if done:
+                    return
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001  見張りが落ちてもお店は落とさない
+            log.exception("free: watch_job failed (%s)", job_id)
+        finally:
+            getattr(self, "_watching", set()).discard(job_id)
+            getattr(self, "_progress_tasks", {}).pop(job_id, None)
 
     async def alert(self, key: str, text: str, every: float = 6 * 3600) -> None:
         """異常を知らせる（通知チャンネル。無ければ管理者に DM）。同じ種類は every 秒に1回まで。"""
@@ -3642,7 +3713,8 @@ class FreeBot(discord.Client):
         kind, job, msg, _data = await asyncio.to_thread(self.free.retry, uid, order_id)
         if kind == "done" and job:
             self.active[uid] = ("job", job)
-            return await interaction.followup.send("🔁 もう一度実行を始めました（お支払いはそのままです）。「🔄 状況を見る」で確認してください。",
+            self.watch_job(uid, job)   # 裏で進み具合を見張って、変わるたびに DM
+            return await interaction.followup.send("🔁 もう一度実行を始めました（お支払いはそのままです）。進み具合は DM でお知らせします（「🔄 状況を見る」でも見られます）。",
                                                    ephemeral=True, view=StatusView(self))
         if kind == "done":
             self.active[uid] = ("order", order_id)
@@ -3668,6 +3740,7 @@ class FreeBot(discord.Client):
         state = o.get("state")
         if o.get("job") and state == "started":           # 実行に入った → ジョブの状況へ
             self.active[interaction.user.id] = ("job", o["job"])
+            self.watch_job(interaction.user.id, o["job"])   # 見張っていなければ、ここから DM を再開（再起動後など）
             return await self.render_job(interaction, o["job"])
         if state == "done" and isinstance(o.get("result"), dict) and (o["result"].get("coupon") or o["result"].get("product")):
             self.active.pop(interaction.user.id, None)

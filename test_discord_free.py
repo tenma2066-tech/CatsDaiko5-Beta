@@ -4449,6 +4449,58 @@ class ThroughAppPspAcct(ThroughApp):
         self.assertEqual(o["result"], {"product": "psp_acct", "ref": "pspacctfree1", "rank": "S"})
 
 
+class JobProgressDM(unittest.TestCase):
+    """代行ジョブの進み具合を、裏で見張って本人に DM する（変わったときだけ・結果の中身は出さない）。"""
+
+    def test_watch_job_dms_on_change_and_finish(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+
+        from discord_free import bot as B
+        seq = [
+            {"status": "running", "step": 1, "total": 3, "log": ["getting_auth_token"]},
+            {"status": "running", "step": 1, "total": 3, "log": ["getting_auth_token"]},   # 同じ → DM しない
+            {"status": "running", "step": 2, "total": 3, "log": ["uploading_save_file"]},
+            {"status": "done", "step": 3, "total": 3, "result": {"transfer": "SECRET"}},
+        ]
+        it = iter(seq)
+        fake = SimpleNamespace(free=SimpleNamespace(status=lambda u, j: next(it, seq[-1])),
+                               dm=AsyncMock(return_value=True), _watching={"j1"}, _progress_tasks={})
+        fake._progress_key = B.FreeBot._progress_key
+        for name in ("_progress_text", "_watch_job"):
+            setattr(fake, name, getattr(B.FreeBot, name).__get__(fake))
+        with patch.object(B, "PROGRESS_POLL", 0):
+            asyncio.run(fake._watch_job(111, "j1"))
+        texts = [c.args[1] for c in fake.dm.await_args_list]
+        self.assertEqual(len(texts), 3)                              # 進行中(step1)・進行中(step2)・完了 の3回
+        self.assertIn("進行中", texts[0])
+        self.assertIn("完了", texts[-1])
+        self.assertTrue(all("SECRET" not in t for t in texts))       # 結果（引き継ぎコード等）は DM に出さない
+        self.assertIsNotNone(fake.dm.await_args_list[-1].args[2])     # 完了 DM には受け取り導線（🔄 状況を見る）を付ける
+
+    def test_watch_job_is_idempotent(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+
+        from discord_free import bot as B
+
+        async def run():
+            fake = SimpleNamespace(free=SimpleNamespace(status=lambda u, j: {"status": "done", "result": {"x": 1}}),
+                                   dm=AsyncMock(return_value=True))
+            fake._progress_key = B.FreeBot._progress_key
+            for name in ("_progress_text", "_watch_job", "watch_job"):
+                setattr(fake, name, getattr(B.FreeBot, name).__get__(fake))
+            with patch.object(B, "PROGRESS_POLL", 0):
+                fake.watch_job(1, "jA")
+                fake.watch_job(1, "jA")          # 2回目は無視（同じジョブは1本だけ）
+                self.assertEqual(len(fake._progress_tasks), 1)
+                await asyncio.gather(*list(fake._progress_tasks.values()))
+            fake.dm.assert_awaited()             # 完了を DM した
+        asyncio.run(run())
+
+
 class Recruit(unittest.TestCase):
     """📣 管理者募集：内容は自由に設定・応募はオーナーへ・通知は @everyone（確認つき）。"""
 
