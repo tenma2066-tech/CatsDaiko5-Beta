@@ -1406,9 +1406,25 @@ class PspStockModal(discord.ui.Modal, title="リセマラ垢を在庫に追加")
                                                     "password": str(self.password.value)})
 
 
+async def _psp_bulk(ia):
+    await ia.response.send_modal(PspBulkModal())
+
+
+class PspBulkModal(discord.ui.Modal, title="新規垢を量産して在庫へ"):
+    count = discord.ui.TextInput(label="作る数（1〜200）", max_length=3)
+    price = discord.ui.TextInput(label="在庫の値段（円）", max_length=6)
+    rank = discord.ui.TextInput(label="ランク・内容の表示（任意）", required=False, max_length=40,
+                                default="新規（チュートリアル済）")
+    gap = discord.ui.TextInput(label="作成間隔の最小秒（任意・空欄で4）", required=False, max_length=3)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await _run_op(interaction, "psp_bulk", {"count": str(self.count.value), "price": str(self.price.value),
+                                                "rank": str(self.rank.value or ""), "gap": str(self.gap.value or "")})
+
+
 ACTIONS.update({"report": _report, "aicost": _aicost, "kujihist": _kujihist, "safe_restart": _safe_restart,
                 "cancel_restart": _cancel_restart, "force_restart": _force_restart, "psp_wait": _psp_wait,
-                "psp_addstock": _psp_addstock, "psp_stock": _psp_stock})
+                "psp_addstock": _psp_addstock, "psp_stock": _psp_stock, "psp_bulk": _psp_bulk})
 
 
 # ================================================================ 🛟 緊急用（7枚目）：Mac が止まっても、同じボタンが VPS の緊急用ボットで動く
@@ -1566,6 +1582,7 @@ class PspAdminView(discord.ui.View):
         _btn(self, "🎌 作業待ち", "free:adm:psp", "psp_wait", discord.ButtonStyle.primary)
         _btn(self, "📦 在庫", "free:adm:psp:stock", "psp_stock", discord.ButtonStyle.primary)
         _btn(self, "🎁 リセマラ垢を追加", "free:adm:psp:add", "psp_addstock", discord.ButtonStyle.success)
+        _btn(self, "🏭 量産して在庫へ", "free:adm:psp:bulk", "psp_bulk", discord.ButtonStyle.success)
 
 
 TITLES["admin_psp"] = "🎌 プロスピ"

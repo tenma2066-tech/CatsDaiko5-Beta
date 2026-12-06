@@ -1091,6 +1091,23 @@ async def _psp_addstock(bot, a):
     return f"✅ 在庫に追加しました：{a['rank'] or '垢'}（{int(a['price']):,}円）。パネルの「🎁 初期アカウント」からお客さんが買えます。"
 
 
+@op("psp_bulk", "🏭 プロスピ：新規垢を量産して在庫へ", "orders", "change",
+    args=(Arg("count", "作る数（1〜200）", "int", lo=1, hi=200), Arg("price", "在庫の値段（円）", "int", lo=1, hi=1000000),
+          Arg("rank", "ランク・内容の表示（任意）", required=False, max_len=40),
+          Arg("gap", "作成間隔の最小秒（任意・空欄で4）", required=False, max_len=3)),
+    refresh=("psp", "admin_psp"))
+async def _psp_bulk(bot, a):
+    from discord_free import psp as P
+    if int(a["price"]) > P.ACCT_MAX_PRICE:
+        raise Fail(f"値段は 1〜{P.ACCT_MAX_PRICE:,} の数字で入れてください。")
+    try:
+        gap = float(a.get("gap") or 4)
+    except (TypeError, ValueError):
+        gap = 4.0
+    return await bot.psp_bulk_create(int(a["count"]), int(a["price"]),
+                                     rank=(a.get("rank") or "新規（チュートリアル済）"), gap=gap)
+
+
 # ================================================================ PayPay のログイン（電話番号＋パスワード → SMS のリンク）・請求リンクの試し
 def login_state_text(state: str) -> str:
     """ログインの流れのいまの段階を、次にすることと一緒に。"""

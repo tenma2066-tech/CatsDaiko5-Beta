@@ -2806,6 +2806,61 @@ class FreeBot(discord.Client):
         self._psp_tasks[ref] = asyncio.create_task(run())
         return f"▶️ エンジンで Vロード代行を始めました（{label}）。進み具合はお客さんに DM します。「⏹ 止める」で止められます。"
 
+    async def psp_bulk_create(self, count: int, price: int, *, rank: str = "新規（チュートリアル済）",
+                              gap: float = 4.0) -> str:
+        """🏭 プロスピ新規垢を量産して在庫（StockStore）に積む。管理者だけが呼ぶ。
+        エンジンは ~/catsdaiko-host/purosupi/・既定オフ。払い出せた垢は、できた分からそのまま「🎁 初期アカウント」で売れる。
+        引き継ぎ情報（trans_cd＋パスワード）は暗号化して在庫に入る。進み具合はオーナー DM に流す。"""
+        from discord_free import psp as P, psp_engine
+        if not psp_engine.bulk_available():
+            return "⚠️ 量産エンジンが入っていません（~/catsdaiko-host/purosupi/ に account_creator.py / bulk.py）。"
+        if not P.engine_on():
+            return "⚠️ エンジンは既定オフです。有効にするには ~/.catsdaiko5.env に PSP_ENGINE_ON=1 を足して再起動してください（オーナー判断）。"
+        count = max(1, min(200, int(count)))
+        price = max(1, min(P.ACCT_MAX_PRICE, int(price)))
+        gap = max(0.0, min(float(gap), 120.0))
+        interval = (gap, gap * 2 if gap > 0 else 0.0)
+        state = {"ok": 0}
+
+        async def on_progress(i: int, n: int, r: dict):
+            if r.get("ok"):
+                note = f"量産 {r.get('user_name', '')}/{r.get('device_name', '')}".strip()
+                await asyncio.to_thread(self.psp_stock.add, rank, note[:120], price,
+                                        r.get("trans_cd") or "", r.get("trans_password") or "")
+                state["ok"] += 1
+                await self.refresh_panels(("psp", "admin_psp"))
+            if i % 10 == 0 or i == n:
+                for o in self.cfg.owners:
+                    await self.dm(int(o), f"🏭 プロスピ量産中 {i}/{n}（在庫化 {state['ok']}）")
+
+        async def run():
+            try:
+                results = await psp_engine.run_bulk_create(count, interval=interval, on_progress=on_progress)
+            except Exception as exc:  # noqa: BLE001  通信・エンジンの失敗はここで止める（お店は落とさない）
+                log.exception("psp bulk create failed")
+                msg = f"🏭 プロスピ量産 中断：{type(exc).__name__}（在庫化 {state['ok']} 件は残っています）。"
+                await self.notify(msg)
+                for o in self.cfg.owners:
+                    await self.dm(int(o), msg)
+                return
+            ok = sum(1 for r in results if r.get("ok"))
+            fail = len(results) - ok
+            msg = (f"🏭 プロスピ量産 完了：{ok}/{len(results)} 件を在庫に追加（{price:,}円・{rank}）。"
+                   + (f" 失敗 {fail} 件。" if fail else "")
+                   + " パネルの「🎁 初期アカウント」から売れます。")
+            await self.notify(msg)
+            for o in self.cfg.owners:
+                await self.dm(int(o), msg)
+            await self.refresh_panels(("psp", "admin_psp"))
+
+        self._psp_bulk_tasks = getattr(self, "_psp_bulk_tasks", {})
+        import secrets as _secrets
+        jid = _secrets.token_hex(4)
+        self._psp_bulk_tasks[jid] = asyncio.create_task(run())
+        hi = int(gap * 2) if gap > 0 else 0
+        return (f"🏭 量産を始めました：{count} 件（間隔 {int(gap)}〜{hi}秒・在庫価格 {price:,}円・{rank}）。"
+                "できた分からお客さんが買えます。進み具合はオーナー DM に流します。")
+
     async def psp_announce(self, order_id: str, res: dict, uid: int | None, interaction=None) -> None:
         """プロスピの入金を確認したとき（同期の支払い・あとからの入金の両方から呼ぶ。同じ注文は1回だけ）。"""
         product, laps = res.get("product_key", ""), int(res.get("laps") or 0)

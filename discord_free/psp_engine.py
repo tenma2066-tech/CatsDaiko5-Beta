@@ -66,7 +66,7 @@ def status(ref: str) -> dict | None:
         return None
     s = st.stats
     return {"running": bool(st.running), "done": int(getattr(s, "matches_done", 0)),
-            "won": int(getattr(s, "won", 0)), "lost": int(getattr(s, "lost", 0)),
+            "won": int(getattr(s, "matches_won", 0)), "lost": int(getattr(s, "matches_lost", 0)),
             "reason": getattr(s, "stopped_reason", "") or ""}
 
 
@@ -114,5 +114,33 @@ async def run_vroad(ref: str, trans_cd: str, password: str, laps: int, use_energ
         st.running = False
     s = st.stats
     return {"ok": True, "preview": res.get("preview") or {},
-            "stats": {"done": int(getattr(s, "matches_done", 0)), "won": int(getattr(s, "won", 0)),
-                      "lost": int(getattr(s, "lost", 0)), "reason": getattr(s, "stopped_reason", "") or ""}}
+            "stats": {"done": int(getattr(s, "matches_done", 0)), "won": int(getattr(s, "matches_won", 0)),
+                      "lost": int(getattr(s, "matches_lost", 0)), "reason": getattr(s, "stopped_reason", "") or ""}}
+
+
+# ── 量産（新規垢を作って在庫へ）────────────────────────────────────────────
+# Vロード代行とは別のエンジン入口。account_creator.py / bulk.py を使って新規垢を払い出す。
+# 「複製（clone_service）」はここでも使わない。新規作成＝チュートリアル済みの空の垢を作るだけ。
+def bulk_available() -> bool:
+    return (os.path.isfile(os.path.join(ENGINE_DIR, "account_creator.py"))
+            and os.path.isfile(os.path.join(ENGINE_DIR, "bulk.py")))
+
+
+def _load_bulk():
+    """量産エンジン（account_creator）を読み込む。無ければ RuntimeError。"""
+    if not bulk_available():
+        raise RuntimeError("量産エンジンが入っていません（~/catsdaiko-host/purosupi/ に account_creator.py / bulk.py）。")
+    if ENGINE_DIR not in sys.path:
+        sys.path.insert(0, ENGINE_DIR)
+    import account_creator
+    return account_creator
+
+
+async def run_bulk_create(count: int, *, interval=(4.0, 8.0), user_name: str = "プロスピA",
+                          team_id: int = 9, on_progress=None) -> list:
+    """新規垢を count 個、ジッター（interval 秒）付きで払い出す。
+    戻り値は各垢の dict リスト（ok / login_id / trans_cd / trans_password / user_name / device_name / error?）。
+    KONAMI と実際に通信するのはここから先（実機でないと確かめられない）。"""
+    account_creator = _load_bulk()
+    return await account_creator.create_accounts_bulk(
+        int(count), interval=interval, user_name=user_name, team_id=int(team_id), on_progress=on_progress)
