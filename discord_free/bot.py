@@ -27,7 +27,7 @@ from discord import app_commands
 import puni_service
 import tsum_service
 import admin_ops
-from discord_free import admin, aichat, community, core, invite, kuji, mypage, ops, psp as psp_mod, machealth, maclink, promo, qa, records, recruit, shell, subadmin, support, terms, vpslink, watch
+from discord_free import admin, aichat, community, core, invite, kuji, mypage, ops, psp as psp_mod, machealth, maclink, promo, qa, records, recruit, shell, subadmin, support, terms, vend, vpslink, watch
 from discord_shop.bot import load_config
 
 log = logging.getLogger("discord_free")
@@ -1420,7 +1420,7 @@ SETUP_LABELS = {"admin": "🛠 管理パネル（全部まとめて）", "ticket
                 "record": "🏆 代行実績", "news": "📢 お知らせ", "status": "📡 対応状況の表示", "verify": "✅ 認証",
                 "recruit": "📣 管理者募集", "invite": "🤝 招待キャンペーン",
                 "promo_mutual": "🤝 相互宣伝", "promo_paid": "💰 有料宣伝", "promo_ticket": "📩 宣伝のお問い合わせ",
-                "intro": "🙋 自己紹介", "market": "🛍️ 売りたいもの", "wanted": "🔎 買いたいもの", "console": "🖥 Mac の遠隔操作（管理者だけのチャンネルに）"}
+                "intro": "🙋 自己紹介", "market": "🛍️ 売りたいもの", "wanted": "🔎 買いたいもの", "vend": "🥤 ソースコード自販機", "console": "🖥 Mac の遠隔操作（管理者だけのチャンネルに）"}
 
 
 class PanelNotPrivate(Exception):
@@ -1479,6 +1479,7 @@ class FreeBot(discord.Client):
         self.invites = invite.Store(os.path.join(base, "discord_free_invite.json") if base else None)   # 🤝 招待キャンペーン
         self.promos = promo.Store(os.path.join(base, "discord_free_promo.json") if base else None)   # 📣 相互宣伝・有料宣伝
         self.community = community.Store(os.path.join(base, "discord_free_community.json") if base else None)   # 💬 自己紹介・売りたいもの
+        self.vend = vend.Store(os.path.join(base, "discord_free_vend.json") if base else None)   # 🥤 自販機（ファイルは data/vend/）
         self._open_names: set[str] = set()   # いま作っている「書き込めるチャンネル」の名前（自動の書き込み禁止をかけない）
         self._invite_polled = 0.0
 
@@ -1524,13 +1525,13 @@ class FreeBot(discord.Client):
         self.add_view(recruit.RecruitPanel())
         self.add_view(invite.InvitePanel())
         for v in (promo.MutualPanel(), promo.PaidPanel(), promo.PromoTicketPanel(),   # 📣 相互宣伝の3つのパネル
-                  community.IntroPanel(), community.MarketPanel(), community.WantedPanel()):                   # 💬 自己紹介・売りたいもの
+                  community.IntroPanel(), community.MarketPanel(), community.WantedPanel(), vend.VendPanel()):                   # 💬 自己紹介・売りたいもの
             self.add_view(v)
         self.add_view(AIThreadView())
         self.add_view(admin.ConsoleView(False))   # 遠隔操作（開く／閉じる の両方の形）と、コンソールの画面の下のボタン
         self.add_view(admin.ConsoleView(True))
         self.add_view(admin.ScreenView())
-        self.add_dynamic_items(ReviewButton, RetryButton, FixButton, OrderTicketButton, promo.ReviewButton, community.ListingButton)   # 感想・やり直しのボタン（再起動後・時間がたっても押せる）
+        self.add_dynamic_items(ReviewButton, RetryButton, FixButton, OrderTicketButton, promo.ReviewButton, community.ListingButton, vend.AgainButton)   # 感想・やり直しのボタン（再起動後・時間がたっても押せる）
 
         @self.tree.command(name="free-setup", description="無料代行パネルを、いまのチャンネルに置く（管理者だけ）")
         @app_commands.describe(game="このチャンネルで受け付けるゲーム")
@@ -1726,7 +1727,7 @@ class FreeBot(discord.Client):
             if interaction.user.id not in self.cfg.owners:
                 return await interaction.response.send_message(DENIED, ephemeral=True)
             v = kind.value
-            if v in promo.KINDS or v in community.PANEL_KINDS:
+            if v in promo.KINDS or v in community.PANEL_KINDS or v == "vend":
                 return await self.place_panel(interaction, v, SETUP_LABELS[v] + "パネル")
             if v in core.GAMES:
                 return await free_setup.callback(interaction, app_commands.Choice(name=core.GAME_LABELS[v], value=v))
@@ -2271,6 +2272,8 @@ class FreeBot(discord.Client):
                 await self.psp_acct_deliver(r["order"], res, int(r["user"]) if r.get("user") else None)
             if r.get("product") == "promo" and isinstance(res, dict):   # 有料宣伝：あとから入金が分かった
                 await self.promo_paid(r["order"], res, int(r["user"]) if r.get("user") else None)
+            if r.get("product") == "vend" and isinstance(res, dict):    # 自販機：あとから入金が分かった → DM で渡す
+                await self.vend_deliver(r["order"], res, int(r["user"]) if r.get("user") else None)
             if uid and r.get("product") == "kuji" and isinstance(res, dict) and res.get("coupon"):   # 確認待ちのあとに入金が分かった
                 await self.dm(uid, "✅ お支払いを確認しました。\n\n" + kuji.result_line(res))
             if r.get("product") == "kuji" and isinstance(res, dict) and int(res.get("rank") or 9) <= 2:
@@ -2566,6 +2569,8 @@ class FreeBot(discord.Client):
             return community.market_text(), community.MarketPanel()
         if kind == "wanted":
             return community.wanted_text(), community.WantedPanel()
+        if kind == "vend":
+            return vend.panel_text(self.vend.active()), vend.VendPanel()
         if kind == "console":
             return admin.console_panel_text(self), admin.ConsoleView(self.console_live())
         if kind == "verify":
@@ -2813,6 +2818,8 @@ class FreeBot(discord.Client):
             return await self.psp_acct_deliver(order_id, result, interaction.user.id, interaction)
         if result.get("product") == "promo":
             return await self.promo_paid(order_id, result, interaction.user.id, interaction)
+        if result.get("product") == "vend":
+            return await self.vend_deliver(order_id, result, interaction.user.id, interaction)
         text = "✅ お支払いを確認しました。\n\n" + core.result_text({"result": result})
         view = None
         if result.get("product") == "source":
@@ -3482,6 +3489,142 @@ class FreeBot(discord.Client):
             await self.dm(int(o), f"🚩 **出品の通報**：{item['title']}（{item['price']}）\n"
                                   f"出品者：{community.who_text(item)}（<@{item['uid']}>）・通報した人：{community.member_label(interaction.user)}（<@{uid}>）\n{link}\n"
                                   "問題があれば、出品の「🗑 取り下げ」で消せます（管理者も押せます）。")
+
+    # ---- 🥤 自販機（くわしくは vend.py）
+    async def vend_add(self, interaction: discord.Interaction, name: str, price: str, desc: str, link: str, att) -> None:
+        if interaction.user.id not in self.cfg.owners:
+            return await interaction.response.send_message(DENIED, ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        err, yen = vend.check_item(name, price, link, att is not None)
+        if err:
+            return await interaction.followup.send(f"⚠️ {err}", ephemeral=True)
+        if len(self.vend.active()) >= vend.ITEMS_MAX:
+            return await interaction.followup.send(f"⚠️ 並べられるのは {vend.ITEMS_MAX} 件までです。先にどれかを「🗑 外す」してください。", ephemeral=True)
+        data = None
+        if att is not None:
+            if int(getattr(att, "size", 0) or 0) > vend.FILE_MAX:
+                return await interaction.followup.send("⚠️ ファイルが大きすぎます（10MB まで）。大きいものは、置き場所のリンクで入れてください。",
+                                                       ephemeral=True)
+            try:
+                data = await att.read()
+            except discord.HTTPException:
+                return await interaction.followup.send("⚠️ ファイルを受け取れませんでした。もう一度どうぞ。", ephemeral=True)
+        item = await asyncio.to_thread(self.vend.add, name, yen, desc, link, data, getattr(att, "filename", "") if att else "")
+        await self.refresh_panels({"vend", "admin_vend"})
+        await interaction.followup.send(f"✅ 自販機に並べました：{vend.item_line(item)}\nソースコードのパネルに出て、すぐ買えます。", ephemeral=True)
+
+    async def vend_set_price(self, interaction: discord.Interaction, iid: str, price: str) -> None:
+        if interaction.user.id not in self.cfg.owners:
+            return await interaction.response.send_message(DENIED, ephemeral=True)
+        try:
+            yen = int(str(price).replace(",", "").replace("円", "").strip())
+        except ValueError:
+            yen = 0
+        if not 1 <= yen <= vend.PRICE_MAX:
+            return await interaction.response.send_message(f"⚠️ 値段は 1〜{vend.PRICE_MAX:,} 円の数字で入れてください。", ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        item = await asyncio.to_thread(self.vend.update, iid, price=yen)
+        if item is None:
+            return await interaction.followup.send("その商品は見つかりません。", ephemeral=True)
+        await self.refresh_panels({"vend", "admin_vend"})
+        await interaction.followup.send(f"✏️ 値段を変えました：{vend.item_line(item)}", ephemeral=True)
+
+    async def vend_remove(self, interaction: discord.Interaction, iid: str) -> None:
+        if interaction.user.id not in self.cfg.owners:
+            return await interaction.response.send_message(DENIED, ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        item = await asyncio.to_thread(self.vend.update, iid, active=False)   # ファイルは消さない（買った人が受け取り直せるように）
+        if item is None:
+            return await interaction.followup.send("その商品は見つかりません。", ephemeral=True)
+        await self.refresh_panels({"vend", "admin_vend"})
+        await interaction.followup.send(f"🗑 自販機から外しました：{item['name']}（買った人は、これからも受け取れます）", ephemeral=True)
+
+    async def vend_buy(self, interaction: discord.Interaction) -> None:
+        if self.is_blocked(interaction.user.id):
+            return await interaction.response.send_message(BLOCKED_MSG, ephemeral=True)
+        items = self.vend.active()
+        if not items:
+            return await interaction.response.send_message("🈳 いまは並んでいる商品がありません。入荷までお待ちください。", ephemeral=True)
+        await interaction.response.send_message("🥤 買う商品を選んでください。", ephemeral=True,
+                                                view=vend.pick_view(items, "買う商品を選ぶ", self.vend_pick))
+
+    async def vend_pick(self, interaction: discord.Interaction, iid: str) -> None:
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        uid = interaction.user.id
+        item = self.vend.get(iid)
+        if item is None or not item.get("active"):
+            return await interaction.followup.send("⚠️ その商品は、もう並んでいません。選び直してください。", ephemeral=True)
+        free = self.free.unlimited(uid)   # 管理者（オーナー）はタダ
+        if not free and not await asyncio.to_thread(self.free.pay_ready):
+            return await interaction.followup.send("いまはお支払いを受け付けていません。少し時間をおいてお試しください。", ephemeral=True)
+        self.free.remember(uid)
+        s, d, _r = await asyncio.to_thread(self.free.shop._call, uid, "post", "/api/vend/order",
+                                           {"ref": iid, "name": item["name"], "price": int(item["price"]), "admin_free": free})
+        if s != 200 or not d.get("order"):
+            return await interaction.followup.send(f"⚠️ {d.get('error') or '注文を作れませんでした。'}", ephemeral=True)
+        order = str(d["order"])
+        if d.get("admin_free"):   # 管理者タダ：支払いを飛ばして、その場でお渡し
+            kind, job, msg, data = await asyncio.to_thread(self.free.retry, uid, order)
+            return await after_pay(self, interaction, order, 0, None, kind, job, msg, data, "")
+        amount = int(d.get("amount") or 0)
+        await interaction.followup.send(
+            f"🥤 **{item['name']}**：**{amount:,}円**\n"
+            + pay_steps(self.free, amount, "入金を確認したら、すぐにお渡しします（DM にも届きます）。"),
+            ephemeral=True, view=PayView(self, order, amount))
+
+    async def vend_deliver(self, order_id: str, res: dict, uid: int | None, interaction=None) -> None:
+        """入金を確認した自販機の注文：ファイル（またはリンク）を本人にだけ渡し、初めてのときは DM にも送る。"""
+        item = self.vend.get(str(res.get("ref") or ""))
+        if item is None:
+            msg = "⚠️ 商品が見つかりませんでした。お手数ですが「🎫 お問い合わせ」から注文番号を添えてご連絡ください。"
+            await self.notify(f"⚠️ 自販機：お渡しする商品が見つかりません（注文 {order_id}）")
+            if interaction is not None:
+                return await self._reply(interaction, msg, ephemeral=True)
+            if uid:
+                await self.dm(uid, msg)
+            return
+        first = await asyncio.to_thread(self.vend.mark_delivered, order_id, item["id"])
+        text = vend.delivered_text(item)
+        if interaction is not None:
+            f = vend.file_of(self.vend, item)
+            await self._reply(interaction, text, ephemeral=True, **({"file": f} if f else {}))
+        if first and uid:
+            await self.dm_file(uid, text, vend.file_of(self.vend, item), vend.again_view(order_id))
+            await self.notify(f"🥤 **自販機で売れました**：{item['name']}（{int(item['price']):,}円）")
+            await self.refresh_panels({"admin_vend"})
+
+    async def dm_file(self, uid: int, text: str, file, view=None) -> bool:
+        """ファイルつきの DM（DM を閉じている人には送れない → False）。"""
+        try:
+            user = self.get_user(int(uid)) or await self.fetch_user(int(uid))
+            kw = {"view": view} if view else {}
+            if file is not None:
+                kw["file"] = file
+            await user.send(text[:1900], **kw)
+            return True
+        except discord.HTTPException:
+            return False
+
+    async def vend_again(self, interaction: discord.Interaction, order_id: str) -> None:
+        """「📦 もう一度受け取る」：その注文を払った本人だけに、もう一度渡す。"""
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        o = await asyncio.to_thread(self.free.order, order_id)
+        res = (o or {}).get("result") or {}
+        if not o or o.get("product") != "vend" or o.get("state") != "done" or int(o.get("user") or 0) != interaction.user.id:
+            return await interaction.followup.send("⚠️ この注文の商品は受け取れません（買った本人だけが受け取れます）。", ephemeral=True)
+        item = self.vend.get(str(res.get("ref") or ""))
+        if item is None:
+            return await interaction.followup.send("⚠️ 商品が見つかりません。「🎫 お問い合わせ」からご連絡ください。", ephemeral=True)
+        f = vend.file_of(self.vend, item)
+        await interaction.followup.send(vend.delivered_text(item), ephemeral=True, **({"file": f} if f else {}))
+
+    async def vend_install(self, guild, channel_id: int) -> str:
+        """🥤 自販機のパネルを、指定のチャンネル（💻 ソースコード）に置く（もうあれば最新に）。"""
+        ch = guild.get_channel(int(channel_id)) if guild is not None else None
+        if ch is None:
+            raise ValueError("そのチャンネルが見つかりません。")
+        state = await self._place(ch, "vend")
+        return f"🥤 自販機のパネルを <#{ch.id}> に{'置きました' if state == 'placed' else '最新にしました'}。管理パネル「🥤 自販機」から商品を並べてください。"
 
     # ---- 🎰 TNくじ（くわしくは kuji.py。引くのはお店が入金を確認したとき）
     async def kuji_buy(self, interaction: discord.Interaction):

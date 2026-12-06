@@ -473,6 +473,20 @@ async def _names_refresh(bot, a):
     return await bot.names_refresh(await _guild(bot))
 
 
+@op("vend_install", "🥤 自販機のパネルを置く", "server", "change",
+    args=(Arg("channel", "置くチャンネルの ID", max_len=25),), refresh=("admin_vend",))
+async def _vend_install(bot, a):
+    if not str(a["channel"]).isdigit():
+        raise Fail("チャンネルの ID は数字で入れてください。")
+    return await bot.vend_install(await _guild(bot), int(a["channel"]))
+
+
+@op("vend_list", "🥤 自販機の中身", "orders", "view")
+async def _vend_list(bot, a):
+    from discord_free import vend
+    return vend.admin_text(bot.vend.all())
+
+
 @op("promo_price", "💰 有料宣伝の値段", "server", "change",
     args=(Arg("yen", "値段（円）", "int", lo=1, hi=50000),), refresh=("promo_paid",))
 async def _promo_price(bot, a):

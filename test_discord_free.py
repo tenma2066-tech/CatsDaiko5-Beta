@@ -520,6 +520,8 @@ class StatusAndAdmin(unittest.TestCase):
             fake.free.store = SimpleNamespace(users_today=lambda: [])
             from discord_free import psp as P
             fake.psp_creds, fake.psp_stock = P.CredStore(None), P.StockStore(None)
+            from discord_free import vend as V
+            fake.vend = V.Store(None)                                                   # 🥤 自販機の中身
             ids, total = set(), 0
             for kind in core.ADMIN_KINDS:
                 text, view = await B.FreeBot.panel_content(fake, kind)

@@ -63,6 +63,12 @@ def section_text(kind: str, bot) -> str:
                 + f"🎌 作業待ち：**{bot.psp_creds.count()}件**　／　{first}")
     if kind == "admin_emergency":
         return head + EMERGENCY_TEXT
+    if kind == "admin_vend":
+        items = bot.vend.all()
+        on = sum(1 for v in items if v.get("active"))
+        sold = sum(int(v.get("sold") or 0) for v in items)
+        return (head + "💻 ソースコードの自販機に並べる商品（ファイルかリンク）と値段。並べるとすぐパネルに出て買えます。\n"
+                + f"🟢 並んでいる：**{on}件**　／　売れた数（合計）：**{sold}**")
     if kind == "admin_prices":
         return head + "料金・セール・最低購入額・割引・無料のルールを変える（変えたらパネルの表示も自動で変わる）。\n" + money_summary()
     key, ts = bot.support_status()
@@ -1587,6 +1593,54 @@ class PspAdminView(discord.ui.View):
 
 TITLES["admin_psp"] = "🎌 プロスピ"
 VIEWS["admin_psp"] = PspAdminView
+
+
+# ================================================================ 🥤 自販機（ソースコードなどを並べて売る。くわしくは vend.py）
+class VendAdminView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+        _btn(self, "➕ 商品を追加", "free:adm:vend:add", "vend_add", discord.ButtonStyle.success)
+        _btn(self, "📋 中身", "free:adm:vend:list", "vend_list", discord.ButtonStyle.primary)
+        _btn(self, "✏️ 値段を変える", "free:adm:vend:price", "vend_price")
+        _btn(self, "🗑 外す", "free:adm:vend:del", "vend_del", discord.ButtonStyle.danger)
+
+
+async def _vend_add(ia):
+    from discord_free import vend
+    await ia.response.send_modal(vend.AddModal())
+
+
+async def _vend_list(ia):
+    from discord_free import vend
+    await _send(ia, vend.admin_text(ia.client.vend.all()), title="🥤 自販機の中身")
+
+
+async def _vend_price(ia):
+    from discord_free import vend
+    items = ia.client.vend.active()
+    if not items:
+        return await _send(ia, "🈳 並んでいる商品がありません。")
+
+    async def pick(i2, iid):
+        await i2.response.send_modal(vend.PriceModal(iid))
+    await _send(ia, "値段を変える商品を選んでください。", view=vend.pick_view(items, "値段を変える商品", pick))
+
+
+async def _vend_del(ia):
+    from discord_free import vend
+    items = ia.client.vend.active()
+    if not items:
+        return await _send(ia, "🈳 並んでいる商品がありません。")
+
+    async def pick(i2, iid):
+        await i2.client.vend_remove(i2, iid)
+    await _send(ia, "自販機から外す商品を選んでください（買った人は、外したあとも受け取れます）。",
+                view=vend.pick_view(items, "外す商品", pick))
+
+
+TITLES["admin_vend"] = "🥤 自販機"
+VIEWS["admin_vend"] = VendAdminView
+ACTIONS.update({"vend_add": _vend_add, "vend_list": _vend_list, "vend_price": _vend_price, "vend_del": _vend_del})
 TITLES["admin_emergency"] = "🛟 緊急用"
 VIEWS["admin_emergency"] = EmergencyView
 ACTIONS.update({"emg_status": _emg_status, "emg_notice": _news_add, "emg_red": _status("closed"), "emg_tickets": _tickets,
