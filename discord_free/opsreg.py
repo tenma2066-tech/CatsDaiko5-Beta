@@ -458,6 +458,11 @@ async def _promo_install(bot, a):
     return await bot.promo_install(await _guild(bot))
 
 
+@op("community_install", "💬 コミュニティ（雑談・自己紹介・売りたいもの・スクショ）を用意", "server", "change")
+async def _community_install(bot, a):
+    return await bot.community_install(await _guild(bot))
+
+
 @op("promo_price", "💰 有料宣伝の値段", "server", "change",
     args=(Arg("yen", "値段（円）", "int", lo=1, hi=50000),), refresh=("promo_paid",))
 async def _promo_price(bot, a):

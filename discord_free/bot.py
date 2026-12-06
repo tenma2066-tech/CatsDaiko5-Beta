@@ -27,7 +27,7 @@ from discord import app_commands
 import puni_service
 import tsum_service
 import admin_ops
-from discord_free import admin, aichat, core, invite, kuji, mypage, ops, psp as psp_mod, machealth, maclink, promo, qa, records, recruit, shell, subadmin, support, terms, vpslink, watch
+from discord_free import admin, aichat, community, core, invite, kuji, mypage, ops, psp as psp_mod, machealth, maclink, promo, qa, records, recruit, shell, subadmin, support, terms, vpslink, watch
 from discord_shop.bot import load_config
 
 log = logging.getLogger("discord_free")
@@ -1419,7 +1419,8 @@ SETUP_LABELS = {"admin": "🛠 管理パネル（全部まとめて）", "ticket
                 "ai": "💬 AIに相談（有料）", "shop": "🛒 購入（チケット・支援）", "kuji": "🎰 TNくじ", "psp": "🎌 プロスピ代行",
                 "record": "🏆 代行実績", "news": "📢 お知らせ", "status": "📡 対応状況の表示", "verify": "✅ 認証",
                 "recruit": "📣 管理者募集", "invite": "🤝 招待キャンペーン",
-                "promo_mutual": "🤝 相互宣伝", "promo_paid": "💰 有料宣伝", "promo_ticket": "📩 宣伝のお問い合わせ", "console": "🖥 Mac の遠隔操作（管理者だけのチャンネルに）"}
+                "promo_mutual": "🤝 相互宣伝", "promo_paid": "💰 有料宣伝", "promo_ticket": "📩 宣伝のお問い合わせ",
+                "intro": "🙋 自己紹介", "market": "🛍️ 売りたいもの", "console": "🖥 Mac の遠隔操作（管理者だけのチャンネルに）"}
 
 
 class PanelNotPrivate(Exception):
@@ -1477,6 +1478,8 @@ class FreeBot(discord.Client):
         self.wallet = mypage.Wallet(os.path.join(base, "discord_free_wallet.json") if base else None)   # 見つけたクーポン（👤 マイページ）
         self.invites = invite.Store(os.path.join(base, "discord_free_invite.json") if base else None)   # 🤝 招待キャンペーン
         self.promos = promo.Store(os.path.join(base, "discord_free_promo.json") if base else None)   # 📣 相互宣伝・有料宣伝
+        self.community = community.Store(os.path.join(base, "discord_free_community.json") if base else None)   # 💬 自己紹介・売りたいもの
+        self._open_names: set[str] = set()   # いま作っている「書き込めるチャンネル」の名前（自動の書き込み禁止をかけない）
         self._invite_polled = 0.0
 
     def import_private_seed(self) -> int:
@@ -1520,13 +1523,14 @@ class FreeBot(discord.Client):
         self.add_view(PspPanel())   # 周回メニュー（プルダウン）を再起動後も押せるように
         self.add_view(recruit.RecruitPanel())
         self.add_view(invite.InvitePanel())
-        for v in (promo.MutualPanel(), promo.PaidPanel(), promo.PromoTicketPanel()):   # 📣 相互宣伝の3つのパネル
+        for v in (promo.MutualPanel(), promo.PaidPanel(), promo.PromoTicketPanel(),   # 📣 相互宣伝の3つのパネル
+                  community.IntroPanel(), community.MarketPanel()):                   # 💬 自己紹介・売りたいもの
             self.add_view(v)
         self.add_view(AIThreadView())
         self.add_view(admin.ConsoleView(False))   # 遠隔操作（開く／閉じる の両方の形）と、コンソールの画面の下のボタン
         self.add_view(admin.ConsoleView(True))
         self.add_view(admin.ScreenView())
-        self.add_dynamic_items(ReviewButton, RetryButton, FixButton, OrderTicketButton, promo.ReviewButton)   # 感想・やり直しのボタン（再起動後・時間がたっても押せる）
+        self.add_dynamic_items(ReviewButton, RetryButton, FixButton, OrderTicketButton, promo.ReviewButton, community.ListingButton)   # 感想・やり直しのボタン（再起動後・時間がたっても押せる）
 
         @self.tree.command(name="free-setup", description="無料代行パネルを、いまのチャンネルに置く（管理者だけ）")
         @app_commands.describe(game="このチャンネルで受け付けるゲーム")
@@ -1722,7 +1726,7 @@ class FreeBot(discord.Client):
             if interaction.user.id not in self.cfg.owners:
                 return await interaction.response.send_message(DENIED, ephemeral=True)
             v = kind.value
-            if v in promo.KINDS:
+            if v in promo.KINDS or v in community.PANEL_KINDS:
                 return await self.place_panel(interaction, v, SETUP_LABELS[v] + "パネル")
             if v in core.GAMES:
                 return await free_setup.callback(interaction, app_commands.Choice(name=core.GAME_LABELS[v], value=v))
@@ -2556,6 +2560,10 @@ class FreeBot(discord.Client):
             return promo.paid_text(promo.price(self.settings)), promo.PaidPanel()
         if kind == "promo_ticket":
             return promo.ticket_text(), promo.PromoTicketPanel()
+        if kind == "intro":
+            return community.intro_text(), community.IntroPanel()
+        if kind == "market":
+            return community.market_text(), community.MarketPanel()
         if kind == "console":
             return admin.console_panel_text(self), admin.ConsoleView(self.console_live())
         if kind == "verify":
@@ -3256,6 +3264,130 @@ class FreeBot(discord.Client):
         return ("📣 相互宣伝のカテゴリを用意しました" + (f"（新しく作ったもの：{'・'.join(made)}）" if made else "（もうあったので、パネルを最新にしました）")
                 + "\n" + "\n".join(f"・<#{ids[k]}>" for k, _n in promo.CHANNELS))
 
+    # ---- 💬 コミュニティ（雑談・自己紹介・売りたいもの・スクショ。くわしくは community.py）
+    def open_channel_ids(self) -> set[int]:
+        """書き込めるチャンネル（お店の「公開チャンネルは書き込み禁止」の例外）。"""
+        return {int(x) for x in (self.settings.get("open_channels") or [])}
+
+    @staticmethod
+    async def _open_channel(ch) -> None:
+        """@everyone に、書き込み・画像・リアクションを許す（ほかの設定はそのまま）。"""
+        role = ch.guild.default_role
+        ow = ch.overwrites_for(role)
+        ow.update(send_messages=True, attach_files=True, embed_links=True, add_reactions=True, read_message_history=True,
+                  send_messages_in_threads=True)
+        await ch.set_permissions(role, overwrite=ow, reason="TN SHOP: 雑談などは書き込みOK")
+
+    async def community_install(self, guild) -> str:
+        """💬 コミュニティのカテゴリと4つのチャンネルを用意する（もうあれば、それを使う＝何度やっても同じ）。"""
+        ids = dict(self.settings.get("community_channels") or {})
+        cat = (guild.get_channel(int(ids.get("category") or 0))
+               or discord.utils.get(guild.categories, name=community.CATEGORY_NAME))
+        made = []
+        if cat is None:
+            cat = await guild.create_category(community.CATEGORY_NAME, reason="TN SHOP: コミュニティ")
+            made.append(community.CATEGORY_NAME)
+            after = (next((c for c in guild.categories if "相互宣伝" in c.name), None)
+                     or next((c for c in guild.categories if "そのほかの商品" in c.name), None))
+            if after is not None:
+                try:
+                    await cat.edit(position=after.position + 1, reason="TN SHOP: コミュニティの並び")
+                except discord.HTTPException:
+                    log.exception("free: community category position failed")
+        ids["category"] = cat.id
+        self.settings.set("community_channels", ids)
+        for kind, name, writable, slow, topic in community.CHANNELS:
+            ch = guild.get_channel(int(ids.get(kind) or 0))
+            if ch is None:
+                if writable:
+                    self._open_names.add(name)   # 作った瞬間の「自動で書き込み禁止」をかけない
+                ch = await guild.create_text_channel(name, category=cat, topic=topic, slowmode_delay=slow,
+                                                     reason="TN SHOP: コミュニティ")
+                made.append(name)
+            ids[kind] = ch.id
+            self.settings.set("community_channels", ids)
+            if writable:
+                self.settings.set("open_channels", sorted(self.open_channel_ids() | {ch.id}))
+                self._open_names.discard(name)
+                await self._open_channel(ch)
+                if not ids.get(kind + "_rules"):   # ルールの案内は最初の1回だけ置いてピン留め
+                    m = await ch.send(community.rules_text(kind), allowed_mentions=discord.AllowedMentions.none())
+                    try:
+                        await m.pin(reason="TN SHOP: ルールの案内")
+                    except discord.HTTPException:
+                        pass
+                    ids[kind + "_rules"] = m.id
+                    self.settings.set("community_channels", ids)
+            else:
+                await self._place(ch, kind)
+        return ("💬 コミュニティを用意しました" + (f"（新しく作ったもの：{'・'.join(made)}）" if made else "（もうあったので、パネルを最新にしました）")
+                + "\n" + "\n".join(f"・<#{ids[k]}>" for k, *_r in community.CHANNELS))
+
+    async def community_intro(self, interaction: discord.Interaction, name: str, games: str, word: str) -> None:
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        ch = self._panel_channel("intro")
+        if ch is None:
+            return await interaction.followup.send("自己紹介のチャンネルが見つかりません。管理者にお知らせください。", ephemeral=True)
+        if any(community.has_link(x) for x in (name, games, word)):
+            return await interaction.followup.send("⚠️ 自己紹介にリンクは書けません。宣伝は「📣 相互宣伝」からどうぞ。", ephemeral=True)
+        uid = interaction.user.id
+        old = await asyncio.to_thread(self.community.intro, uid)
+        if old:   # 1人1つ：前の自己紹介を消して入れ替える
+            try:
+                await ch.get_partial_message(int(old["msg"])).delete()
+            except discord.HTTPException:
+                pass
+        m = await ch.send(embed=community.intro_embed(interaction.user, name, games, word),
+                          allowed_mentions=discord.AllowedMentions.none())
+        await asyncio.to_thread(self.community.set_intro, uid, ch.id, m.id)
+        await interaction.followup.send(f"✅ 自己紹介を載せました！ → {m.jump_url}", ephemeral=True)
+
+    async def market_post(self, interaction: discord.Interaction, title: str, price: str, desc: str, contact: str) -> None:
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        ch = self._panel_channel("market")
+        if ch is None:
+            return await interaction.followup.send("出品のチャンネルが見つかりません。管理者にお知らせください。", ephemeral=True)
+        uid = interaction.user.id
+        err = community.check_listing(title, price, desc, contact) or await asyncio.to_thread(self.community.can_list, uid)
+        if err:
+            return await interaction.followup.send(f"⚠️ {err}", ephemeral=True)
+        item = await asyncio.to_thread(self.community.add_listing, uid, title, price, desc, contact)
+        try:
+            m = await ch.send(embed=community.listing_embed(item, interaction.user.display_name), view=community.listing_view(item["id"]),
+                              allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException:
+            await asyncio.to_thread(self.community.remove_listing, item["id"])
+            log.exception("free: market post failed")
+            return await interaction.followup.send("⚠️ 出品できませんでした。少し待ってからもう一度どうぞ。", ephemeral=True)
+        await asyncio.to_thread(self.community.set_posted, item["id"], ch.id, m.id)
+        await interaction.followup.send(f"✅ 出品しました！ → {m.jump_url}\n売れたら、出品の「🗑 取り下げ」で消してください。", ephemeral=True)
+
+    async def market_action(self, interaction: discord.Interaction, act: str, lid: str) -> None:
+        item = await asyncio.to_thread(self.community.listing, lid)
+        if item is None:
+            return await interaction.response.send_message("この出品は、もうありません。", ephemeral=True)
+        uid = interaction.user.id
+        if act == "del":
+            if uid != item["uid"] and uid not in self.cfg.owners:
+                return await interaction.response.send_message("取り下げられるのは、出品した本人と管理者だけです。", ephemeral=True)
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            await asyncio.to_thread(self.community.remove_listing, lid)
+            try:
+                if interaction.message is not None:
+                    await interaction.message.delete()
+            except discord.HTTPException:
+                pass
+            return await interaction.followup.send(f"🗑 取り下げました：{item['title']}", ephemeral=True)
+        if uid == item["uid"]:
+            return await interaction.response.send_message("自分の出品は通報できません。", ephemeral=True)
+        if not await asyncio.to_thread(self.community.report_once, lid, uid):
+            return await interaction.response.send_message("この出品は、もう通報済みです。ありがとうございます。", ephemeral=True)
+        await interaction.response.send_message("🚩 通報しました。管理者が確認します。ありがとうございます！", ephemeral=True)
+        link = interaction.message.jump_url if interaction.message is not None else ""
+        for o in self.cfg.owners:
+            await self.dm(int(o), f"🚩 **出品の通報**：{item['title']}（{item['price']}）\n出品者：<@{item['uid']}>・通報した人：<@{uid}>\n{link}\n"
+                                  "問題があれば、出品の「🗑 取り下げ」で消せます（管理者も押せます）。")
+
     # ---- 🎰 TNくじ（くわしくは kuji.py。引くのはお店が入金を確認したとき）
     async def kuji_buy(self, interaction: discord.Interaction):
         uid = interaction.user.id
@@ -3574,6 +3706,15 @@ class FreeBot(discord.Client):
     async def on_message(self, message: discord.Message):
         if message.author.bot or message.guild is None:
             return
+        if (community.has_invite(message.content) and message.channel.id in self.open_channel_ids()
+                and message.author.id not in self.cfg.owners):   # 雑談などに貼られた宣伝の招待リンク → 消して相互宣伝へ案内
+            try:
+                await message.delete()
+            except discord.HTTPException:
+                pass
+            await self.dm(message.author.id, "📣 ほかのサーバーの招待リンクは、雑談などには貼れません。"
+                                             "宣伝は「📣 相互宣伝」のチャンネルから申し込んでください！")
+            return
         if (self.console_live() and message.channel.id == self.console.channel_id and message.author.id == self.console.owner
                 and message.content):
             self.console.take_into(self.screen)                    # まだ画面に出していない出力も見て、パスワードを聞かれているか判断
@@ -3669,15 +3810,15 @@ class FreeBot(discord.Client):
         return {cid for cid, _m, kind in self.panels.all() if kind == "verify"}
 
     async def lock_public(self, guild) -> tuple[int, int, list[str]]:
-        res = await support.lock_all(guild, self.cfg.owners, self.tickets.ids(), self.verified_role(guild),
+        res = await support.lock_all(guild, self.cfg.owners, set(self.tickets.ids()) | self.open_channel_ids(), self.verified_role(guild),
                                      thread_ids={c for c, _m, k in self.panels.all() if k == "ai"})
         self.settings.set("lock_public", True)
         return res
 
     async def on_guild_channel_create(self, channel):
         """あとから作られたチャンネルにも、書き込み禁止・認証の隠しを自動で効かせる（チケットは対象外）。"""
-        if channel.id in self.tickets.ids():
-            return
+        if channel.id in self.tickets.ids() or channel.name in self._open_names or channel.id in self.open_channel_ids():
+            return   # チケット・書き込めるチャンネル（雑談など）は締めない
         guild = channel.guild
         try:
             keep = await support.keep_list(guild, self.cfg.owners)   # 管理者＋ボットのロール

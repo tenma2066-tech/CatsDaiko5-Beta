@@ -1866,7 +1866,7 @@ class TicketReadMarks(unittest.TestCase):
             setattr(fake, name, getattr(B.FreeBot, name).__get__(fake))
 
         def msg(mid, uid):
-            return SimpleNamespace(id=mid, author=SimpleNamespace(bot=False, id=uid), guild=object(), channel=ch,
+            return SimpleNamespace(id=mid, author=SimpleNamespace(bot=False, id=uid), guild=object(), channel=ch, content="",
                                    add_reaction=AsyncMock(side_effect=lambda e: marks.setdefault(mid, []).append(e)))
 
         async def run():
