@@ -4521,6 +4521,139 @@ class JobProgressDM(unittest.TestCase):
         asyncio.run(run())
 
 
+class SubAdmin(unittest.TestCase):
+    """🛡 サブ管理者：/subadmin で付ける・外す・一覧。チケットの対応はできるが、管理者権限は付けない。"""
+
+    def setUp(self):
+        from discord_free import support as S
+        self.tmp = tempfile.TemporaryDirectory()
+        self.st = S.Settings(os.path.join(self.tmp.name, "s.json"))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _guild(self, created):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from discord_free import subadmin
+        g = SimpleNamespace(name="TN SHOP", roles=[])
+
+        async def create_role(**kw):
+            role = SimpleNamespace(id=77, name=kw["name"], members=[], perms=kw.get("permissions"))
+            g.roles.append(role)
+            created.append(kw)
+            return role
+        g.create_role = AsyncMock(side_effect=create_role)
+        g.get_role = lambda rid: next((r for r in g.roles if r.id == rid), None)
+        g.get_channel = lambda cid: None
+        self.assertEqual(subadmin.ROLE_NAME, "🛡 サブ管理者")
+        return g
+
+    def _member(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        m = SimpleNamespace(id=5, mention="<@5>", display_name="ひな", bot=False, roles=[])
+        m.add_roles = AsyncMock(side_effect=lambda role, reason=None: m.roles.append(role))
+        m.remove_roles = AsyncMock(side_effect=lambda role, reason=None: m.roles.remove(role))
+        return m
+
+    def _bot(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from discord_free import bot as B
+        fake = SimpleNamespace(settings=self.st, tickets=SimpleNamespace(ids=lambda: []),
+                               dm=AsyncMock(return_value=True), notify=AsyncMock(return_value=True))
+        fake.subadmin_action = B.FreeBot.subadmin_action.__get__(fake)
+        return fake
+
+    def test_add_list_remove(self):
+        import asyncio
+        created = []
+        g, m, fake = self._guild(created), self._member(), self._bot()
+
+        async def run():
+            r = await fake.subadmin_action(g, "add", m)
+            self.assertIn("サブ管理者にしました", r)
+            self.assertEqual(len(created), 1)                                  # ロールを作った
+            self.assertFalse(created[0]["permissions"].administrator)          # 管理者権限は付けない
+            self.assertTrue(created[0]["permissions"].manage_messages)
+            self.assertEqual(int(self.st.get("subadmin_role")), 77)            # ID を覚える
+            fake.dm.assert_awaited()                                           # 本人に知らせる
+            self.assertIn("もうサブ管理者", await fake.subadmin_action(g, "add", m))   # 二重に付けない
+            self.assertEqual(len(created), 1)                                  # ロールは作り直さない
+            g.roles[0].members = [m]
+            self.assertIn("ひな", await fake.subadmin_action(g, "list", None))
+            self.assertIn("外しました", await fake.subadmin_action(g, "remove", m))
+            self.assertEqual(m.roles, [])
+            self.assertIn("サブ管理者ではありません", await fake.subadmin_action(g, "remove", m))
+        asyncio.run(run())
+
+    def test_refuses_bots_and_missing_member(self):
+        import asyncio
+        g, fake = self._guild([]), self._bot()
+        bot_member = self._member()
+        bot_member.bot = True
+        self.assertIn("ボット", asyncio.run(fake.subadmin_action(g, "add", bot_member)))
+        self.assertIn("相手", asyncio.run(fake.subadmin_action(g, "add", None)))
+        self.assertIn("まだいません", asyncio.run(fake.subadmin_action(g, "list", None)))
+
+    def test_forbidden_explains(self):
+        import asyncio
+        from unittest.mock import MagicMock
+
+        import discord
+        g, m, fake = self._guild([]), self._member(), self._bot()
+        m.add_roles.side_effect = discord.Forbidden(MagicMock(status=403, reason="x"), "no")
+        self.assertIn("ボットの権限が足りません", asyncio.run(fake.subadmin_action(g, "add", m)))
+
+    def test_ticket_overwrites_include_role(self):
+        from types import SimpleNamespace
+
+        import discord
+
+        from discord_free import support as S
+        role = discord.Object(id=77)   # 本物の Role と同じく、辞書のキーにできるもの
+        guild = SimpleNamespace(default_role="everyone", me="me", get_role=lambda rid: role if rid == 77 else None)
+        ow = S.ticket_overwrites(guild, 5, {OWNER}, [77])
+        self.assertTrue(ow[role].view_channel and ow[role].send_messages)      # サブ管理者もチケットに入れる
+        self.assertNotIn(role, S.ticket_overwrites(guild, 5, {OWNER}))         # 付けなければ入らない（今までどおり）
+
+    def test_open_tickets_gets_access(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, MagicMock
+
+        import discord
+
+        from discord_free import subadmin
+        ch = MagicMock(spec=discord.TextChannel)
+        ch.set_permissions = AsyncMock()
+        guild = SimpleNamespace(get_channel=lambda cid: ch if cid == 10 else None)
+        n = asyncio.run(subadmin.open_tickets(guild, SimpleNamespace(id=77), [10, 11]))
+        self.assertEqual(n, 1)
+        ch.set_permissions.assert_awaited_once()
+
+    def test_command_registered(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+
+        from discord_free import bot as B
+        from discord_free import support
+
+        async def run():
+            with patch.dict(os.environ, {"PAYPAY_DATA_DIR": ""}):
+                bot = B.FreeBot(SimpleNamespace(), SimpleNamespace(guild_id=123, owners={OWNER}),
+                                core.PanelStore(os.path.join(self.tmp.name, "p.json")),
+                                support.TicketStore(os.path.join(self.tmp.name, "t.json")), self.st)
+            with patch.object(bot.tree, "sync", AsyncMock()), patch.object(bot.tree, "copy_global_to"):
+                await bot.setup_hook()
+            self.assertIn("subadmin", {c.name for c in bot.tree.get_commands()})
+        asyncio.run(run())
+
+
 class Recruit(unittest.TestCase):
     """📣 管理者募集：内容は自由に設定・応募はオーナーへ・通知は @everyone（確認つき）。"""
 

@@ -252,8 +252,8 @@ def ticket_name(display_name: str) -> str:
     return f"チケット-{base}"[:90]
 
 
-def ticket_overwrites(guild, user_id: int, owners) -> dict:
-    """本人・管理者・ボットだけが見られる。"""
+def ticket_overwrites(guild, user_id: int, owners, staff_roles=()) -> dict:
+    """本人・管理者・ボット（と、サブ管理者のロール）だけが見られる。"""
     member_ok = discord.PermissionOverwrite(view_channel=True, send_messages=True, attach_files=True,
                                             read_message_history=True, embed_links=True)
     ow = {guild.default_role: discord.PermissionOverwrite(view_channel=False),
@@ -262,6 +262,10 @@ def ticket_overwrites(guild, user_id: int, owners) -> dict:
           discord.Object(id=int(user_id)): member_ok}
     for o in owners:
         ow[discord.Object(id=int(o))] = member_ok
+    for rid in staff_roles:   # サブ管理者：チケットの対応ができる
+        role = guild.get_role(int(rid)) if hasattr(guild, "get_role") else None
+        if role is not None:
+            ow[role] = member_ok
     return ow
 
 

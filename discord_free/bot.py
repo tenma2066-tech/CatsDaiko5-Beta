@@ -27,7 +27,7 @@ from discord import app_commands
 import puni_service
 import tsum_service
 import admin_ops
-from discord_free import admin, aichat, core, invite, kuji, mypage, ops, psp as psp_mod, machealth, maclink, qa, records, recruit, shell, support, terms, vpslink, watch
+from discord_free import admin, aichat, core, invite, kuji, mypage, ops, psp as psp_mod, machealth, maclink, qa, records, recruit, shell, subadmin, support, terms, vpslink, watch
 from discord_shop.bot import load_config
 
 log = logging.getLogger("discord_free")
@@ -1584,6 +1584,18 @@ class FreeBot(discord.Client):
                 return await interaction.response.send_message(DENIED, ephemeral=True)
             await self.place_panel(interaction, "shop", "購入パネル")
 
+        @self.tree.command(name="subadmin", description="🛡 サブ管理者ロールを付ける・外す・一覧（管理者だけ）")
+        @app_commands.describe(action="することを選ぶ", member="付ける・外す相手（一覧のときは不要）")
+        @app_commands.choices(action=[app_commands.Choice(name="付ける", value="add"),
+                                      app_commands.Choice(name="外す", value="remove"),
+                                      app_commands.Choice(name="一覧", value="list")])
+        async def subadmin_cmd(interaction: discord.Interaction, action: app_commands.Choice[str],
+                               member: discord.Member | None = None):
+            if interaction.user.id not in self.cfg.owners:
+                return await interaction.response.send_message(DENIED, ephemeral=True)
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            await interaction.followup.send(await self.subadmin_action(interaction.guild, action.value, member), ephemeral=True)
+
         @self.tree.command(name="console-setup", description="Mac の遠隔操作パネルを、いまのチャンネルに置く（管理者だけ・チャンネルは管理者だけに見えるようにする）")
         async def console_setup(interaction: discord.Interaction):
             if interaction.user.id not in self.cfg.owners:
@@ -2294,6 +2306,42 @@ class FreeBot(discord.Client):
         except discord.HTTPException:
             log.exception("free: notify failed")
             return False
+
+    async def subadmin_action(self, guild, action: str, member) -> str:
+        """🛡 サブ管理者：付ける（ロールが無ければ作る・開いているチケットにも入れる）・外す・一覧。戻り値は返事の文。"""
+        if guild is None:
+            return "サーバーの中で使ってください。"
+        if action == "list":
+            return subadmin.members_text(subadmin.find_role(guild, self.settings))
+        if member is None:
+            return "相手（member）を選んでください。"
+        if getattr(member, "bot", False):
+            return "ボットはサブ管理者にできません。"
+        try:
+            role = await subadmin.ensure_role(guild, self.settings)
+            if action == "add":
+                if role in member.roles:
+                    return f"{member.mention} は、もうサブ管理者です。"
+                await member.add_roles(role, reason=subadmin.REASON)
+                n = await subadmin.open_tickets(guild, role, self.tickets.ids())
+                await self.dm(member.id, subadmin.granted_dm(guild.name))
+                await self.notify(f"🛡 **サブ管理者を追加**：{member.mention}")
+                return (f"✅ {member.mention} をサブ管理者にしました。"
+                        + (f"（開いているチケット {n} 件にも入れるようにしました）" if n else "")
+                        + "\nできること：チケットの対応・メッセージの整理・タイムアウト。お金・管理パネルはオーナーだけです。")
+            if action == "remove":
+                if role not in member.roles:
+                    return f"{member.mention} は、サブ管理者ではありません。"
+                await member.remove_roles(role, reason=subadmin.REASON)
+                await self.notify(f"🛡 **サブ管理者を外しました**：{member.mention}")
+                return f"✅ {member.mention} をサブ管理者から外しました。"
+        except discord.Forbidden:
+            return ("⚠️ ボットの権限が足りません。サーバー設定の「ロール」で、ボットのロールを「🛡 サブ管理者」より上に置き、"
+                    "「ロールの管理」の権限を付けてください。")
+        except discord.HTTPException as exc:
+            log.exception("free: subadmin failed")
+            return f"⚠️ うまくいきませんでした（{exc.status}）。少し待ってからもう一度どうぞ。"
+        return "することを選んでください。"
 
     async def resume_watches(self) -> None:
         """起動時：すでに実行中のジョブ（再起動前から走っているもの・後から入金が分かったもの）にも
@@ -3241,7 +3289,7 @@ class FreeBot(discord.Client):
         try:
             ch = await guild.create_text_channel(
                 support.ticket_name(user.display_name), category=category,
-                overwrites=support.ticket_overwrites(guild, user.id, self.cfg.owners),
+                overwrites=support.ticket_overwrites(guild, user.id, self.cfg.owners, subadmin.role_ids(self.settings)),
                 topic=f"{support.TICKET_TOPIC}（{user.id}）", reason=f"TN SHOP: チケット作成 {user.id}")
         except discord.Forbidden:
             return await interaction.followup.send(
