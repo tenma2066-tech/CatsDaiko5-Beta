@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 import paypay_gateway
 from discord_shop.shop import Shop
 from pricing import compute_amount, compute_puni_amount, compute_tsum_amount
+import pricing
 
 JST = ZoneInfo("Asia/Tokyo")
 FREE_MAX = 100          # これ以下の注文だけ、1日1回の無料の対象（管理パネルで変えられる。0 で無料はお休み）
@@ -664,3 +665,38 @@ def coupon_line(o: dict | None) -> str:
 def has_delivery(st: dict) -> bool:
     res = st.get("result")
     return bool(isinstance(res, dict) and any(v for v in res.values()))
+
+
+
+# ---------------------------------------------------------------- メニューの値段（プルダウンの小さい字・2026-12-07）
+def _yen(n: int) -> str:
+    return f"{int(n):,}円"
+
+
+def menu_price(game: str, key: str) -> str:
+    """プルダウンの各メニューの下に小さく出す値段。値段は pricing.PRICES（管理パネルの料金の変更も反映）から、
+    注文の金額と同じ決まりで出す。割引・クーポンの前の値段（支払いの画面で最終の金額が出る）。分からなければ空。"""
+    P = pricing.PRICES
+    try:
+        if game == "tsum":
+            import tsum_service
+            return _yen(P[tsum_service.MENUS[key]["price"]])
+        if game == "puni":
+            import re
+
+            import puni_service
+            pk = puni_service.MENUS[key]["price"]
+            unit = re.search(r"（(.+?)）", pricing.PRICE_LABELS.get(pk, ""))
+            return _yen(P[pk]) + (f"（{unit.group(1)}）" if unit else "")
+        if game == "nyanko":
+            tiers = pricing.engine.LEGEND_TIERS
+            if key in tiers:                                    # レジェンドは段階ごとに1件分ずつ高くなる
+                return _yen(tiers[key][1] * P["other"])
+            if key in pricing.CRASH_ITEMS:
+                return _yen(P["crash"])
+            if key == pricing.RESTART_KEY:
+                return _yen(P["restart"]) + "〜"
+            return _yen(P["other"])                            # アイテム（個数は何個でも同じ）・ふつうの項目は1件分
+    except (KeyError, AttributeError, TypeError, ValueError):
+        return ""
+    return ""

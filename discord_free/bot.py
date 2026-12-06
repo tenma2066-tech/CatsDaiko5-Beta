@@ -40,8 +40,13 @@ BLOCKED_MSG = "現在ご利用いただけません。ご不明な点は「🎫 
 PAID_SOON = "💳 この注文は **{amount:,}円** です。お支払いは**準備中**です（もうすぐ対応します）。"
 
 
-def _options(keys, label_of, limit=25):
-    return [discord.SelectOption(label=str(label_of(k))[:100], value=str(k)[:100]) for k in list(keys)[:limit]]
+def _options(keys, label_of, limit=25, price_of=None):
+    """プルダウンの選択肢。price_of があれば、各メニューの下に値段を小さく出す（2026-12-07）。"""
+    out = []
+    for k in list(keys)[:limit]:
+        desc = (price_of(k) or "")[:100] if price_of else ""
+        out.append(discord.SelectOption(label=str(label_of(k))[:100], value=str(k)[:100], description=desc or None))
+    return out
 
 
 # ================================================================ パネル（置きっぱなし・ゲームごと）
@@ -655,10 +660,11 @@ def build_wizard(bot: "FreeBot", game: str) -> Wizard:
         A = bot.free.A
         subs = list(A.SUBS)
         split = next((i for i, s in enumerate(subs) if "レジェンド" in s), 15)
-        v.add_select("items", "① アイテム（個数は ② で決める・決めなければMAX）", _options(A.ITEMS, str))
-        v.add_select("subs1", "① キャラ・ストーリー", _options(subs[:split], str))
-        v.add_select("subs2", "① レジェンド・そのほかのステージ", _options(subs[split:], str))
-        v.add_select("others", "① そのほか", _options(A.OTHERS, str))
+        nyp = lambda k: core.menu_price("nyanko", k)   # noqa: E731
+        v.add_select("items", "① アイテム（個数は ② で決める・決めなければMAX）", _options(A.ITEMS, str, price_of=nyp))
+        v.add_select("subs1", "① キャラ・ストーリー", _options(subs[:split], str, price_of=nyp))
+        v.add_select("subs2", "① レジェンド・そのほかのステージ", _options(subs[split:], str, price_of=nyp))
+        v.add_select("others", "① そのほか", _options(A.OTHERS, str, price_of=nyp))
         v.chars, v.cat_settings, v.qty = [], {}, {}
 
         async def need_pick(interaction):
@@ -692,7 +698,7 @@ def build_wizard(bot: "FreeBot", game: str) -> Wizard:
         v.sel["mode"] = ["line"]
         v.add_select("mode", "アカウント（既定：メールでログイン）",
                      [discord.SelectOption(label=tsum_service.MODE_LABELS[m], value=m, default=(m == "line")) for m in tsum_service.MODES], multi=False)
-        v.add_select("menus", "メニュー", _options(core.TSUM_MENUS, tsum_service.menu_label))
+        v.add_select("menus", "メニュー", _options(core.TSUM_MENUS, tsum_service.menu_label, price_of=lambda k: core.menu_price("tsum", k)))
 
         async def go(interaction):
             menus, mode = v.picked("menus"), (v.picked("mode") or ["line"])[0]
@@ -714,7 +720,8 @@ def build_wizard(bot: "FreeBot", game: str) -> Wizard:
         v.add_button("▶️ 次へ", discord.ButtonStyle.primary, go)
 
     else:  # puni
-        v.add_select("menus", "メニュー（アカウント作成・久垢作成は単独で1件）", _options(core.PUNI_MENUS, puni_service.menu_label))
+        v.add_select("menus", "メニュー（アカウント作成・久垢作成は単独で1件）",
+                     _options(core.PUNI_MENUS, puni_service.menu_label, price_of=lambda k: core.menu_price("puni", k)))
 
         async def go(interaction):
             menus = v.picked("menus")
@@ -5035,7 +5042,8 @@ class FreeBot(discord.Client):
         used = core.FREE_MAX > 0 and not self.free.unlimited(uid) and self.free.store.used_today(uid)
         if not used:   # ふつうはここ（確認なしですぐ返事できる）
             return await interaction.response.send_message(f"{core.GAME_LABELS[game]} のメニューを選んでください。"
-                                                           + ("\n" + TSUM_HEART_NOTE if game == "tsum" else ""),
+                                                           + ("\n" + TSUM_HEART_NOTE if game == "tsum" else "")
+                                                           + "\n-# メニューの下の小さい値段は1件分（割引・クーポンの前）。合計は確認の画面で出ます。",
                                                            view=build_wizard(self, game), ephemeral=True)
         await interaction.response.defer(ephemeral=True, thinking=True)   # Kyash の確認を待つので先に返事
         if not await asyncio.to_thread(self.free.pay_ready):            # 無料は使い切り・支払いもまだ → 進めない
