@@ -468,6 +468,11 @@ async def _market_refresh(bot, a):
     return await bot.market_refresh(await _guild(bot))
 
 
+@op("names_refresh", "🙋 投稿者の名前を出す形に、載っているもの（出品・自己紹介・宣伝）を書き直す", "server", "change")
+async def _names_refresh(bot, a):
+    return await bot.names_refresh(await _guild(bot))
+
+
 @op("promo_price", "💰 有料宣伝の値段", "server", "change",
     args=(Arg("yen", "値段（円）", "int", lo=1, hi=50000),), refresh=("promo_paid",))
 async def _promo_price(bot, a):

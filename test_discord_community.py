@@ -224,6 +224,11 @@ class IntroAndMarket(unittest.TestCase):
         asyncio.run(fake.community_intro(ia(), "ひな", "にゃんこ", "よろしく！"))
         asyncio.run(fake.community_intro(ia(), "ひな", "ツム", "書き直し"))
         self.assertEqual(len(self.sent), 2)
+        kw, _m = self.sent[1]
+        self.assertEqual(next(f.value for f in kw["embed"].fields if f.name == C.INTRO_WHO), "ひな（@hina）")   # 数字ではなく名前
+        self.assertNotIn(str(U1), kw["embed"].footer.text)
+        self.assertIn(f"<@{U1}>", kw["content"])
+        self.assertEqual(kw["view"].children[0].url, f"https://discord.com/users/{U1}")
         self.assertEqual(self.deleted, [500])                                          # 前の自己紹介は消す
         i = ia()
         asyncio.run(fake.community_intro(i, "ひな", "", "鯖きて " + INV))
@@ -281,6 +286,42 @@ class IntroAndMarket(unittest.TestCase):
         j = ia()
         asyncio.run(fake.market_post(j, "a", "1円", "", ""))                            # 売りたいのチャンネルが無い
         self.assertIn("見つかりません", j.followup.send.await_args.args[0])
+
+    def test_names_refresh_rewrites_intros_and_ads(self):
+        import discord
+
+        from discord_free import promo as PR
+        fake = self._fake("intro")
+        fake.promos = PR.Store(os.path.join(self.tmp.name, "p.json"))
+        old = discord.Embed(title="🙋 ひな", description="よろしく")              # 前の形：下に ID の数字
+        old.add_field(name="🎮 好きなゲーム", value="にゃんこ")
+        old.set_footer(text=f"ひな（{U1}）")
+        msg = SimpleNamespace(embeds=[old], edit=AsyncMock())
+        self.ch.fetch_message = AsyncMock(return_value=msg)
+        fake.community.set_intro(U1, 10, 77)
+        pid = fake.promos.add("mutual", U2, "S鯖", "https://discord" + ".gg/abc12", "紹介文です。よろしくお願いします")
+        fake.promos.update(pid, state="approved", posted="https://discord.com/channels/1/10/88")
+        ad_edits = {}
+
+        def partial(mid):
+            async def edit(**kw):
+                ad_edits[mid] = kw
+            return SimpleNamespace(edit=edit)
+        self.ch.get_partial_message = partial
+        fake.fetch_user = AsyncMock(side_effect=lambda uid: SimpleNamespace(display_name="ふう" if uid == U2 else "ひな",
+                                                                            name="pop" if uid == U2 else "hina"))
+        for name in ("names_refresh", "_user_names"):
+            setattr(fake, name, getattr(B.FreeBot, name).__get__(fake))
+        text = asyncio.run(fake.names_refresh(SimpleNamespace(get_member=lambda uid: None)))
+        self.assertIn("自己紹介を 1 件", text)
+        self.assertIn("宣伝を 1 件", text)
+        e = msg.edit.await_args.kwargs["embed"]
+        self.assertEqual([f.name for f in e.fields], ["🎮 好きなゲーム", C.INTRO_WHO])   # 中身はそのまま・投稿者を足す
+        self.assertEqual(e.fields[-1].value, "ひな（@hina）")
+        self.assertNotIn(str(U1), e.footer.text)
+        ad = ad_edits[88]
+        self.assertEqual(next(f.value for f in ad["embed"].fields if f.name == PR.WHO), "ふう（@pop）")
+        self.assertEqual(fake.promos.get(pid)["handle"], "pop")                    # 名前を覚え直す
 
     def test_who_text_fallbacks(self):
         self.assertEqual(C.who_text({"uid": 1, "name": "ひな", "handle": "hina"}), "ひな（@hina）")

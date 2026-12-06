@@ -92,7 +92,7 @@ def fake_bot(tmp, **kw):
 
 
 def ia(uid=U1):
-    return SimpleNamespace(user=SimpleNamespace(id=uid), message=None,
+    return SimpleNamespace(user=SimpleNamespace(id=uid, display_name="こるあ", name="xl10u"), message=None,
                            response=SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock(), is_done=lambda: True),
                            followup=SimpleNamespace(send=AsyncMock()))
 
@@ -112,6 +112,7 @@ class PromoFlow(unittest.TestCase):
         dm = fake.dm.await_args
         self.assertEqual(dm.args[0], OWNER)
         self.assertIn("TEST鯖", dm.args[1])
+        self.assertIn("こるあ（@xl10u）", dm.args[1])                             # オーナーへの DM にも名前の文字
         ids = {c.custom_id for c in dm.args[2].children}
         self.assertTrue(any(x.startswith("promo:ok:pr") for x in ids) and any(x.startswith("promo:ng:pr") for x in ids))
         # 確認待ちが上限 → それ以上は受け付けない
@@ -159,7 +160,7 @@ class PromoFlow(unittest.TestCase):
         fake = fake_bot(self.tmp.name)
         fake.panels = SimpleNamespace(all=lambda: [(10, 1, panel_kind)])
         fake.get_channel = lambda cid: ch if cid == 10 else None
-        pid = fake.promos.add(kind, U1, *GOOD)
+        pid = fake.promos.add(kind, U1, *GOOD, "", "こるあ", "xl10u")
         if kind == "paid":
             fake.promos.take(pid, "unpaid", "pending")
         return fake, ch, pid
@@ -168,7 +169,11 @@ class PromoFlow(unittest.TestCase):
         fake, ch, pid = self._approved("mutual")
         i = ia(OWNER)
         asyncio.run(fake.promo_review(i, "ok", pid))
-        self.assertTrue(ch.send.await_args.kwargs["embed"].title.endswith("TEST鯖"))
+        sent = ch.send.await_args
+        self.assertTrue(sent.kwargs["embed"].title.endswith("TEST鯖"))
+        self.assertEqual(next(f.value for f in sent.kwargs["embed"].fields if f.name == promo.WHO), "こるあ（@xl10u）")
+        self.assertIn(f"<@{U1}>", sent.args[0])                                       # 本文のメンション（通知なし）
+        self.assertEqual(sent.kwargs["view"].children[0].url, f"https://discord.com/users/{U1}")
         self.assertEqual(fake.promos.get(pid)["state"], "approved")
         dm = fake.dm.await_args.args
         self.assertEqual(dm[0], U1)

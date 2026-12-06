@@ -3124,7 +3124,7 @@ class FreeBot(discord.Client):
         for o in self.cfg.owners:
             await self.dm(int(o), promo.review_text(a, yen), promo.review_view(a["id"]))
         kind = "💰 有料宣伝（入金済み）" if a.get("kind") == "paid" else "🤝 相互宣伝"
-        await self.notify(f"📣 **{kind}の申し込み**：{str(a.get('server'))[:60]}（<@{a['uid']}>）— 確認は DM のボタンから")
+        await self.notify(f"📣 **{kind}の申し込み**：{str(a.get('server'))[:60]}（{promo.who(a)}）— 確認は DM のボタンから")
 
     async def promo_apply(self, interaction: discord.Interaction, kind: str, server: str, invite_url: str, text: str,
                           members: str = "") -> None:
@@ -3138,7 +3138,8 @@ class FreeBot(discord.Client):
         if sum(1 for a in self.promos.pending() if a["uid"] == uid) >= self.PROMO_PENDING_MAX:
             return await interaction.followup.send("⚠️ 確認待ちの申し込みがあります。結果をお知らせするまでお待ちください。", ephemeral=True)
         if kind == "mutual":
-            pid = await asyncio.to_thread(self.promos.add, "mutual", uid, server, invite_url, text, members)
+            pid = await asyncio.to_thread(self.promos.add, "mutual", uid, server, invite_url, text, members,
+                                          interaction.user.display_name, getattr(interaction.user, "name", ""))
             await self._promo_to_owners(self.promos.get(pid))
             return await interaction.followup.send(
                 "✅ **相互宣伝のお申し込みを受け付けました！**\n管理者が確認して、結果を DM でお知らせします（掲載されたら、お返しの宣伝文もお送りします）。",
@@ -3146,7 +3147,8 @@ class FreeBot(discord.Client):
         if not await asyncio.to_thread(self.free.pay_ready):
             return await interaction.followup.send("いまはお支払いを受け付けていません。少し時間をおいてお試しください。", ephemeral=True)
         self.free.remember(uid)
-        pid = await asyncio.to_thread(self.promos.add, "paid", uid, server, invite_url, text, members)
+        pid = await asyncio.to_thread(self.promos.add, "paid", uid, server, invite_url, text, members,
+                                      interaction.user.display_name, getattr(interaction.user, "name", ""))
         s, d, _r = await asyncio.to_thread(self.free.shop._call, uid, "post", "/api/promo/order",
                                            {"ref": pid, "price": promo.price(self.settings)})
         if s != 200 or not d.get("order"):
@@ -3217,7 +3219,8 @@ class FreeBot(discord.Client):
         if await asyncio.to_thread(self.promos.take, pid, "pending", "approved") is None:
             return await interaction.followup.send("この申し込みは処理済みです。", ephemeral=True)
         try:
-            m = await ch.send(embed=promo.ad_embed(a), allowed_mentions=discord.AllowedMentions.none())
+            m = await ch.send(promo.ad_content(a), embed=promo.ad_embed(a), view=promo.ad_view(a),
+                              allowed_mentions=discord.AllowedMentions.none())
         except discord.HTTPException:
             log.exception("free: promo post failed")
             await asyncio.to_thread(self.promos.update, pid, state="pending")   # 載せられなかった → もう一度押せるように戻す
@@ -3339,8 +3342,8 @@ class FreeBot(discord.Client):
                 await ch.get_partial_message(int(old["msg"])).delete()
             except discord.HTTPException:
                 pass
-        m = await ch.send(embed=community.intro_embed(interaction.user, name, games, word),
-                          allowed_mentions=discord.AllowedMentions.none())
+        m = await ch.send(community.intro_content(uid), embed=community.intro_embed(interaction.user, name, games, word),
+                          view=community.profile_view(uid), allowed_mentions=discord.AllowedMentions.none())
         await asyncio.to_thread(self.community.set_intro, uid, ch.id, m.id)
         await interaction.followup.send(f"✅ 自己紹介を載せました！ → {m.jump_url}", ephemeral=True)
 
@@ -3401,6 +3404,58 @@ class FreeBot(discord.Client):
                 log.exception("free: market refresh failed (%s)", item["id"])
         return f"🛍️ 出品を {done} 件、新しい見た目（名前・プロフィールのボタン）に書き直しました。" + (f"（消されていた {gone} 件は忘れました）" if gone else "")
 
+    async def _user_names(self, guild, uid: int) -> tuple[str, str] | None:
+        """Discord から、いまの表示名・ユーザー名を取る（取れなければ None）。"""
+        user = guild.get_member(int(uid)) if guild is not None else None
+        if user is None:
+            try:
+                user = await self.fetch_user(int(uid))
+            except discord.HTTPException:
+                return None
+        return getattr(user, "display_name", ""), getattr(user, "name", "")
+
+    async def names_refresh(self, guild) -> str:
+        """投稿者の名前を文字で出す形に、載っているものを書き直す（出品・買いたい・自己紹介・相互宣伝/有料宣伝）。"""
+        lines = [await self.market_refresh(guild)]
+        done = gone = 0
+        for uid, info in (await asyncio.to_thread(self.community.intros)).items():
+            ch = self.get_channel(int(info.get("ch") or 0))
+            names = await self._user_names(guild, int(uid))
+            if ch is None or names is None:
+                continue
+            try:
+                msg = await ch.fetch_message(int(info["msg"]))
+                if not msg.embeds:
+                    continue
+                embed = community.retag_intro(msg.embeds[0], community.user_label(*names, uid))
+                await msg.edit(content=community.intro_content(int(uid)), embed=embed, view=community.profile_view(int(uid)),
+                               allowed_mentions=discord.AllowedMentions.none())
+                done += 1
+            except discord.NotFound:
+                await asyncio.to_thread(self.community.forget_intro, uid)
+                gone += 1
+            except discord.HTTPException:
+                log.exception("free: intro refresh failed (%s)", uid)
+        lines.append(f"🙋 自己紹介を {done} 件書き直しました。" + (f"（消されていた {gone} 件は忘れました）" if gone else ""))
+        done = 0
+        for a in await asyncio.to_thread(self.promos.posted):
+            where = promo.posted_ids(a.get("posted"))
+            ch = self.get_channel(where[0]) if where else None
+            if ch is None:
+                continue
+            if not a.get("handle"):
+                names = await self._user_names(guild, int(a["uid"]))
+                if names:
+                    a = await asyncio.to_thread(self.promos.update, a["id"], name=names[0], handle=names[1]) or a
+            try:
+                await ch.get_partial_message(where[1]).edit(content=promo.ad_content(a), embed=promo.ad_embed(a), view=promo.ad_view(a),
+                                                            allowed_mentions=discord.AllowedMentions.none())
+                done += 1
+            except discord.HTTPException:
+                log.exception("free: promo refresh failed (%s)", a["id"])
+        lines.append(f"📣 宣伝を {done} 件書き直しました。")
+        return "\n".join(lines)
+
     async def market_action(self, interaction: discord.Interaction, act: str, lid: str) -> None:
         item = await asyncio.to_thread(self.community.listing, lid)
         if item is None:
@@ -3424,7 +3479,8 @@ class FreeBot(discord.Client):
         await interaction.response.send_message("🚩 通報しました。管理者が確認します。ありがとうございます！", ephemeral=True)
         link = interaction.message.jump_url if interaction.message is not None else ""
         for o in self.cfg.owners:
-            await self.dm(int(o), f"🚩 **出品の通報**：{item['title']}（{item['price']}）\n出品者：<@{item['uid']}>・通報した人：<@{uid}>\n{link}\n"
+            await self.dm(int(o), f"🚩 **出品の通報**：{item['title']}（{item['price']}）\n"
+                                  f"出品者：{community.who_text(item)}（<@{item['uid']}>）・通報した人：{community.member_label(interaction.user)}（<@{uid}>）\n{link}\n"
                                   "問題があれば、出品の「🗑 取り下げ」で消せます（管理者も押せます）。")
 
     # ---- 🎰 TNくじ（くわしくは kuji.py。引くのはお店が入金を確認したとき）

@@ -94,6 +94,15 @@ class Store:
             v = self._d["intros"].get(str(uid))
             return dict(v) if v else None
 
+    def intros(self) -> dict[str, dict]:
+        with self._lock:
+            return {k: dict(v) for k, v in self._d["intros"].items()}
+
+    def forget_intro(self, uid: int | str) -> None:
+        with self._lock:
+            if self._d["intros"].pop(str(uid), None) is not None:
+                self._save()
+
     def set_intro(self, uid: int, ch: int, msg: int) -> None:
         with self._lock:
             self._d["intros"][str(uid)] = {"ch": int(ch), "msg": int(msg)}
@@ -217,26 +226,66 @@ def wanted_text() -> str:
             "-# 先払いの持ち逃げに注意・リンクは書けません・怪しいものは「🚩 通報」へ。")
 
 
+INTRO_WHO = "🙋 投稿者"
+
+
 def intro_embed(member, name: str, games: str, word: str) -> discord.Embed:
     e = discord.Embed(title=f"🙋 {str(name).strip()[:60] or member.display_name}", color=COLOR_INTRO,
                       description=str(word or "").strip()[:900] or "よろしくお願いします！")
     if str(games or "").strip():
         e.add_field(name="🎮 好きなゲーム", value=str(games).strip()[:200], inline=False)
-    e.set_footer(text=f"{member.display_name}（{member.id}）")
+    e.add_field(name=INTRO_WHO, value=member_label(member), inline=False)
+    e.set_footer(text="話しかけるときは「👤 プロフィールを開く」→ メッセージ から")
     av = getattr(getattr(member, "display_avatar", None), "url", None)
     if av:
         e.set_thumbnail(url=av)
     return e
 
 
-def who_text(item: dict) -> str:
-    """出した人を「名前（@ユーザー名）」の文字で。埋め込みの中の <@ID> はスマホで数字のまま出ることがあるため。"""
-    name, handle = str(item.get("name") or "").strip(), str(item.get("handle") or "").strip()
+def intro_content(uid: int) -> str:
+    return f"<@{int(uid)}> さんの自己紹介"
+
+
+def retag_intro(embed: discord.Embed, label: str) -> discord.Embed:
+    """前の形の自己紹介（下に ID の数字）を、投稿者の名前の文字つきに書き直す（中身はそのまま）。"""
+    keep = [f for f in embed.fields if f.name != INTRO_WHO]
+    embed.clear_fields()
+    for f in keep:
+        embed.add_field(name=f.name, value=f.value, inline=f.inline)
+    embed.add_field(name=INTRO_WHO, value=label, inline=False)
+    embed.set_footer(text="話しかけるときは「👤 プロフィールを開く」→ メッセージ から")
+    return embed
+
+
+def user_label(name: str = "", handle: str = "", uid: int | str = "") -> str:
+    """だれかを「表示名（@ユーザー名）」の文字で出す（自己紹介・出品・宣伝・オーナーへの DM で共通）。
+    埋め込みの中や DM の <@ID> は、スマホでは名前にならず数字のまま出ることがあるため、文字でも書く。"""
+    name, handle = str(name or "").strip(), str(handle or "").strip()
     if name and handle and name != handle:
         return f"{name}（@{handle}）"
     if handle or name:
         return f"@{handle}" if handle else name
-    return f"ID {item['uid']}"
+    return f"ID {uid}"
+
+
+def member_label(user) -> str:
+    return user_label(getattr(user, "display_name", ""), getattr(user, "name", ""), getattr(user, "id", ""))
+
+
+def who_text(item: dict) -> str:
+    """出した人を「名前（@ユーザー名）」の文字で。"""
+    return user_label(item.get("name"), item.get("handle"), item.get("uid"))
+
+
+def profile_button(uid: int, label: str = "👤 プロフィールを開く（DM）") -> discord.ui.Button:
+    """押すと相手のプロフィールが開く → そこから DM できる（リンクのボタンなので、ボットが止まっていても開ける）。"""
+    return discord.ui.Button(label=label, style=discord.ButtonStyle.link, url=profile_url(uid))
+
+
+def profile_view(uid: int, label: str = "👤 プロフィールを開く（DM）") -> discord.ui.View:
+    v = discord.ui.View(timeout=None)
+    v.add_item(profile_button(uid, label))
+    return v
 
 
 def listing_content(item: dict) -> str:
@@ -345,8 +394,8 @@ def profile_url(uid: int) -> str:
 
 def listing_view(lid: str, uid: int | None = None) -> discord.ui.View:
     v = discord.ui.View(timeout=None)
-    if uid:   # 押すと相手のプロフィールが開く → そこから DM できる（リンクのボタンなので、ボットが止まっていても開ける）
-        v.add_item(discord.ui.Button(label="👤 プロフィールを開く（DM）", style=discord.ButtonStyle.link, url=profile_url(uid)))
+    if uid:
+        v.add_item(profile_button(uid))
     v.add_item(ListingButton("del", lid))
     v.add_item(ListingButton("rep", lid))
     return v

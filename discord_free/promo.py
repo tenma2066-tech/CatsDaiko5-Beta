@@ -20,6 +20,8 @@ import time
 
 import discord
 
+from discord_free import community
+
 PRICE_DEFAULT = 500          # 有料宣伝の値段（設定 promo_price で変えられる）
 PRICE_MAX = 50000
 UNPAID_KEEP = 86400          # 払わなかった申し込みを覚えておく長さ
@@ -91,7 +93,8 @@ class Store:
             for k, _a in sorted(self._d.items(), key=lambda kv: float(kv[1].get("ts") or 0))[:len(self._d) - KEEP]:
                 self._d.pop(k, None)
 
-    def add(self, kind: str, uid: int, server: str, invite: str, text: str, members: str = "") -> str:
+    def add(self, kind: str, uid: int, server: str, invite: str, text: str, members: str = "", name: str = "",
+            handle: str = "") -> str:
         now = time.time()
         with self._lock:
             self._gc(now)
@@ -99,7 +102,8 @@ class Store:
             self._d[pid] = {"id": pid, "kind": kind, "uid": int(uid), "server": str(server).strip()[:60],
                             "invite": str(invite).strip()[:120], "text": str(text).strip()[:900],
                             "members": str(members or "").strip()[:20],
-                            "state": "unpaid" if kind == "paid" else "pending", "order": "", "ts": now, "posted": ""}
+                            "state": "unpaid" if kind == "paid" else "pending", "order": "", "ts": now, "posted": "",
+                            "name": str(name or "").strip()[:40], "handle": str(handle or "").strip()[:40]}
             self._save()
             return pid
 
@@ -126,6 +130,11 @@ class Store:
             a["state"] = to
             self._save()
             return dict(a)
+
+    def posted(self) -> list[dict]:
+        """掲載済み（書き直しに使う）。"""
+        with self._lock:
+            return [dict(a) for a in self._d.values() if a.get("state") == "approved" and a.get("posted")]
 
     def pending(self) -> list[dict]:
         with self._lock:
@@ -164,14 +173,36 @@ def ad_embed(a: dict) -> discord.Embed:
     e.add_field(name="🔗 参加はこちら", value=str(a.get("invite") or ""), inline=False)
     if a.get("members"):
         e.add_field(name="👥 人数", value=str(a["members"])[:20])
+    e.add_field(name=WHO, value=who(a))
     e.set_footer(text="有料宣伝" if paid else "相互宣伝")
     return e
+
+
+WHO = "📣 申し込んだ人"
+
+
+def who(a: dict) -> str:
+    return community.user_label(a.get("name"), a.get("handle"), a.get("uid"))
+
+
+def ad_content(a: dict) -> str:
+    return f"<@{int(a['uid'])}> さんの" + ("有料宣伝" if a.get("kind") == "paid" else "相互宣伝")
+
+
+def ad_view(a: dict) -> discord.ui.View:
+    return community.profile_view(int(a["uid"]), "👤 申し込んだ人のプロフィール")
+
+
+def posted_ids(url: str) -> tuple[int, int] | None:
+    """掲載した場所（jump_url）から (チャンネル, メッセージ) の ID。"""
+    m = re.search(r"/channels/\d+/(\d+)/(\d+)", str(url or ""))
+    return (int(m.group(1)), int(m.group(2))) if m else None
 
 
 def review_text(a: dict, yen: int | None = None) -> str:
     kind = "💰 有料宣伝（入金済み）" if a.get("kind") == "paid" else "🤝 相互宣伝"
     paid = f"・金額：{yen:,}円\n" if yen else ""
-    return (f"📣 **{kind}の申し込み**（<@{a['uid']}>）\n"
+    return (f"📣 **{kind}の申し込み**（{who(a)}・<@{a['uid']}>）\n"
             f"・サーバー：{a.get('server')}\n・招待リンク：<{a.get('invite')}>\n" + paid
             + f"・紹介文：\n> " + str(a.get("text") or "").replace("\n", "\n> ")[:900]
             + "\n載せてよければ「✅ 掲載する」、だめなら「❌ 見送る」。")
