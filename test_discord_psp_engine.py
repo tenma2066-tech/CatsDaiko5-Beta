@@ -149,3 +149,40 @@ class BotWiring(unittest.IsolatedAsyncioTestCase):
             await bot._psp_tasks["R1"]                                  # 走り切るまで待つ
         self.assertTrue(any("代行を開始" in c.args[1] for c in bot.dm.await_args_list if len(c.args) > 1))
         bot.notify.assert_awaited()
+
+
+class AutoRunOnPayment(unittest.IsolatedAsyncioTestCase):
+    async def test_psp_announce_autoruns_when_engine_on(self):
+        from discord_free import bot as B, psp_engine as E
+        settings = {}
+        bot = SimpleNamespace(
+            settings=SimpleNamespace(get=lambda k, d=None: settings.get(k, d), set=lambda k, v: settings.__setitem__(k, v)),
+            _psp_announced=set(), dm=AsyncMock(return_value=True), notify=AsyncMock(), cfg=SimpleNamespace(owners={9}),
+            psp_run_vroad=AsyncMock(return_value="▶️ 始めました（★ランク）"))
+        res = {"product": "psp", "product_key": "rank", "laps": 8, "ref": "R9", "energy": False}
+        with patch("discord_free.psp.engine_on", return_value=True), patch.object(E, "available", return_value=True):
+            await B.FreeBot.psp_announce(bot, "ORD9", res, 5)
+        bot.psp_run_vroad.assert_awaited_once_with("R9")                      # 入金確認で自動実行
+
+    async def test_psp_announce_manual_when_engine_off(self):
+        from discord_free import bot as B, psp_engine as E
+        settings = {}
+        bot = SimpleNamespace(
+            settings=SimpleNamespace(get=lambda k, d=None: settings.get(k, d), set=lambda k, v: settings.__setitem__(k, v)),
+            _psp_announced=set(), dm=AsyncMock(return_value=True), notify=AsyncMock(), cfg=SimpleNamespace(owners={9}),
+            psp_run_vroad=AsyncMock())
+        res = {"product": "psp", "product_key": "rank", "laps": 8, "ref": "R9", "energy": False}
+        with patch("discord_free.psp.engine_on", return_value=False), patch.object(E, "available", return_value=True):
+            await B.FreeBot.psp_announce(bot, "ORD9", res, 5)
+        bot.psp_run_vroad.assert_not_awaited()                               # オフなら自動実行しない（手作業）
+
+    async def test_refresh_button_defers(self):
+        from discord_free import admin
+        calls = {}
+
+        async def fake_run_op(ia, name, args=None, *, defer=None, **kw):
+            calls["name"], calls["defer"] = name, defer
+        with patch.object(admin, "_run_op", fake_run_op):
+            await admin._refresh(SimpleNamespace())
+        self.assertEqual(calls["name"], "refresh_all")
+        self.assertTrue(calls["defer"])                                      # 先に「考え中」にする（タイムアウト防止）

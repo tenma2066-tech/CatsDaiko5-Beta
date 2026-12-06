@@ -408,7 +408,7 @@ async def _ungate(ia):
 
 
 async def _refresh(ia):
-    await _run_op(ia, "refresh_all")
+    await _run_op(ia, "refresh_all", defer=True)   # 約21枚を書き換えるので先に「考え中」（3秒制限でタイムアウトしていた）
 
 
 def _status(key):

@@ -2815,6 +2815,12 @@ class FreeBot(discord.Client):
         for o in self.cfg.owners:
             await self.dm(int(o), f"🎌 **プロスピ代行 作業待ち**：{label}" + who + f"\n{extra}\n"
                           "🔑 引き継ぎ情報・▶️ 開始をDM・✅ 完了（管理パネル「🎌 プロスピ」→「🎌 作業待ち」からも）。", v)
+        from discord_free import psp_engine
+        if psp_mod.engine_on() and psp_engine.available():   # エンジンが有効なら、入金確認で自動で回す（にゃんこ等が自動実行するのと同じ親和性）
+            start = await self.psp_run_vroad(ref)
+            await self.notify("🤖 プロスピ：自動で回します。" + start[:150])
+            if uid:
+                await self.dm(uid, "🤖 自動で代行を開始しました。進み具合はこの DM にお知らせします。")
 
     # ---- 🎰 TNくじ（くわしくは kuji.py。引くのはお店が入金を確認したとき）
     async def kuji_buy(self, interaction: discord.Interaction):
