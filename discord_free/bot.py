@@ -61,6 +61,7 @@ def panel_text(game: str, kyash_ready: bool) -> str:
             + free +
             f"{paid}\n"
             "・進み具合は「🔄 自分の状況」、クーポン・購入履歴は「👤 マイページ」\n"
+            + (risk_text(game) + "\n" if game in ("tsum", "puni") else "") +
             "-# 引継ぎコードやパスワードは、あなたにしか見えない形でやり取りします。持っているクーポンは、支払い画面の「🎟 クーポンを使う」で選べます。\n"
             "-# 注文した時点で「📜 利用規約」に同意したものとみなします。")
 
@@ -404,16 +405,18 @@ class PspPanel(discord.ui.View):
 class PspModal(discord.ui.Modal):
     """引き継ぎコード・パスワード（＋カスタムは周回数）。中身は暗号化して預かる。"""
 
-    def __init__(self, bot: "FreeBot", product: str):
+    def __init__(self, bot: "FreeBot", product: str, prefill: dict | None = None):
         super().__init__(title=f"プロスピ代行：{psp_mod.PRODUCTS[product][0][:30]}")
         self.bot, self.product = bot, product
-        self.trans_cd = discord.ui.TextInput(label="引き継ぎコード（英数字8文字）", min_length=8, max_length=8)
-        self.password = discord.ui.TextInput(label="引き継ぎパスワード", max_length=64)
+        pre = prefill or {}   # 「✏️ 入れ直す」では前の入力を入れておく
+        self.trans_cd = discord.ui.TextInput(label="引き継ぎコード（英数字8文字）", min_length=8, max_length=8,
+                                             default=pre.get("trans_cd") or None)
+        self.password = discord.ui.TextInput(label="引き継ぎパスワード", max_length=64, default=pre.get("password") or None)
         self.add_item(self.trans_cd)
         self.add_item(self.password)
         self.laps = None
         if psp_mod.PRODUCTS[product][4]:   # カスタム
-            self.laps = discord.ui.TextInput(label="周回数（10〜100・10周ごと）", max_length=3, default="10")
+            self.laps = discord.ui.TextInput(label="周回数（10〜100・10周ごと）", max_length=3, default=pre.get("laps") or "10")
             self.add_item(self.laps)
 
     async def on_submit(self, interaction: discord.Interaction):
@@ -423,8 +426,13 @@ class PspModal(discord.ui.Modal):
             if not raw.isdigit():
                 return await interaction.response.send_message("⚠️ 周回数は数字で入れてください。", ephemeral=True)
             laps = int(raw)
-        await self.bot.psp_create(interaction, self.product, str(self.trans_cd.value).strip(),
-                                  str(self.password.value), laps)
+        code, pw, bot, product = str(self.trans_cd.value).strip(), str(self.password.value), self.bot, self.product
+        rows = [("引き継ぎコード", code, False), ("引き継ぎパスワード", pw, True)] + ([("周回数", str(laps), False)] if self.laps is not None else [])
+
+        async def go(ia):
+            await bot.psp_create(ia, product, code, pw, laps)
+        await check_inputs(interaction, "psp", rows, go,
+                           lambda: PspModal(bot, product, {"trans_cd": code, "password": pw, "laps": str(laps) if laps else ""}))
 
 
 class KujiPanel(discord.ui.View):
@@ -698,7 +706,10 @@ def build_wizard(bot: "FreeBot", game: str) -> Wizard:
                 return await interaction.response.send_modal(LoginModal(v, mode, values))
             if values:
                 return await interaction.response.send_modal(ValueModal(v, mode, values))
-            await bot.quote_and_confirm(interaction, v, core.tsum_body(mode, menus))
+
+            async def ok(ia):
+                await bot.quote_and_confirm(ia, v, core.tsum_body(mode, menus))
+            await check_inputs(interaction, "tsum", [], ok)
 
         v.add_button("▶️ 次へ", discord.ButtonStyle.primary, go)
 
@@ -718,10 +729,99 @@ def build_wizard(bot: "FreeBot", game: str) -> Wizard:
                     ephemeral=True)
             if core.puni_needs_login(menus):
                 return await interaction.response.send_modal(LoginModal(v, "email", lap=lap))
-            await bot.quote_and_confirm(interaction, v, core.puni_body(menus))
+
+            async def ok(ia):
+                await bot.quote_and_confirm(ia, v, core.puni_body(menus))
+            await check_inputs(interaction, "puni", [], ok)
 
         v.add_button("▶️ 次へ", discord.ButtonStyle.primary, go)
     return v
+
+
+# ================================================================ 入力の確認・「失敗することがある」の了承（2026-12-07）
+# 引き継ぎコード・パスワードの打ちまちがいで失敗する注文が多いので、送る前に本人に見せて確かめてもらう（全ゲーム）。
+# ツムツム・ぷにぷに・プロスピは、IP（つながり）やアカウントの状態で失敗することがあるのを、先に了承してもらう。
+TSUM_HEART_NOTE = ("❤️ ツムツムは **ハート無制限、または500個以上** をおすすめします"
+                   "（ハートが足りないと、途中で止まる・失敗することがあります）。")
+RISK_GAMES = {"tsum": "ツムツム", "puni": "ぷにぷに", "psp": "プロスピ"}
+RISK_NOTE = ("⚠️ **{game}は、IP（ネットのつながり）やアカウントの状態によっては、ログイン・代行に失敗することがあります。**"
+             "失敗したときは「🔄 自分の状況」か「🎫 お問い合わせ」からご相談ください。")
+
+
+def risk_text(game: str) -> str:
+    out = [TSUM_HEART_NOTE] if game == "tsum" else []
+    if game in RISK_GAMES:
+        out.append(RISK_NOTE.format(game=RISK_GAMES[game]))
+    return "\n".join(out)
+
+
+def input_problem(value: str) -> str:
+    """打ちまちがいの多い形（全角・空白・日本語）。問題が無ければ空。"""
+    v = str(value or "")
+    if not v.strip():
+        return "空です"
+    if v != v.strip():
+        return "前後に空白があります"
+    if any(ch.isspace() for ch in v):
+        return "途中に空白があります"
+    if any(0xFF01 <= ord(ch) <= 0xFF5E or ch == "\u3000" for ch in v):
+        return "全角の英数字・記号が入っています（半角で）"
+    if any(ord(ch) > 0x2E80 for ch in v):
+        return "日本語の文字が入っています"
+    return ""
+
+
+def _shown(value: str, secret: bool) -> str:
+    v = str(value or "").replace("`", "ˋ")
+    if not v:
+        return "（空）"
+    return f"||`{v}`||" if secret else f"`{v}`"
+
+
+def check_text(game: str, rows) -> str:
+    """rows：[(見出し, 値, 秘密か)]。秘密（パスワード）は黒く隠して、押すと見えるように。"""
+    parts = []
+    if rows:
+        lines = [f"・{label}：{_shown(val, secret)}" for label, val, secret in rows]
+        warns = [f"⚠️ {label}：{w}" for label, val, _s in rows for w in [input_problem(val)] if w]
+        parts.append("🔎 **入力の確認**（あなたにしか見えません）\n" + "\n".join(lines + warns)
+                     + "\n-# 打ちまちがいがあると、ログイン・引き継ぎに失敗します。パスワードは黒い部分を押すと見えます。")
+    risk = risk_text(game)
+    if risk:
+        parts.append(risk)
+    return "\n\n".join(parts)[:1990]
+
+
+class CheckView(discord.ui.View):
+    """「✅ 次へ」（1回だけ）と「✏️ 入れ直す」（前の入力を入れたフォームを開き直す）。"""
+
+    def __init__(self, game: str, has_rows: bool, proceed, reopen=None):
+        super().__init__(timeout=VIEW_TIMEOUT)
+        self.proceed, self.reopen, self.used = proceed, reopen, False
+        risky = game in RISK_GAMES
+        label = ("✅ 合っている・了承して次へ" if has_rows else "✅ 了承して次へ") if risky else "✅ 合っている（次へ）"
+        ok = discord.ui.Button(label=label, style=discord.ButtonStyle.success)
+        ok.callback = self._ok
+        self.add_item(ok)
+        if reopen is not None:
+            again = discord.ui.Button(label="✏️ 入れ直す", style=discord.ButtonStyle.secondary)
+            again.callback = self._again
+            self.add_item(again)
+
+    async def _ok(self, interaction: discord.Interaction):
+        if self.used:   # 2回押して注文が2つできないように
+            return await interaction.response.send_message("もう次へ進めています。上の画面をご確認ください。", ephemeral=True)
+        self.used = True
+        await self.proceed(interaction)
+
+    async def _again(self, interaction: discord.Interaction):
+        await interaction.response.send_modal(self.reopen())
+
+
+async def check_inputs(interaction: discord.Interaction, game: str, rows, proceed, reopen=None) -> None:
+    """入力を本人に見せて確かめる（ツムツム・ぷにぷに・プロスピは「失敗することがある」の了承も）。確かめたら proceed(押した人)。"""
+    await interaction.response.send_message(check_text(game, rows), ephemeral=True,
+                                            view=CheckView(game, bool(rows), proceed, reopen))
 
 
 # ================================================================ 入力フォーム
@@ -735,12 +835,20 @@ class NyankoModal(discord.ui.Modal, title="にゃんこ：引継ぎ"):
     transfer = discord.ui.TextInput(label="引継ぎコード", max_length=64)
     confirm = discord.ui.TextInput(label="暗証番号", max_length=16)
 
-    def __init__(self, v: Wizard):
+    def __init__(self, v: Wizard, transfer: str = "", confirm: str = ""):
         super().__init__()
         self.v = v
+        self.transfer.default = transfer or None   # 「✏️ 入れ直す」では前の入力を入れておく
+        self.confirm.default = confirm or None
 
     async def on_submit(self, interaction: discord.Interaction):
-        await self.v.bot.quote_and_confirm(interaction, self.v, nyanko_order(self.v, str(self.transfer.value), str(self.confirm.value)))
+        v, t, c = self.v, str(self.transfer.value), str(self.confirm.value)
+        body = nyanko_order(v, t, c)
+
+        async def go(ia):
+            await v.bot.quote_and_confirm(ia, v, body)
+        await check_inputs(interaction, "nyanko", [("引継ぎコード", t, False), ("暗証番号", c, True)], go,
+                           lambda: NyankoModal(v, t, c))
 
 
 class NyankoAccountView(discord.ui.View):
@@ -877,11 +985,16 @@ class LoginModal(discord.ui.Modal):
     login = discord.ui.TextInput(label="ログインID", max_length=160)
     password = discord.ui.TextInput(label="パスワード", max_length=160)
 
-    def __init__(self, v: Wizard, mode: str, values=(), lap: str | None = None):
+    def __init__(self, v: Wizard, mode: str, values=(), lap: str | None = None, prefill: dict | None = None):
         super().__init__(title=("ツムツム" if v.game == "tsum" else "ぷにぷに") + "：ログイン")
-        self.v, self.mode, self.lap = v, mode, lap
+        self.v, self.mode, self.lap, self.values = v, mode, lap, tuple(values)
         self.login.label = "引き継ぎ番号" if (v.game == "tsum" and mode == "guest") else "メールアドレス"
         self.boxes = _value_inputs(self, values) if v.game == "tsum" else {}
+        pre = prefill or {}   # 「✏️ 入れ直す」では前の入力を入れておく
+        self.login.default = pre.get("login") or None
+        self.password.default = pre.get("password") or None
+        for key, box in self.boxes.items():
+            box.default = pre.get("v:" + key) or None
         if lap:   # ぷにぷにの周回：ステージIDと回数
             low, high = puni_service.value_limits(lap)
             unit = puni_service.MENUS[lap]["unit"]
@@ -889,8 +1002,17 @@ class LoginModal(discord.ui.Modal):
             self.count = discord.ui.TextInput(
                 label=f"{'周回する回数' if lap == 'puni_farm' else '回す時間'}（{low}〜{high}{unit}）"
                       + ("・10周ごとの料金" if lap == "puni_farm" else "・1時間ごとの料金"), max_length=4)
+            self.stage.default = pre.get("stage") or None
+            self.count.default = pre.get("count") or None
             self.add_item(self.stage)
             self.add_item(self.count)
+
+    def _prefill(self) -> dict:
+        pre = {"login": str(self.login.value or ""), "password": str(self.password.value or "")}
+        pre.update({"v:" + k: str(b.value or "") for k, b in self.boxes.items()})
+        if self.lap:
+            pre.update(stage=str(self.stage.value or ""), count=str(self.count.value or ""))
+        return pre
 
     async def on_submit(self, interaction: discord.Interaction):
         v = self.v
@@ -913,7 +1035,12 @@ class LoginModal(discord.ui.Modal):
                                                                    "もう一度「▶️ 次へ」から入れてください。", ephemeral=True)
                 laps = {self.lap: (stage, n)}
             body = core.puni_body(v.picked("menus"), str(self.login.value), str(self.password.value), laps)
-        await v.bot.quote_and_confirm(interaction, v, body)
+
+        async def go(ia):
+            await v.bot.quote_and_confirm(ia, v, body)
+        pre = self._prefill()
+        await check_inputs(interaction, v.game, [(self.login.label, pre["login"], False), ("パスワード", pre["password"], True)], go,
+                           lambda: LoginModal(v, self.mode, self.values, self.lap, pre))
 
 
 class ValueModal(discord.ui.Modal):
@@ -928,7 +1055,11 @@ class ValueModal(discord.ui.Modal):
         qty, err = _read_values(self.boxes)
         if err:
             return await interaction.response.send_message(f"⚠️ {err}\nもう一度「▶️ 次へ」から入れてください。", ephemeral=True)
-        await self.v.bot.quote_and_confirm(interaction, self.v, core.tsum_body(self.mode, self.v.picked("menus"), qty=qty))
+        body = core.tsum_body(self.mode, self.v.picked("menus"), qty=qty)
+
+        async def go(ia):
+            await self.v.bot.quote_and_confirm(ia, self.v, body)
+        await check_inputs(interaction, "tsum", [], go)   # ログインは無いが、ハートと「失敗することがある」は了承してもらう
 
 
 class CaptchaModal(discord.ui.Modal, title="画像認証"):
@@ -4903,7 +5034,8 @@ class FreeBot(discord.Client):
                 ephemeral=True)
         used = core.FREE_MAX > 0 and not self.free.unlimited(uid) and self.free.store.used_today(uid)
         if not used:   # ふつうはここ（確認なしですぐ返事できる）
-            return await interaction.response.send_message(f"{core.GAME_LABELS[game]} のメニューを選んでください。",
+            return await interaction.response.send_message(f"{core.GAME_LABELS[game]} のメニューを選んでください。"
+                                                           + ("\n" + TSUM_HEART_NOTE if game == "tsum" else ""),
                                                            view=build_wizard(self, game), ephemeral=True)
         await interaction.response.defer(ephemeral=True, thinking=True)   # Kyash の確認を待つので先に返事
         if not await asyncio.to_thread(self.free.pay_ready):            # 無料は使い切り・支払いもまだ → 進めない

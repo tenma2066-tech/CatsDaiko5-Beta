@@ -23,8 +23,10 @@ class Embed(unittest.TestCase):
         text = "\n".join(f.name + f.value for f in e.fields)
         for want in ("<#1>", "<#2>", "<#3>", "<#4>", "<#5>", "注文する", "星と感想", "Kyash", "PayPay"):
             self.assertIn(want, text)
-        self.assertNotIn("ぷにぷに", text)                       # 置いていないチャンネルの行は出さない（👻 だけ残らない）
-        self.assertNotIn("👻", text)
+        flow = next(f.value for f in e.fields if f.name.startswith("②"))
+        self.assertNotIn("👻", flow)                             # 置いていないチャンネル（ぷにぷに）のリンクは出さない
+        self.assertIn("確かめる画面", flow)                       # 入力の確認がある
+        self.assertIn("ハート無制限", text)
         self.assertNotIn("③ そのほかの商品", text)              # 中身が無い項目ごと出さない
         self.assertNotIn("None", text)
 
