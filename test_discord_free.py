@@ -3629,7 +3629,7 @@ class NyankoFlow(unittest.TestCase):
             fake = SimpleNamespace(free=SimpleNamespace(A=A))
             v = B.build_wizard(fake, "nyanko")
             labels = [c.label for c in v.children if isinstance(c, B.discord.ui.Button)]
-            self.assertEqual(labels, ["② 個数を決める", "② キャラを個別に", "▶️ 次へ（アカウント）"])   # 従来の3つのボタンは無し
+            self.assertEqual(labels, ["② 個数を決める", "② キャラを個別に", "② イベステを選ぶ", "▶️ 次へ（アカウント）"])   # 従来の3つのボタンは無し・イベステは 2026-12-07 に追加
             m = B.QtyModal(v, ["猫缶", "XP", "NP", "にゃんチケ", "レアチケ"], ["プラチケ"])
             self.assertEqual(len(m.children), 5)                                      # フォームは5つまで
             acct = [c.label for c in B.NyankoAccountView(v).children]

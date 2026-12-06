@@ -665,10 +665,10 @@ def build_wizard(bot: "FreeBot", game: str) -> Wizard:
         v.add_select("subs1", "① キャラ・ストーリー", _options(subs[:split], str, price_of=nyp))
         v.add_select("subs2", "① レジェンド・そのほかのステージ", _options(subs[split:], str, price_of=nyp))
         v.add_select("others", "① そのほか", _options(A.OTHERS, str, price_of=nyp))
-        v.chars, v.cat_settings, v.qty = [], {}, {}
+        v.chars, v.cat_settings, v.qty, v.events, v.events_pre = [], {}, {}, [], False
 
         async def need_pick(interaction):
-            if v.picked("items", "subs1", "subs2", "others") or v.chars:
+            if v.picked("items", "subs1", "subs2", "others") or v.chars or v.events:
                 return False
             await interaction.response.send_message("先に ① でメニューを1つ以上選んでください。", ephemeral=True)
             return True
@@ -682,16 +682,21 @@ def build_wizard(bot: "FreeBot", game: str) -> Wizard:
         async def pick_cats(interaction):
             await interaction.response.send_modal(CatModal(v))
 
+        async def pick_events(interaction):
+            p = EventPicker(v)
+            await interaction.response.send_message(p.text()[:1990], view=p, ephemeral=True)
+
         async def next_step(interaction):
             if await need_pick(interaction):
                 return
             v.qty = {k: n for k, n in v.qty.items() if k in v.picked("items")}   # 選ぶのをやめたアイテムの個数は捨てる
-            text = core.nyanko_summary(v.picked("items"), v.qty, v.picked("subs1", "subs2"), v.picked("others"), v.chars)
+            text = core.nyanko_summary(v.picked("items"), v.qty, v.picked("subs1", "subs2"), v.picked("others"), v.chars, v.events)
             await interaction.response.send_message(f"**③ アカウントを選んでください**\n{text}", ephemeral=True,
                                                     view=NyankoAccountView(v))
 
         v.add_button("② 個数を決める", discord.ButtonStyle.primary, amounts)
         v.add_button("② キャラを個別に", discord.ButtonStyle.secondary, pick_cats)
+        v.add_button("② イベステを選ぶ", discord.ButtonStyle.secondary, pick_events)
         v.add_button("▶️ 次へ（アカウント）", discord.ButtonStyle.success, next_step)
 
     elif game == "tsum":
@@ -831,11 +836,122 @@ async def check_inputs(interaction: discord.Interaction, game: str, rows, procee
                                             view=CheckView(game, bool(rows), proceed, reopen))
 
 
+# ================================================================ にゃんこのイベステを選ぶ（2026-12-07・ウェブ版と同じ一覧）
+class EventSearchModal(discord.ui.Modal, title="イベステを名前で探す"):
+    q = discord.ui.TextInput(label="マップ名の一部（例：狂乱、降臨、絶、クリスマス）", max_length=30, required=False)
+
+    def __init__(self, picker: "EventPicker"):
+        super().__init__()
+        self.picker = picker
+
+    async def on_submit(self, interaction: discord.Interaction):
+        self.picker.query, self.picker.page = str(self.q.value or "").strip(), 0
+        await self.picker.show(interaction)
+
+
+class EventPicker(discord.ui.View):
+    """イベステの一覧から選ぶ（25件ずつのページ・よく使う絞り込み・名前で探す・前提はクリア済み）。選んだものは Wizard の events に入る。"""
+
+    def __init__(self, v: "Wizard"):
+        super().__init__(timeout=VIEW_TIMEOUT)
+        self.v, self.query, self.page = v, "", 0
+        if not hasattr(v, "events"):
+            v.events, v.events_pre = [], False
+        self._build()
+
+    def _maps(self):
+        return core.event_filter(self.query)
+
+    def _build(self):
+        self.clear_items()
+        maps = self._maps()
+        pages = max(1, -(-len(maps) // core.EVENT_PAGE))
+        self.page = max(0, min(self.page, pages - 1))
+        cur = maps[self.page * core.EVENT_PAGE:(self.page + 1) * core.EVENT_PAGE]
+        chosen = set(self.v.events)
+        if cur:
+            sel = discord.ui.Select(placeholder=f"🗺 マップを選ぶ（{self.page + 1}/{pages}ページ・このページで何件でも）",
+                                    min_values=0, max_values=len(cur), row=0, options=[
+                discord.SelectOption(label=(m["name"] + (f"（冠{m['stars']}）" if int(m.get("stars") or 1) > 1 else ""))[:100],
+                                     value=str(m["id"]), description=core.event_option_desc(m), default=m["id"] in chosen)
+                for m in cur])
+            ids = [m["id"] for m in cur]
+
+            async def picked(ia, sel=sel, ids=ids):
+                keep = [i for i in self.v.events if i not in ids]          # ほかのページで選んだものは残す
+                new = keep + [int(x) for x in sel.values]
+                if len(new) > core.EVENT_MAX:
+                    return await ia.response.send_message(f"⚠️ イベステは1回の注文で{core.EVENT_MAX}マップまでです。", ephemeral=True)
+                self.v.events = new
+                await self.show(ia)
+            sel.callback = picked
+            self.add_item(sel)
+        preset = discord.ui.Select(placeholder="🔎 よく使う絞り込み", row=1, options=[
+            discord.SelectOption(label="すべて（番号の順）", value="")] + [
+            discord.SelectOption(label=k, value=q, default=(q == self.query and bool(q))) for k, q in core.EVENT_PRESETS.items()])
+
+        async def filt(ia):
+            self.query, self.page = preset.values[0], 0
+            await self.show(ia)
+        preset.callback = filt
+        self.add_item(preset)
+        for label, step, row, ok in (("◀ 前", -1, 2, self.page > 0), ("次 ▶", 1, 2, self.page < pages - 1)):
+            b = discord.ui.Button(label=label, style=discord.ButtonStyle.secondary, row=row, disabled=not ok)
+
+            async def move(ia, step=step):
+                self.page += step
+                await self.show(ia)
+            b.callback = move
+            self.add_item(b)
+        search = discord.ui.Button(label="🔍 名前で探す", style=discord.ButtonStyle.primary, row=2)
+
+        async def ask(ia):
+            await ia.response.send_modal(EventSearchModal(self))
+        search.callback = ask
+        self.add_item(search)
+        clear = discord.ui.Button(label="🧹 選んだのを全部外す", style=discord.ButtonStyle.danger, row=2, disabled=not self.v.events)
+
+        async def wipe(ia):
+            self.v.events = []
+            await self.show(ia)
+        clear.callback = wipe
+        self.add_item(clear)
+        pre = discord.ui.Button(label=("☑" if self.v.events_pre else "☐") + " 前提のステージはクリア済み",
+                                style=discord.ButtonStyle.success if self.v.events_pre else discord.ButtonStyle.secondary, row=3)
+
+        async def toggle(ia):
+            self.v.events_pre = not self.v.events_pre
+            await self.show(ia)
+        pre.callback = toggle
+        self.add_item(pre)
+
+    def text(self) -> str:
+        n = len(self.v.events)
+        maps = self._maps()
+        head = (f"## 🗺 イベステ（イベントステージ）\nマップごとにクリア済みにします（1マップ {core.pricing.PRICES['other']:,}円）。"
+                "「キャラ付き」はドロップするキャラも獲得済みに。\n"
+                f"**選んでいるもの：{n}マップ（{n * core.pricing.PRICES['other']:,}円）**")
+        if n:
+            head += "\n" + "、".join(core.event_name(i) for i in self.v.events[:12]) + ("…" if n > 12 else "")
+        miss = core.event_missing(self.v.events)
+        if miss and not self.v.events_pre:
+            names = "、".join(core.event_name(i) for i, _m in miss[:3]) + ("ほか" if len(miss) > 3 else "")
+            head += (f"\n⚠️ {names} は、前のステージのクリアが必要です。いっしょに選ぶか、もうクリアしていれば「☐ 前提のステージはクリア済み」を押してください"
+                     "（引継ぎコードで頼むときだけ使えます）。")
+        shown = f"「{next((k for k, q in core.EVENT_PRESETS.items() if q == self.query), self.query)}」で絞り込み・" if self.query else ""
+        return head + f"\n-# {shown}{len(maps)}マップ。選び終わったら、メニューの画面で「▶️ 次へ（アカウント）」を押してください。"
+
+    async def show(self, interaction: discord.Interaction):
+        self._build()
+        await interaction.response.edit_message(content=self.text()[:1990], view=self)
+
+
 # ================================================================ 入力フォーム
 def nyanko_order(v: "Wizard", transfer: str = "", confirm: str = "") -> dict:
     return core.nyanko_body(v.picked("items"), v.picked("subs1", "subs2"), v.picked("others"), transfer, confirm,
                             ",".join(map(str, getattr(v, "chars", []))), cat_settings=getattr(v, "cat_settings", {}),
-                            qty=getattr(v, "qty", {}))
+                            qty=getattr(v, "qty", {}), events=getattr(v, "events", []),
+                            events_pre_done=getattr(v, "events_pre", False))
 
 
 class NyankoModal(discord.ui.Modal, title="にゃんこ：引継ぎ"):

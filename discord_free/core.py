@@ -219,7 +219,8 @@ class PanelStore:
 
 
 # ---------------------------------------------------------------- 注文内容の組み立て（ウェブの /run と同じ形）
-def nyanko_body(items, subs, others, transfer="", confirm="", chars="", cat_settings=None, qty=None) -> dict:
+def nyanko_body(items, subs, others, transfer="", confirm="", chars="", cat_settings=None, qty=None,
+                events=None, events_pre_done=False) -> dict:
     """cat_settings：{表示番号: {base_level, plus_level, form, talents_all}}（ウェブの /run と同じ形）。
     qty：{アイテム: 個数}。個数を決めたアイテムは qty にだけ入れる（items は「MAXにする」アイテム）。"""
     qty = {k: int(v) for k, v in (qty or {}).items()}
@@ -229,6 +230,9 @@ def nyanko_body(items, subs, others, transfer="", confirm="", chars="", cat_sett
         body["qty"] = {k: str(v) for k, v in qty.items()}
     if cat_settings:
         body["cat_settings"] = {str(k): dict(v) for k, v in cat_settings.items()}
+    if events:   # イベステ（マップ番号。ウェブの /run と同じ形。前提の確認もお店の本体がする）
+        body["events"] = [int(i) for i in events]
+        body["events_pre_done"] = bool(events_pre_done)
     return body
 
 
@@ -237,7 +241,7 @@ def item_limit(name: str) -> int:
     return int(engine.QUANTITY_ITEM_LIMITS.get(name, 999))
 
 
-def nyanko_summary(items, qty: dict, subs, others, chars) -> str:
+def nyanko_summary(items, qty: dict, subs, others, chars, events=()) -> str:
     """選んだ内容の一覧（お客さんに見せる）。"""
     rows = []
     for it in items:
@@ -248,6 +252,9 @@ def nyanko_summary(items, qty: dict, subs, others, chars) -> str:
         rows.append("・そのほか：" + "、".join(others))
     if chars:
         rows.append(f"・キャラを個別に：{len(chars)}体")
+    if events:
+        names = [event_name(i) for i in list(events)[:8]]
+        rows.append(f"・イベステ：{len(events)}マップ（" + "、".join(names) + ("…" if len(events) > 8 else "") + "）")
     return "\n".join(rows) or "（まだ何も選んでいません）"
 
 
@@ -456,7 +463,8 @@ class Free:
             raw = body.get("cat_settings") or {}
             settings = {int(k) - self.A.DB_OFFSET: v for k, v in raw.items()} or None   # /run と同じ（内部番号に直す）
             qty = {k: int(v) for k, v in (body.get("qty") or {}).items()}
-            return int(compute_amount(body.get("items") or [], body.get("subs") or [], body.get("others") or [],
+            others = list(body.get("others") or []) + [f"{pricing.EV_PREFIX}{int(i)}" for i in body.get("events") or []]   # /run と同じく数える
+            return int(compute_amount(body.get("items") or [], body.get("subs") or [], others,
                                       qty, cat_nums or [], False, False, settings)[0])
         except Exception:  # noqa: BLE001
             return None
@@ -700,3 +708,64 @@ def menu_price(game: str, key: str) -> str:
     except (KeyError, AttributeError, TypeError, ValueError):
         return ""
     return ""
+
+
+
+# ---------------------------------------------------------------- にゃんこのイベステ（イベントステージ・2026-12-07）
+# ウェブ版と同じ一覧（pricing.EVENT_MAPS・436マップ・コラボは除く）。1マップ = 「その他」1件分。前提（狂乱→大狂乱など）はお店の本体が確かめる。
+EVENT_PAGE = 25
+EVENT_MAX = 400          # /run と同じ（1回の注文で）
+EVENT_PRESETS = {        # よく使う絞り込み（名前に入っている言葉）
+    "狂乱": "狂乱の", "大狂乱": "大狂乱", "開眼": "開眼", "絶・〇〇": "絶・", "降臨": "降臨",
+    "曜日・経験値": "曜日|曜ステージ|経験値|土日|にゃんチケ", "キャラ付き": "@drops", "前提あり": "@reqs",
+}
+
+
+def event_maps() -> list[dict]:
+    return list(pricing.EVENT_MAPS)
+
+
+def event_name(i) -> str:
+    m = pricing.EVENT_BY_ID.get(int(i))
+    return m["name"] if m else f"マップ{i}"
+
+
+def event_filter(query: str = "") -> list[dict]:
+    """名前で絞り込む（「|」でどれか・@drops＝キャラ付き・@reqs＝前提あり）。空なら全部（番号の順）。"""
+    import unicodedata
+    q = unicodedata.normalize("NFKC", str(query or "")).strip()
+    maps = event_maps()
+    if not q:
+        return maps
+    if q == "@drops":
+        return [m for m in maps if m.get("drops")]
+    if q == "@reqs":
+        return [m for m in maps if m.get("reqs")]
+    if q == "狂乱の":
+        return [m for m in maps if "狂乱の" in m["name"] and "大狂乱" not in m["name"]]
+    words = [w for w in q.split("|") if w]
+    return [m for m in maps if any(w in unicodedata.normalize("NFKC", m["name"]) for w in words)]
+
+
+def event_option_desc(m: dict) -> str:
+    """プルダウンの小さい字：値段・冠・キャラ付き・前提。"""
+    parts = [f"{pricing.PRICES['other']:,}円"]
+    if int(m.get("stars") or 1) > 1:
+        parts.append(f"冠{m['stars']}")
+    if m.get("drops"):
+        parts.append("キャラ付き")
+    reqs = m.get("reqs") or []
+    if reqs:
+        parts.append("前提：" + ("狂乱9種すべて" if len(reqs) > 3 else "・".join(event_name(r) for r in reqs)))
+    return "・".join(parts)[:100]
+
+
+def event_missing(selected) -> list[tuple[int, list[int]]]:
+    """前提が足りないもの：[(マップ, 足りない前提)]（いっしょに選んでいないもの）。"""
+    sel = set(int(i) for i in selected)
+    out = []
+    for i in selected:
+        miss = [r for r in (pricing.EVENT_BY_ID.get(int(i), {}).get("reqs") or []) if r not in sel]
+        if miss:
+            out.append((int(i), miss))
+    return out
