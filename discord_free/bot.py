@@ -1524,6 +1524,30 @@ ORDER_STATE_JA = {"unpaid": "💳 お支払い待ち", "paying": "⏳ 確認中"
                   "starting": "⚙️ 開始中", "started": "⚙️ 実行中", "done": "✅ 完了", "dead": "⚠️ 要確認"}
 
 
+class MuseButton(discord.ui.DynamicItem[discord.ui.Button], template=r"muse:(?P<a>ok|no):(?P<rid>[A-Za-z0-9][A-Za-z0-9_-]{0,59})"):
+    """🤝 Muse のお願いの承認カードのボタン（お願いの番号を持つので、再起動のあとでも押せる・2026-12-07）。"""
+
+    def __init__(self, action: str, rid: str):
+        self.action, self.rid = action, rid
+        super().__init__(discord.ui.Button(label="✅ 実行" if action == "ok" else "❌ 見送る",
+                                           style=discord.ButtonStyle.success if action == "ok" else discord.ButtonStyle.secondary,
+                                           custom_id=f"muse:{action}:{rid}"))
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(match["a"], match["rid"])
+
+    async def callback(self, interaction: discord.Interaction):
+        await interaction.client.muse_decide(interaction, self.rid, self.action == "ok")
+
+
+def muse_view(rid: str) -> discord.ui.View:
+    v = discord.ui.View(timeout=None)
+    v.add_item(MuseButton("ok", rid))
+    v.add_item(MuseButton("no", rid))
+    return v
+
+
 class RetryButton(discord.ui.DynamicItem[discord.ui.Button], template=r"free:rt:(?P<oid>[A-Za-z0-9_-]{1,80})"):
     """「🔁 もう一度実行する」。注文番号をボタンに持つので、Bot の再起動・Mac の停止の後でも押せる（DM からも）。"""
 
@@ -1785,7 +1809,7 @@ class PanelNotPrivate(Exception):
                 "管理者だけが持つロール・必要なボットなら `/panel-access` で許可してください。")
 
 
-PRIVATE_KINDS = frozenset(core.ADMIN_KINDS) | {"console", "xbot", "files"}   # 管理者とボットだけが見えるチャンネルにしか置かない
+PRIVATE_KINDS = frozenset(core.ADMIN_KINDS) | {"console", "xbot", "files", "muse"}   # 管理者とボットだけが見えるチャンネルにしか置かない
 
 
 class FreeBot(discord.Client):
@@ -1883,7 +1907,8 @@ class FreeBot(discord.Client):
         self.add_view(admin.ConsoleView(False))   # 遠隔操作（開く／閉じる の両方の形）と、コンソールの画面の下のボタン
         self.add_view(admin.ConsoleView(True))
         self.add_view(admin.ScreenView())
-        self.add_dynamic_items(ReviewButton, RetryButton, FixButton, OrderTicketButton, promo.ReviewButton, community.ListingButton, vend.AgainButton)   # 感想・やり直しのボタン（再起動後・時間がたっても押せる）
+        self.add_dynamic_items(ReviewButton, RetryButton, FixButton, OrderTicketButton, promo.ReviewButton, community.ListingButton, vend.AgainButton,
+                               MuseButton)   # 感想・やり直しのボタン（再起動後・時間がたっても押せる）
 
         @self.tree.command(name="free-setup", description="無料代行パネルを、いまのチャンネルに置く（管理者だけ）")
         @app_commands.describe(game="このチャンネルで受け付けるゲーム")
@@ -2360,6 +2385,7 @@ class FreeBot(discord.Client):
                 await self.restart_tick()
                 await self.invite_tick()
                 await self.xbot_tick()
+                await self.muse_tick()
             except Exception:  # noqa: BLE001  見張りが落ちてもお店は止めない
                 log.exception("free: watch failed")
             await asyncio.sleep(self.WATCH_EVERY)
@@ -2432,6 +2458,165 @@ class FreeBot(discord.Client):
                 await support.lock_channel(ch, guild, await support.keep_list(guild, self.cfg.owners))
         state = await self._place(ch, "guide")
         return f"📖 <#{ch.id}> に利用方法のパネルを{'置きました' if state == 'placed' else '最新にしました'}。"
+
+    # ---- 🤝 Muse Bridge（くわしくは musebridge.py・2026-12-07）
+    MUSE_EVERY = 60
+
+    async def muse_tick(self) -> None:
+        """1分ごと：muse-bridge を取り込み、お願いを振り分ける（重い道具もあるので裏で・重ならないように）。"""
+        if not self.settings.get("muse_on"):
+            return
+        t = getattr(self, "_muse_task", None)
+        if (t is not None and not t.done()) or time.time() - getattr(self, "_muse_at", 0.0) < self.MUSE_EVERY:
+            return
+        self._muse_at = time.time()
+        self._muse_task = asyncio.create_task(self.muse_cycle())
+
+    def _muse_owner(self) -> int:
+        return int(sorted(self.cfg.owners)[0]) if self.cfg.owners else 0
+
+    async def muse_tool(self, name: str, inp: dict) -> tuple[str, bool]:
+        """見るだけの道具（管理AI と同じ）。台帳の見るだけの操作は、オーナーとして呼ぶ（読むだけ）。"""
+        from types import SimpleNamespace
+        return await self.admin_ai_tool(SimpleNamespace(owner=self._muse_owner()), name, inp)
+
+    async def muse_status_text(self) -> str:
+        from discord_free import xbotmac
+        parts = [await self.admin_ai_status()]
+        try:
+            parts.append("## 売上\n" + await asyncio.to_thread(admin.sales_text, self.free.A.paypay_gateway))
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            if await asyncio.to_thread(xbotmac.installed):
+                parts.append("## X自動化\n" + await asyncio.to_thread(xbotmac.panel_text, bool(self.settings.get("xbot_on"))))
+        except Exception:  # noqa: BLE001
+            pass
+        return "\n\n".join(parts)
+
+    async def muse_cycle(self) -> int:
+        """取り込み → お願いを1つずつ（見るだけはすぐ・変えるものは承認カード・だめなものは理由）→ 書き戻し。戻り値は扱った数。"""
+        from discord_free import musebridge as M
+        from discord_free import opsreg
+        done = 0
+        try:
+            if not await asyncio.to_thread(M.ready):
+                await asyncio.to_thread(M.clone)
+            await asyncio.to_thread(M.pull)
+            if not getattr(self, "_muse_ops_written", False):
+                await asyncio.to_thread(M.write_operations, opsreg.REG)
+                self._muse_ops_written = True
+            if time.time() - float(self.settings.get("muse_status_at") or 0) > M.STATUS_EVERY:
+                await asyncio.to_thread(M.write_status, await self.muse_status_text())
+                self.settings.set("muse_status_at", time.time())
+            view, change = adminai.operations(opsreg.REG)
+            now = time.time()
+            self._muse_hour = [x for x in getattr(self, "_muse_hour", []) if now - x < 3600]
+            for path in (await asyncio.to_thread(M.inbox))[:M.PER_TICK]:
+                if len(self._muse_hour) >= M.PER_HOUR:
+                    break
+                self._muse_hour.append(now)
+                done += 1
+                try:
+                    req = await asyncio.to_thread(M.parse, path)
+                except M.BridgeError as e:
+                    rid = path.stem if M.ID_RE.match(path.stem) else time.strftime("bad-%Y%m%d-%H%M%S")
+                    await asyncio.to_thread(M.write_result, rid, "?", "refused", str(e))
+                    await asyncio.to_thread(M.move, path, "refused")
+                    continue
+                kind, why = M.classify(req, view, change)
+                if kind == "refuse":
+                    await asyncio.to_thread(M.write_result, req["id"], req["tool"], "refused", why, req["reason"])
+                    await asyncio.to_thread(M.move, path, "refused")
+                elif kind == "auto":
+                    text, err = await self.muse_tool(req["tool"], req["input"])
+                    await asyncio.to_thread(M.write_result, req["id"], req["tool"], "error" if err else "done", text, req["reason"])
+                    await asyncio.to_thread(M.move, path, "done")
+                elif await asyncio.to_thread(M.waiting_count) >= M.WAIT_MAX:
+                    await asyncio.to_thread(M.write_result, req["id"], req["tool"], "refused",
+                                            f"承認待ちが{M.WAIT_MAX}件たまっているので受け付けません。オーナーが片づけてから、もう一度。", req["reason"])
+                    await asyncio.to_thread(M.move, path, "refused")
+                else:
+                    card = await self.muse_card(req, change)
+                    await asyncio.to_thread(M.move, path, "waiting")
+                    await asyncio.to_thread(M.write_result, req["id"], req["tool"], "waiting",
+                                            "オーナーの Discord に承認カードを出しました。✅ が押されたら実行して、ここを書き直します。\n\n" + card, req["reason"])
+            await asyncio.to_thread(M.commit_push, f"Mac：お願い {done}件を処理" if done else "Mac：状態を更新")
+            self.settings.set("muse_synced", time.time())
+        except Exception as exc:  # noqa: BLE001  連絡口の不調でボットは止めない
+            log.exception("free: muse bridge failed")
+            await self.alert("muse_fail", f"⚠️ **Muse の連絡口（muse-bridge）がうまく動きません**（{type(exc).__name__}）。ログを見てください。")
+        return done
+
+    async def muse_card(self, req: dict, change: dict) -> str:
+        """承認カードを「🤝｜muse」に出す（無ければ管理者に DM）。戻り値はカードの文。"""
+        from discord_free import musebridge as M
+        tool, inp = req["tool"], req["input"]
+        head = f"🤝 **Muse からのお願い** `{req['id']}`\n"
+        if tool == M.APPROVE_OP:
+            op = change[str(inp.get("name"))]
+            body = adminai.change_card(op, adminai.args_dict(inp.get("args")), req["reason"])
+        elif tool == "run_shell":
+            body, _err = adminai.exec_card("run_shell", {"command": inp.get("command"), "reason": inp.get("reason") or req["reason"]})
+        else:   # deploy
+            log_ = await asyncio.to_thread(M.pending_commits)
+            body = ("🚀 **反映（deploy）**：マージ済みの discord-free を取り込み → テスト全部 → 通ったら安全再起動\n"
+                    f"```\n{(log_ or '（新しいコミットは無いかもしれません）')[:1200]}\n```理由：{req['reason'] or '（なし）'}\n"
+                    "-# 押すまで実行しません（暗証番号＋6桁を30分以内に通していないと、先に求めます）。")
+        text = (head + body)[:1990]
+        ch = self._panel_channel("muse")
+        if ch is not None:
+            await ch.send(text, view=muse_view(req["id"]), allowed_mentions=discord.AllowedMentions.none())
+        else:
+            for o in self.cfg.owners:
+                await self.dm(int(o), text, muse_view(req["id"]))
+        return text
+
+    async def muse_decide(self, ia: discord.Interaction, rid: str, ok: bool) -> None:
+        """✅／❌：オーナーが押したときだけ実行し、結果を muse-bridge に書いて push。"""
+        from discord_free import musebridge as M
+        from discord_free import opsreg
+        if ia.user.id not in self.cfg.owners:
+            return await ia.response.send_message(DENIED, ephemeral=True)
+        req = await asyncio.to_thread(M.waiting, rid)
+        if req is None:
+            return await ia.response.edit_message(content=(ia.message.content if ia.message else "")[:1900] + "\n**→ もう終わったお願いです**",
+                                                  view=None)
+        needs_unlock = req["tool"] in M.APPROVE_EXEC
+        if ok and needs_unlock and (not admin.console.unlocked(self.settings, ia.user.id) or admin.console.locked_minutes(self.settings)):
+            return await ia.response.send_message("🔒 Mac で動かすお願いには、先に暗証番号（＋iPhone の6桁）が要ります。通したら、もう一度 ✅ を。",
+                                                  ephemeral=True, view=admin.unlock_view())
+        await ia.response.defer()
+        path = M.REPO_DIR / "requests" / "waiting" / f"{rid}.json"
+        if not ok:
+            text, state, where = "オーナーが見送りました。", "rejected", "rejected"
+        elif req["tool"] == M.APPROVE_OP:
+            r = await opsreg.call(self, str(req["input"].get("name")), adminai.args_dict(req["input"].get("args")), who=ia.user.id, via="discord")
+            text, state, where = f"{r['title']}：{r['text']}", ("done" if r["ok"] else "error"), "done"
+        elif req["tool"] == "run_shell":
+            text = await asyncio.to_thread(adminai.do_exec, "run_shell", {"command": req["input"].get("command")})
+            state, where = ("done" if text.startswith("終了コード 0") or text.startswith("✅") else "error"), "done"
+        else:
+            await ia.message.edit(content=ia.message.content[:1800] + "\n**→ ⏳ 反映しています（テストに数分）…**", view=None)
+            text = await asyncio.to_thread(M.deploy)
+            state, where = ("done" if text.startswith("✅") or text.startswith("新しいコミット") else "error"), "done"
+        admin.console.audit(ia.user.id, f"Muse のお願い {rid}（{req['tool']}）を{'実行' if ok else '見送り'}")
+        try:
+            await asyncio.to_thread(M.pull)
+            await asyncio.to_thread(M.write_result, rid, req["tool"], state, text, req["reason"])
+            if path.exists():
+                await asyncio.to_thread(M.move, path, where)
+            await asyncio.to_thread(M.commit_push, f"Mac：お願い {rid} を{'実行' if ok else '見送り'}")
+        except Exception:  # noqa: BLE001
+            log.exception("free: muse result push failed")
+        mark = {"done": "✅", "error": "⚠️", "rejected": "❌"}.get(state, "")
+        await ia.message.edit(content=ia.message.content[:1700] + f"\n**→ {mark} {adminai.redact(text).splitlines()[0][:200] if text else ''}**", view=None)
+
+    async def muse_install(self, guild) -> str:
+        from discord_free import musebridge as M
+        await asyncio.to_thread(M.clone)
+        return await self.private_install(guild, "muse_channel", "🤝｜muse", "muse",
+                                          "リモートの AI「Muse」からのお願いの承認と結果（管理者だけ）", "🤝 Muse")
 
     # ---- 🐦 X とお店をつなぐ（xpromo.py・2026-12-07）
     def x_invite_url(self) -> str:
@@ -3391,6 +3576,8 @@ class FreeBot(discord.Client):
             if self.settings.get("verify_external", False):   # 認証はベッドロック → こちらは案内と利用規約だけ
                 return support.VERIFY_TEXT_EXTERNAL, support.TermsOnlyPanel()
             return support.VERIFY_TEXT, support.VerifyPanel()
+        if kind == "muse":   # 🤝 Muse Bridge（2026-12-07・管理者だけのチャンネル）
+            return admin.muse_panel_text(self), admin.MusePanel()
         if kind == "files":   # 📁 Mac のファイル（2026-12-07・管理者だけのチャンネル）
             return admin.FILES_TEXT, admin.FilesPanel()
         if kind in core.ADMIN_KINDS or kind == "xbot":   # 🐦 X自動化は専用のチャンネル（2026-12-06〜。前は管理チャンネルの中）

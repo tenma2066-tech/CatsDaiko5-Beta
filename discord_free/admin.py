@@ -3706,3 +3706,49 @@ VIEWS["files"] = FilesPanel
 TITLES["files"] = "📁 Mac のファイル"
 ACTIONS.update({"fs_home": _fs_home, "fs_repo": _fs_repo, "fs_host": _fs_host, "fs_find": _fs_find, "fs_goto": _fs_goto,
                 "fs_trash": _fs_trash, "fs_git": _fs_git_panel})
+
+
+
+# ================================================================ 🤝 Muse Bridge（中身は musebridge.py・2026-12-07）
+def muse_panel_text(bot) -> str:
+    from discord_free import musebridge as M
+    on = bool(bot.settings.get("muse_on"))
+    synced = float(bot.settings.get("muse_synced") or 0)
+    try:
+        wait = M.waiting_count() if M.ready() else 0
+    except OSError:
+        wait = 0
+    return ("## 🤝 Muse の連絡口（管理者だけ）\n"
+            "リモートの AI「Muse」が、非公開リポジトリ `muse-bridge` に置いたお願いを、1分ごとに取り込みます。\n"
+            "・見るだけ（状態・ログ・コード・git・テスト・見るだけの操作）は、すぐ実行して結果を返します。\n"
+            "・変える操作・Mac のコマンド・反映（deploy）は、ここに承認カード → ✅ のときだけ（コマンドと反映は暗証番号＋6桁も）。\n"
+            "・お金・ログイン・遠隔操作は受け付けません。コードの変更は Codex と同じく PR で（マージはあなた）。\n\n"
+            + ("🟢 **動いています**" if on else "🔴 **止めています**")
+            + (f"　最後の取り込み：{time.strftime('%m/%d %H:%M', time.localtime(synced))}" if synced else "")
+            + f"　⏳ 承認待ち：**{wait}件**")
+
+
+class MusePanel(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+        _btn(self, "⏯ 動かす／止める", "free:adm:muse:power", "muse_power", discord.ButtonStyle.primary)
+        _btn(self, "🔄 今すぐ取り込む", "free:adm:muse:sync", "muse_sync", discord.ButtonStyle.secondary)
+
+
+async def _muse_power(ia):
+    on = bool(ia.client.settings.get("muse_on"))
+    await _run_op(ia, "muse_power", {"on": "off" if on else "on"})
+
+
+async def _muse_sync(ia):
+    if not ia.client.settings.get("muse_on"):
+        return await _send(ia, "🔴 いまは止めています。先に「⏯ 動かす」を。")
+    await _thinking(ia)
+    n = await ia.client.muse_cycle()
+    await _send(ia, f"🔄 取り込みました（お願い {n}件）。")
+    await ia.client.refresh_panels({"muse"})
+
+
+VIEWS["muse"] = MusePanel
+TITLES["muse"] = "🤝 Muse"
+ACTIONS.update({"muse_power": _muse_power, "muse_sync": _muse_sync})

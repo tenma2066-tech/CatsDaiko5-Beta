@@ -286,6 +286,24 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-12-07（🤝 Muse Bridge：リモートの AI「Muse」からの開発・運用）
+- オーナーが用意した指示書（Muse Bridge 構築）をもとに話し合い、決めた形：**「Codex の仕組み＋Mac の Claude が普段やっている操作」**。
+  指示書の「Muse の書いたタスクを Mac の Claude Code が何でも実行する」形は、乗っ取られた・騙された（プロンプトインジェクション）ときにお店の Mac ごと動かされるのでやめた。
+- **コード**：Codex と同じ。Muse は CatsDaiko5-Beta に PR（向き先 discord-free）だけ。CI がテスト・マージはオーナー。`AGENTS.md` の先頭に「Muse もこのルール」と足した。
+- **運用**：非公開リポジトリ **`tenma2066-tech/muse-bridge`**（作成・非公開を確認。Mac では `~/catsdaiko-host/muse-bridge`）。
+  Muse が `requests/inbox/<id>.json`（{id, tool, input, reason}）を置く → お店のボットが **1分ごと** に取り込む（`bot.muse_tick`・設定 `muse_on`）。
+  - 道具は管理AI（`adminai.py`）と同じ：見るだけ（bot_status・list_operations・run_view_operation・read_log・read_source・search_source・git_info・run_tests）は**すぐ実行**して `results/<id>.md` に書いて push。
+  - 変えるもの（`request_change_operation`＝台帳の変える操作／`run_shell`／`deploy`）は、管理者だけのチャンネル「**🤝｜muse**」に承認カード（✅ 実行・❌ 見送る。お願いの番号を持つボタンなので再起動後も押せる）→ ✅ のときだけ。
+    run_shell と deploy は、さらに暗証番号＋iPhone の6桁（30分）。台帳はオーナー（押した人）として呼ぶ。お金・ログイン・遠隔操作・見え方・強制再起動（管理AI の CHANGE_DENY・money・console）は受け付けない。
+  - **Muse の書いた「危なくない」は信用しない**（振り分けは Mac 側の `musebridge.classify`）。ファイルの書き換え・コミットの道具（edit_file・create_file・commit_and_push）は渡さない（コードは PR で）。
+  - **deploy**＝私が普段やっている手順：discord-free を fast-forward で取り込み → テスト全部 → 通ったら安全再起動（落ちたら再起動しない・前のコードのまま）。
+  - 守り：1時間60件まで・承認待ち10件まで・お願いのファイル60KBまで・id はファイル名と同じ英数字。結果と状態は伏せ字（adminai.redact）。`status/latest.md` に状態・売上・X自動化の要約を30分ごと。`operations.md` に使える台帳の操作の一覧（起動時に自動）。
+    Mac からの push は gh の鍵（~/.config/gh/hosts.yml）で。Muse にはこの鍵を渡さない（Muse 用の細い鍵はオーナーが作る）。
+  - muse-bridge の中：`MUSE.md`（Muse が最初に読む）・`TOOLS.md`（道具と入力の例）・`README.md`・`requests/{inbox,waiting,done,rejected,refused}`・`results/`・`status/`。
+- 指示書から外したもの：LaunchAgent（この Mac はログインせずに動くので動かない → ボットが見張る）・Mac で Claude Code を何でも実行する仕組み・Discord のトークンをもう1つ置く道具（今の台帳を使う）。
+- ファイル：`discord_free/musebridge.py`（新規）・`discord_free/{bot,admin,core,opsreg}.py`・`AGENTS.md`。テスト：`test_discord_muse.py`（11件：形の確かめ・振り分け（risk を書いても承認）・
+  取り込み→実行→伏せ字→書き戻し→push の通し・承認で台帳を呼ぶ・2回押しても1回・コマンドは暗証番号なしでは動かない・管理者以外は断る・上限・止めているとき・deploy（新しいもの無し／テストが落ちたら再起動しない／通ったら再起動／ブランチちがい））。全体のテスト成功。
+
 ### 2026-12-07（📁 Mac のファイル管理パネル）
 - オーナーの依頼「Mac の作業ディレクトリを操作できるツールが欲しい」。決めてもらったこと：Discord のパネル／見る＋受け渡し＋書き換え（消すのはごみ箱へ）／ホーム全体。
 - 管理者だけのチャンネル「📁｜mac-files」（kind `files`・管理チャンネルと同じ見え方・台帳 `files_install`）にパネル：🏠 ホーム・🛒 お店のコード・📦 データ・ログ・🔍 名前で探す・🧭 場所を入れる・🗑 ごみ箱・🔀 git の状態。

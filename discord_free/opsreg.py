@@ -1582,6 +1582,22 @@ async def _guide_install(bot, a):
         raise Fail(str(e)) from None
 
 
+@op("muse_install", "🤝 Muse の連絡口（muse-bridge）を取ってきて、専用チャンネルにパネルを置く", "server", "change")
+async def _muse_install(bot, a):
+    try:
+        return await bot.muse_install(await _guild(bot))
+    except Exception as e:  # noqa: BLE001
+        raise Fail(f"できませんでした：{e}") from None
+
+
+@op("muse_power", "🤝 Muse の連絡口を動かす／止める", "server", "change",
+    args=(Arg("on", "動かす／止める", "choice", choices=(("on", "動かす"), ("off", "止める"))),), refresh=("muse",))
+async def _muse_power(bot, a):
+    bot.settings.set("muse_on", a["on"] == "on")
+    return ("🟢 Muse の連絡口を動かしました（1分ごとに muse-bridge を見ます）。" if a["on"] == "on"
+            else "🔴 Muse の連絡口を止めました（お願いは取り込みません。承認待ちのカードは押せます）。")
+
+
 @op("files_install", "📁 Mac のファイルの専用チャンネルを作ってパネルを置く", "server", "change")
 async def _files_install(bot, a):
     try:
