@@ -57,7 +57,8 @@ class Posts(Base):
         self.assertEqual(rep["type"], "daily")
         rep, first = X.parse_repeat("毎週 月水金", at)
         self.assertEqual((rep["type"], rep["days"]), ("weekly", [0, 2, 4]))
-        self.assertIn(time.localtime(first).tm_wday, (0, 2, 4))          # 最初の回も選んだ曜日
+        import datetime as dt
+        self.assertIn(dt.datetime.fromtimestamp(first, self.logic.JST).weekday(), (0, 2, 4))   # 最初の回も選んだ曜日（日本時間で。CI は UTC で動く）
         rep, _ = X.parse_repeat("3時間ごと", at)
         self.assertEqual((rep["type"], rep["hours"]), ("hours", 3))
         for bad in ("毎週", "毎年", "0時間ごと", "999時間ごと"):
