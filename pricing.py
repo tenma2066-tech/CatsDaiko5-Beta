@@ -16,6 +16,11 @@ PRICES = {"chara": 50, "crash": 50, "ban_guarantee": 500, "clone": 100, "other":
           "puni_hitodama": 50, "puni_coin_gacha": 60, "puni_stage_clear": 50,
           "puni_coin_gacha_normal": 50, "puni_missions": 30, "puni_presents": 30,
           "puni_deck": 30, "puni_level_open": 50,
+          # ボク殺3代行（4つ目の大メニュー。金額は未設定＝0円で追加し、管理パネルの料金変更（price_set）で決める。
+          # 設定されるまでは /api/boku/order が注文を断る。既存キーの金額は変えていない）
+          "boku_all_servants": 0, "boku_all_artifacts": 0, "boku_coin": 0, "boku_ruby": 0, "boku_relic": 0,
+          "boku_god_ball": 0, "boku_all_materials": 0, "boku_skills": 0, "boku_vip": 0, "boku_player_lv": 0,
+          "boku_ad_packs": 0, "boku_monthly": 0,
           # チケット（クーポンコード式。全部門で使える）
           "ticket_once": 1000, "ticket_day": 500, "ticket_unlimited": 9800,
           # ソースコード購入（このお店の仕組み一式の zip）
@@ -36,6 +41,11 @@ PRICE_LABELS = {"chara": "キャラ指定（1体・1項目ごと）", "crash": "
                 "puni_stage_clear": "ぷに：ステージクリア（1マップ単発）",
                 "puni_coin_gacha_normal": "ぷに：通常コインガチャ回し切り", "puni_missions": "ぷに：ミッション報酬受取",
                 "puni_presents": "ぷに：プレゼント受取", "puni_deck": "ぷに：最強編成", "puni_level_open": "ぷに：レベル上限解放",
+                "boku_all_servants": "ボク殺：全下僕", "boku_all_artifacts": "ボク殺：全アーティファクト",
+                "boku_coin": "ボク殺：コイン", "boku_ruby": "ボク殺：ルビー", "boku_relic": "ボク殺：時のかけら",
+                "boku_god_ball": "ボク殺：神玉", "boku_all_materials": "ボク殺：全素材", "boku_skills": "ボク殺：全スキル",
+                "boku_vip": "ボク殺：VIP", "boku_player_lv": "ボク殺：基本攻撃力", "boku_ad_packs": "ボク殺：広告破壊パック",
+                "boku_monthly": "ボク殺：月額会員",
                 "ticket_once": "チケット：1回なんでも無料", "ticket_day": "チケット：期間無料（1日・長いほど割安になる基準）",
                 "ticket_unlimited": "チケット：期間無料（無制限）",
                 "source_code": "ソースコード購入（一式・zip）"}
@@ -155,6 +165,18 @@ def compute_tsum_amount(menus, qty=None) -> tuple[int, list]:
     for key in tsum_service.sort_menus(menus or []):
         price = PRICES.get(tsum_service.MENUS[key]["price"], 0)
         rows.append((f"ツムツム：{tsum_service.menu_label(key)}", 1, price))
+    return sum(n * p for _, n, p in rows), rows
+
+
+def compute_boku_amount(menus) -> tuple[int, list]:
+    """ボク殺3代行の金額を決める（サーバー側の正）。戻り値は (合計, 内訳)。
+    メニュー1件ごとに料金がかかる。料金は PRICES の boku_*（未設定は0円）。
+    合計が0円の間は注文を受け付けない（/api/boku/order 側で断る）。"""
+    from discord_free import boku
+    rows = []
+    for key in boku.MENU_ORDER:
+        if key in (menus or []):
+            rows.append((f"ボク殺3：{boku.MENUS[key][1]}", 1, int(PRICES.get(boku.price_key(key), 0) or 0)))
     return sum(n * p for _, n, p in rows), rows
 
 
