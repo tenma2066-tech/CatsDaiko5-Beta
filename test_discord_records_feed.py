@@ -37,9 +37,9 @@ class Feed(unittest.TestCase):
         return SimpleNamespace(response=SimpleNamespace(defer=AsyncMock()), followup=SimpleNamespace(send=AsyncMock()),
                                user=SimpleNamespace(id=U1, display_name=name, name=handle))
 
-    def _submit(self, ia, key, shop, anon=False, star="5"):
+    def _submit(self, ia, key, shop, star="5"):
         with patch.object(B.records, "check", lambda _A, n, body: (True, "", body)):   # AI の確認は呼ばない
-            asyncio.run(B.FreeBot.review_submit(self.fake, ia, key, shop, star, GOOD, anon=anon))
+            asyncio.run(B.FreeBot.review_submit(self.fake, ia, key, shop, star, GOOD))
 
     def test_new_review_is_posted_with_who_when_what(self):
         with patch.dict(A._orders, {"ORD1": {"owner": "x", "state": "done", "job_id": "JOB1", "amount": 0, "created": 1,
@@ -58,12 +58,13 @@ class Feed(unittest.TestCase):
         self.assertEqual(records.meta("dc:JOB1")["posted"], 555)
         self.fake.refresh_panels.assert_awaited_with({"record"})
 
-    def test_anonymous_and_no_double_post(self):
+    def test_always_named_and_no_double_post(self):
         records.note_item("dc:pspREF1", "Vロード 5周")
-        self._submit(self._ia(), "dc:pspREF1", "psp", anon=True)
+        self._submit(self._ia(), "dc:pspREF1", "psp")
         e = self.ch.send.await_args.kwargs["embed"]
         fields = {f.name: f.value for f in e.fields}
-        self.assertEqual(fields["👤 ご依頼者"], "匿名")
+        self.assertEqual(fields["👤 ご依頼者"], "たろう（@taro）")                      # 匿名にはできない
+        self.assertFalse(any("匿名" in getattr(c, "label", "") for c in B.ReviewModal("dc:x", "nyanko").children))
         self.assertEqual(fields["🛒 ご依頼内容"], "Vロード 5周")                   # 受け渡しのときの控え
         self.assertIn("プロスピ", e.author.name)
         self.assertFalse(asyncio.run(self.fake.post_review("dc:pspREF1")))       # 同じ感想は2回投稿しない

@@ -197,9 +197,9 @@ def record_list_embed(shop: str | None = None, limit: int = 20) -> discord.Embed
 
 class ReviewModal(discord.ui.Modal, title="感想を書く"):
     star = discord.ui.TextInput(label="星（1〜5。5がいちばん良い）", min_length=1, max_length=1)
-    body = discord.ui.TextInput(label="感想（20文字以上）", style=discord.TextStyle.paragraph, max_length=400)
-    anon = discord.ui.TextInput(label="名前を出さないときは「匿名」と入力", required=False, max_length=10,
-                                placeholder="空欄なら、あなたのDiscordの名前と注文の内容が実績に載ります")
+    body = discord.ui.TextInput(label="感想（20文字以上・Discordの名前と注文の内容も実績に載ります）"[:45],
+                                style=discord.TextStyle.paragraph, max_length=400)
+    # 「匿名」の欄は 2026-12-07 にやめた（オーナーの依頼：実績は必ず名前つき）
 
     def __init__(self, key: str, shop: str, reveal: str | None = None, lookup: bool = False):
         super().__init__()
@@ -208,7 +208,7 @@ class ReviewModal(discord.ui.Modal, title="感想を書く"):
 
     async def on_submit(self, interaction: discord.Interaction):
         await interaction.client.review_submit(interaction, self.key, self.shop, str(self.star.value), str(self.body.value),
-                                               self.reveal, lookup=self.lookup, anon="匿名" in str(self.anon.value or ""))
+                                               self.reveal, lookup=self.lookup)
 
 
 _SHOP_CODE = {"nyanko": "n", "tsum": "t", "puni": "p", "ai": "a", "psp": "b", "vend": "v"}
@@ -245,12 +245,12 @@ def review_button(key: str, shop: str, reveal: str | None = None, label: str = "
 REVIEW_GATE_DAYS = 30   # これより前に完了した注文は、感想がなくても次の注文を止めない
 REVIEW_FIRST = ("✅ 完了しました！\n"
                 "結果（引継ぎコードなど）は、**星と感想（20文字以上）**を書くと表示されます。"
-                "感想は代行実績に載ります（Discordの名前・注文の内容も載ります。名前は「匿名」にもできます）。")
+                "感想は代行実績に載ります（Discordの名前・注文の内容も載ります）。")
 
 
 AI_REVIEW_FIRST = ("✅ お支払いを確認しました。\n"
                    "AIチャットの回数は、**星と感想（20文字以上）**を書くと追加されます。"
-                   "感想は実績に載ります（Discordの名前・注文の内容も載ります。名前は「匿名」にもできます）。")
+                   "感想は実績に載ります（Discordの名前・注文の内容も載ります）。")
 
 
 def ai_review_view(order_ids: list[str]) -> discord.ui.View:
@@ -5058,7 +5058,7 @@ class FreeBot(discord.Client):
         return core.result_text({"result": res}) + core.coupon_line(mo)
 
     async def review_submit(self, interaction: discord.Interaction, key: str, shop: str, star: str, body: str,
-                            reveal: str | None = None, lookup: bool = False, anon: bool = False):
+                            reveal: str | None = None, lookup: bool = False):
         await interaction.response.defer(ephemeral=True, thinking=True)
         if lookup and not reveal:
             reveal = await asyncio.to_thread(self.secret_for, interaction.user.id, key)
@@ -5098,7 +5098,7 @@ class FreeBot(discord.Client):
         await interaction.followup.send(head + ("\n\n" + reveal[:1800] if reveal else ""), ephemeral=True)
         if saved:
             try:
-                name = records.ANON if anon else community.member_label(interaction.user)
+                name = community.member_label(interaction.user)   # 匿名にはできない（2026-12-07〜）
                 item = await asyncio.to_thread(self.review_item, key, shop)
                 await asyncio.to_thread(records.set_author, key, interaction.user.id, name, item)
                 await self.post_review(key)
