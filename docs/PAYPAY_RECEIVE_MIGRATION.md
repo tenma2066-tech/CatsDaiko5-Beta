@@ -294,6 +294,11 @@ python3 mint_paypay_token.py
 - 主なファイル：discord_free/boku.py・boku_engine.py・boku_master/（マスター同梱）・bot.py・records.py・core.py・admin.py、app.py、pricing.py、test_discord_boku.py（新規23件）。
 - テスト：bash tools/run_tests.sh は、変更前から落ちている2件（test_discord_free.py の QA::test_workspace_header＝実行環境のライブラリ起因／test_discord_xbot.py の Posts::test_repeat_forms＝曜日依存。どちらも discord-free の素のツリーでも同じ失敗を確認）以外は全部成功（新規の test_discord_boku.py 23件を含む）。
 
+### 2026-12-08（テストの直し：X自動化の「毎週」のテストが CI で落ちる）
+- `test_discord_xbot.py::Posts::test_repeat_forms` が、日付をまたぐ時間帯に GitHub の CI（UTC）で落ちていた（Muse の報告の「曜日依存の既存の失敗」）。
+  「毎週 月水金」の初回の曜日を Mac の時刻（time.localtime）で見ていたため。→ 日本時間（logic.JST）で見るようにした。テストだけの変更（お店の動きは変わらない）。
+- ボク殺3の PR（#13・Muse から）の CI で見つかった。UTC と日本時間の両方で通ることを確かめた。
+
 ### 2026-12-07（🤝 Muse Bridge：リモートの AI「Muse」からの開発・運用）
 - オーナーが用意した指示書（Muse Bridge 構築）をもとに話し合い、決めた形：**「Codex の仕組み＋Mac の Claude が普段やっている操作」**。
   指示書の「Muse の書いたタスクを Mac の Claude Code が何でも実行する」形は、乗っ取られた・騙された（プロンプトインジェクション）ときにお店の Mac ごと動かされるのでやめた。
