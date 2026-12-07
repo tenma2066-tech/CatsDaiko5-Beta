@@ -37,8 +37,11 @@ TOGGLES = {   # 管理パネルで切り替えられるもの（store の設定�
     "dm_enabled": ("💬 DM自動返信 オン", "💬 DM自動返信 オフ"),
     "dm_accept_requests": ("📨 リクエストを自動で許可", "📨 リクエストは許可しない"),
     "ai_reply": ("🤖 AI返信 オン（Haiku が返事を書く）", "🤖 AI返信 オフ（ルールの文をそのまま）"),
+    "ai_rewrite": ("✍️ 宣伝文の言い換え オン", "✍️ 宣伝文の言い換え オフ（同じ文のまま）"),
+    "mention_reply": ("💬 リプライ・メンションに返事 オン", "💬 リプライ・メンションに返事 オフ"),
+    "shadow_autopause": ("🕵️ シャドウバンの疑いで投稿を自動停止 オン", "🕵️ シャドウバンの疑いでも止めない（知らせるだけ）"),
 }
-REQUESTS = ("check_dm", "check_login", "snapshot")
+REQUESTS = ("check_dm", "check_login", "snapshot", "check_mentions", "shadow_check", "collect_stats", "learn")
 IMG_EXT = (".jpg", ".jpeg", ".png", ".gif", ".webp")
 MAX_IMAGES = 4
 IMG_MAX = 5 * 1024 * 1024
@@ -196,6 +199,7 @@ def panel_text(on: bool) -> str:
              f"{TOGGLES['dm_enabled'][0 if s.get('dm_enabled') else 1]}（ルール {sm['rules_on']}/{sm['rules']}・"
              f"最後の確認 {_ago(st.get('last_dm_check'))}）" + (f"　📮 **要対応 {sm['handoffs']}件**" if sm["handoffs"] else ""),
              ai_line(s),
+             watch_line(s, st),
              f"\n**⏳ 予約 {sm['scheduled']}件**" + ("（近い順）" if sm["upcoming"] else "")]
     for p in sm["upcoming"]:
         rep = json.loads(p["repeat"]) if p.get("repeat") else None
@@ -393,6 +397,78 @@ def edit_post(pid: int, text: str | None = None, when: str = "", repeat: str | N
     return f"#{pid} を保存しました（{'🔁 ' + logic.describe_repeat(rep) + '・次回 ' if rep else ''}{logic.fmt_jst(at)}）。"
 
 
+# ---------------------------------------------------------------- お店の出来事を X に・見張り（2026-12-07）
+SHADOW_JA = {"ok": "✅ 問題なし", "warn": "⚠️ 気配あり", "bad": "🚨 疑いが強い"}
+
+
+def watch_line(s: dict, st: dict) -> str:
+    sh = s.get("shadow") or {}
+    out = [f"🕵️ シャドウバン：{SHADOW_JA.get(sh.get('level'), '未確認')}" + (f"（{_ago(sh.get('at'))}）" if sh.get("at") else "")]
+    if s.get("post_hold"):
+        out.append(f"⛔ **投稿を止めています**：{one_line(s['post_hold'], 80)}（「⚙️ 設定」→「▶️ 投稿を再開」）")
+    on = [k for k, v in (s.get("auto_shop") or {}).items() if v]
+    out.append("🏪 お店の自動投稿：" + ("・".join(SHOP_JA.get(k, k) for k in on) if on else "オフ")
+               + f"　💬 リプライ返事：{'オン' if s.get('mention_reply') else 'オフ'}　✍️ 言い換え：{'オン' if s.get('ai_rewrite') else 'オフ'}")
+    return "\n".join(out)
+
+
+SHOP_JA = {"news": "お知らせ", "stock": "入荷", "review": "実績", "pause": "受付停止", "coupon": "クーポン"}
+
+
+def shop_on(kind: str) -> bool:
+    return installed() and bool((settings().get("auto_shop") or {}).get(kind, True))
+
+
+def queue_shop_post(kind: str, text: str) -> dict | None:
+    """お店の出来事を、X の「今すぐ」の予約として入れる（常駐が1分以内に投稿・下書きモードや上限は予約と同じ）。"""
+    if not shop_on(kind):
+        return None
+    r = add_post(text, "今すぐ")
+    with load("store").db() as d:
+        d.execute("UPDATE posts SET source=? WHERE id=?", ("shop:" + kind, r["id"]))
+    return r
+
+
+def set_shop(kind: str, on: bool) -> None:
+    store = load("store")
+    cur = dict(store.get("auto_shop") or {})
+    if kind not in SHOP_JA:
+        raise ValueError("その種類はありません。")
+    cur[kind] = bool(on)
+    store.put("auto_shop", cur)
+
+
+def hold_clear() -> str:
+    store = load("store")
+    was = store.get("post_hold") or ""
+    store.put("post_hold", "")
+    return "▶️ 投稿を再開しました。" if was else "投稿は止まっていません。"
+
+
+def insights_text() -> str:
+    rows = _q("SELECT at, summary, tips, best_hours, n FROM insights ORDER BY id DESC LIMIT 1")
+    stats = _q("SELECT text, views, likes, replies, reposts FROM post_stats WHERE posted>? ORDER BY views DESC LIMIT 5",
+               (time.time() - 14 * 86400,))
+    n = _q("SELECT COUNT(*) AS n FROM post_stats")[0]["n"]
+    out = []
+    if rows:
+        r = rows[0]
+        tips = json.loads(r["tips"] or "[]")
+        hours = json.loads(r["best_hours"] or "[]")
+        out.append(f"**📈 いちばん新しい学び**（{_ago(r['at'])}・{r['n']}件から）\n{r['summary']}")
+        if tips:
+            out.append("**コツ**\n" + "\n".join("・" + t for t in tips))
+        if hours:
+            out.append("**伸びやすい時間**：" + "・".join(f"{h}時" for h in hours))
+    else:
+        out.append("まだ学びはありません（投稿の数字が8件ほどたまると、1日1回まとめます）。")
+    if stats:
+        out.append("**🔥 14日間でよく見られた投稿**\n" + "\n".join(
+            f"・👁 {r['views']:,}・❤️ {r['likes']}・💬 {r['replies']}・🔁 {r['reposts']}｜{one_line(r['text'], 50)}" for r in stats))
+    out.append(f"-# 集めた投稿の数字：{n}件（6時間ごと）。学びは言い換え・返事の参考にも使っています。")
+    return "\n\n".join(out)[:3900]
+
+
 # ---------------------------------------------------------------- Claude（Haiku）：返信・ふつうの投稿（xbot/xbot/ai.py）
 AI_PER_DAY_MAX = 12
 
@@ -539,7 +615,14 @@ def last_event_id() -> int:
 
 
 def worth_notifying(e: dict) -> bool:
-    """オーナーに知らせる記録：失敗（error）・要対応・ログインの警告・投稿の結果。DM の細かい記録は知らせない。"""
+    """オーナーに知らせる記録：失敗（error）・要対応・ログインの警告・投稿の結果・シャドウバンの見張り・学び。
+    DM・リプライの1件ずつの返事は知らせない。"""
+    if e["kind"] == "shadow" and e["level"] in ("warn", "error"):
+        return True
+    if e["kind"] == "insight" and e["level"] == "info":
+        return True
+    if e["kind"] == "mention":
+        return False
     if e["kind"] == "handoff":
         return True
     if e["level"] == "error":

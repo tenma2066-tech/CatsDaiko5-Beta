@@ -2485,9 +2485,10 @@ def coupon_issue_free(days: int = 30, note: str = "") -> str:
 
 COUPON_PREFIX = {"free": "FR", "period": "PS", "pct30": "SP",   # FR＝1回無料／PS＝期間無料（パス）／SP＝支援30%引き
                  "kuji10": "KT", "kuji5": "KF",                  # KT・KF＝TNくじの10%・5%引き
-                 "inv10": "IV"}                                  # IV＝招待キャンペーンの10%引き（discord_free/invite.py）
-KUJI_PCT = {"kuji10": 10, "kuji5": 5, "inv10": 10}             # 最低金額なしの割引クーポン（種類 → %）
-PCT_LABEL = {"kuji10": "くじのクーポン", "kuji5": "くじのクーポン", "inv10": "招待クーポン"}
+                 "inv10": "IV",                                  # IV＝招待キャンペーンの10%引き（discord_free/invite.py）
+                 "x5": "XU"}                                     # XU＝X限定クーポン（共通コード XC- を入れた人に1人1枚・discord_free/xpromo.py）
+KUJI_PCT = {"kuji10": 10, "kuji5": 5, "inv10": 10, "x5": 5}    # 最低金額なしの割引クーポン（種類 → %）
+PCT_LABEL = {"kuji10": "くじのクーポン", "kuji5": "くじのクーポン", "inv10": "招待クーポン", "x5": "X限定クーポン"}
 UNLIMITED_DAYS = 36500                                          # 「無制限」の期間チケット（100年）
 
 
@@ -2544,7 +2545,7 @@ def coupon_revoke(code: str) -> bool:
     取り消せる種類は、クーポン一覧の「取り消せる」表示（app.py）と同じ。"""
     with _ledger() as db:
         _coupon_table(db)
-        cur = db.execute("UPDATE coupons SET state='used', used_order='revoked', updated=? WHERE code=? AND state='active' AND kind IN ('free','period','pct30','kuji10','kuji5','inv10')",
+        cur = db.execute("UPDATE coupons SET state='used', used_order='revoked', updated=? WHERE code=? AND state='active' AND kind IN ('free','period','pct30','kuji10','kuji5','inv10','x5')",
                          (time.time(), code))
         return cur.rowcount == 1
 

@@ -2729,7 +2729,12 @@ class XAdminView(discord.ui.View):
         _btn(self, "📸 画面を見る", "free:adm:x:shot", "x_shot", row=2)
         _btn(self, "🧾 記録", "free:adm:x:events", "x_events", row=2)
         _btn(self, "🤖 AI（返信・投稿）", "free:adm:x:ai", "x_ai", discord.ButtonStyle.success, row=3)
-        _btn(self, "🔌 Mac で動かす／止める", "free:adm:x:power", "x_power", discord.ButtonStyle.danger, row=3)
+        _btn(self, "🎟 クーポン・招待", "free:adm:x:promo", "x_promo", discord.ButtonStyle.success, row=3)
+        _btn(self, "📈 学び・数字", "free:adm:x:learn", "x_learn", discord.ButtonStyle.primary, row=3)
+        _btn(self, "🕵️ シャドウバン確認", "free:adm:x:shadow", "x_shadow", row=3)
+        _btn(self, "⚙️ 設定", "free:adm:x:settings", "x_settings", row=4)
+        _btn(self, "💬 今すぐリプライ確認", "free:adm:x:mentions", "x_mentions", row=4)
+        _btn(self, "🔌 Mac で動かす／止める", "free:adm:x:power", "x_power", discord.ButtonStyle.danger, row=4)
 
 
 def _x():
@@ -3225,9 +3230,117 @@ async def _x_events(ia):
     await _run_op(ia, "xbot_events", title="🧾 X自動化の最近の記録")
 
 
+def _x_request_live(action: str, title: str, done_kinds: tuple, status_key: str):
+    """常駐に「今すぐ」を頼み、記録を見ながら同じメッセージを書き換える（待たせない）。"""
+    async def run(ia):
+        if not await _x_ready(ia):
+            return
+        x = _x()
+        if not await asyncio.to_thread(x.worker_pid):
+            return await _send(ia, "⚠️ 常駐が止まっています（「🔌」で動かす）。")
+        t0, id0 = time.time(), await asyncio.to_thread(x.last_event_id)
+        await asyncio.to_thread(x.request, action)
+
+        async def step(el):
+            s = await asyncio.to_thread(x.settings)
+            evs = [e for e in await asyncio.to_thread(x.events_after, id0) if e["kind"] in done_kinds + ("check",)]
+            done = float((s.get("status") or {}).get(status_key) or 0) >= t0   # 常駐が終わった時刻を残す（失敗しても）
+            head = (f"✅ {title}が終わりました" if done else (f"⏳ {title}をしています…" if s.get("request") != action
+                                                          else "⏳ 常駐が受け取るのを待っています（投稿の最中なら、そのあと）…") + f"（{_sec(el)}）")
+            body = "\n".join(x.event_line(e) for e in evs[-6:])
+            return head + ("\n" + body if body else ""), done, {}
+        await _live(ia, f"⏳ {title}を頼みました…", step, limit=420)
+    return run
+
+
+async def _x_promo(ia):
+    if not await _x_ready(ia):
+        return
+    v = discord.ui.View(timeout=900)
+
+    def add(label, style, fn):
+        b = discord.ui.Button(label=label, style=style)
+
+        async def cb(i2):
+            if not _guard(i2):
+                return await i2.response.send_message(DENIED, ephemeral=True)
+            await fn(i2)
+        b.callback = cb
+        v.add_item(b)
+    add("🎟 新しいクーポンを作る（30日）", discord.ButtonStyle.success, lambda i2: _run_op(i2, "xbot_coupon_new", {"days": 30}, defer=True))
+    add("⛔ クーポンを止める", discord.ButtonStyle.danger, lambda i2: _run_op(i2, "xbot_coupon_stop", {}))
+    add("🔗 招待リンクを作る・見る", discord.ButtonStyle.primary, lambda i2: _run_op(i2, "xbot_invite", {}, defer=True))
+    await _run_op(ia, "xbot_promo_status", title="🎟 X限定クーポン・招待リンク")
+    await _send(ia, "操作を選んでください。", view=v)
+
+
+async def _x_learn(ia):
+    if not await _x_ready(ia):
+        return
+    v = discord.ui.View(timeout=900)
+    for label, action, title, kinds, key in (("📊 いま数字を集める", "collect_stats", "数字集め", ("check",), "stats_checked"),
+                                            ("📈 いま学びをまとめる", "learn", "学びのまとめ", ("insight",), "learn_at")):
+        b = discord.ui.Button(label=label, style=discord.ButtonStyle.secondary)
+        fn = _x_request_live(action, title, kinds, key)
+
+        async def cb(i2, fn=fn):
+            if not _guard(i2):
+                return await i2.response.send_message(DENIED, ephemeral=True)
+            await fn(i2)
+        b.callback = cb
+        v.add_item(b)
+    await _run_op(ia, "xbot_insights", title="📈 X：学び・よく見られた投稿")
+    await _send(ia, "-# 数字は6時間ごと、学びは1日1回、自動でも集めます。", view=v)
+
+
+async def _x_settings(ia):
+    if not await _x_ready(ia):
+        return
+    x = _x()
+    s = await asyncio.to_thread(x.settings)
+    v = discord.ui.View(timeout=900)
+    for key in ("ai_rewrite", "mention_reply", "shadow_autopause"):
+        on = bool(s.get(key))
+        b = discord.ui.Button(label=x.TOGGLES[key][0 if on else 1][:80], style=discord.ButtonStyle.success if on else discord.ButtonStyle.secondary)
+
+        async def cb(i2, key=key, on=on):
+            if not _guard(i2):
+                return await i2.response.send_message(DENIED, ephemeral=True)
+            await _run_op(i2, "xbot_toggle", {"key": key, "on": "off" if on else "on"})
+        b.callback = cb
+        v.add_item(b)
+    shop = s.get("auto_shop") or {}
+    sel = discord.ui.Select(placeholder="🏪 お店の自動投稿（選んだものをオン・外したものをオフ）", min_values=0, max_values=len(x.SHOP_JA),
+                            options=[discord.SelectOption(label=f"{label}を X にも投稿", value=k, default=bool(shop.get(k, True)))
+                                     for k, label in x.SHOP_JA.items()])
+
+    async def picked(i2):
+        if not _guard(i2):
+            return await i2.response.send_message(DENIED, ephemeral=True)
+        for k in x.SHOP_JA:
+            await asyncio.to_thread(x.set_shop, k, k in sel.values)
+        await _send(i2, "✅ お店の自動投稿：" + ("・".join(x.SHOP_JA[k] for k in sel.values) or "すべてオフ"))
+        await i2.client.refresh_panels({"xbot"})
+    sel.callback = picked
+    v.add_item(sel)
+    if s.get("post_hold"):
+        b = discord.ui.Button(label="▶️ 投稿を再開", style=discord.ButtonStyle.danger)
+
+        async def resume(i2):
+            if not _guard(i2):
+                return await i2.response.send_message(DENIED, ephemeral=True)
+            await _run_op(i2, "xbot_hold_clear", {})
+        b.callback = resume
+        v.add_item(b)
+    await _send(ia, "⚙️ **X自動化の設定**（押すと切り替わります）" + (f"\n⛔ 投稿を止めています：{x.one_line(s['post_hold'], 150)}" if s.get("post_hold") else ""),
+                view=v)
+
+
 TITLES["xbot"] = "🐦 X自動化"
 VIEWS["xbot"] = XAdminView
 ACTIONS.update({"x_pause": _x_toggle("paused"), "x_dry": _x_toggle("dry_run"), "x_dm": _x_toggle("dm_enabled"),
                 "x_checkdm": _x_checkdm, "x_add": _x_add, "x_posts": _x_posts, "x_rules": _x_rules, "x_handoff": _x_handoff,
                 "x_login": _x_login, "x_pin": _x_pin, "x_shot": _x_shot, "x_events": _x_events, "x_power": _x_power,
-                "x_ai": _x_ai})
+                "x_ai": _x_ai, "x_promo": _x_promo, "x_learn": _x_learn, "x_settings": _x_settings,
+                "x_shadow": _x_request_live("shadow_check", "シャドウバンの確認", ("shadow",), "shadow_at"),
+                "x_mentions": _x_request_live("check_mentions", "リプライの確認", ("mention", "handoff"), "mention_checked")})

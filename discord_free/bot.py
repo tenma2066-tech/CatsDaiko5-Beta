@@ -27,7 +27,7 @@ from discord import app_commands
 import puni_service
 import tsum_service
 import admin_ops
-from discord_free import admin, adminai, aichat, community, core, guide, invite, kuji, mypage, ops, psp as psp_mod, machealth, maclink, promo, qa, records, recruit, shell, subadmin, support, terms, vend, vpslink, watch
+from discord_free import admin, adminai, aichat, community, core, guide, invite, xpromo, kuji, mypage, ops, psp as psp_mod, machealth, maclink, promo, qa, records, recruit, shell, subadmin, support, terms, vend, vpslink, watch
 from discord_shop.bot import load_config
 
 log = logging.getLogger("discord_free")
@@ -1338,6 +1338,12 @@ async def coupon_apply(bot: "FreeBot", interaction: discord.Interaction, order: 
     使えなかったら、前の注文のまま（クーポンなしで払うこともできる）。"""
     uid = interaction.user.id
     code = str(code).strip().upper().replace(" ", "")
+    if getattr(bot, "settings", None) is not None and xpromo.is_shared(bot.settings, code):   # X限定の共通コード → その人専用の5%引きクーポンに引き換える（1人1回・2026-12-07）
+        mine, err = await asyncio.to_thread(xpromo.claim, bot.settings, uid)
+        if err:
+            return await interaction.followup.send(f"⚠️ {err}", ephemeral=True, view=PayView(bot, order, amount, body))
+        bot.wallet.add(uid, [mine])
+        code = mine
     q = await asyncio.to_thread(bot.free.quote, uid, core.with_coupon(body, code))
     if not q.ok and not q.credit:
         return await interaction.followup.send(f"⚠️ {q.error}", ephemeral=True, view=PayView(bot, order, amount, body))
@@ -2426,6 +2432,50 @@ class FreeBot(discord.Client):
                 await support.lock_channel(ch, guild, await support.keep_list(guild, self.cfg.owners))
         state = await self._place(ch, "guide")
         return f"📖 <#{ch.id}> に利用方法のパネルを{'置きました' if state == 'placed' else '最新にしました'}。"
+
+    # ---- 🐦 X とお店をつなぐ（xpromo.py・2026-12-07）
+    def x_invite_url(self) -> str:
+        return str((self.settings.get("x_invite") or {}).get("url") or "")
+
+    async def x_shop_post(self, kind: str, text: str) -> None:
+        """お店の出来事を X にも投稿する（予約に「今すぐ」で入れるだけ。失敗してもお店の処理は止めない）。"""
+        from discord_free import xbotmac
+        try:
+            r = await asyncio.to_thread(xbotmac.queue_shop_post, kind, text)
+            if r:
+                log.warning("free: X に投稿を予約しました（%s・#%s）", kind, r["id"])
+        except Exception:  # noqa: BLE001
+            log.exception("free: X への投稿の予約に失敗（%s）", kind)
+
+    async def x_invite_make(self, guild) -> dict:
+        """X限定の招待リンク（期限なし・回数なし）。はじめての人が入る「📖 利用方法」（無ければ認証・お知らせ）へ。もうあればそのまま。"""
+        cur = dict(self.settings.get("x_invite") or {})
+        if cur.get("code") and guild is not None:
+            try:
+                if any(i.code == cur["code"] for i in await guild.invites()):
+                    return cur
+            except discord.HTTPException:
+                return cur
+        ch = None
+        for cid in [self.settings.get("guide_channel")] + [c.id for c in (self._panel_channel(k) for k in ("verify", "news")) if c]:
+            ch = guild.get_channel(int(cid)) if (guild is not None and cid) else None
+            if ch is not None:
+                break
+        if ch is None:
+            raise ValueError("招待リンクを作るチャンネル（📖 利用方法・認証・お知らせ）が見つかりません。")
+        inv = await ch.create_invite(max_age=0, max_uses=0, unique=True, reason="X限定の招待リンク（X から来た人を数える）")
+        cur = {"code": inv.code, "url": inv.url, "channel": ch.id, "at": time.time()}
+        self.settings.set("x_invite", cur)
+        return cur
+
+    async def x_invite_uses(self, guild) -> int | None:
+        code = (self.settings.get("x_invite") or {}).get("code")
+        if not code or guild is None:
+            return None
+        try:
+            return next((int(i.uses or 0) for i in await guild.invites() if i.code == code), None)
+        except discord.HTTPException:
+            return None
 
     XBOT_CHANNEL_NAME = "🐦｜x自動化"
 
@@ -4316,6 +4366,7 @@ class FreeBot(discord.Client):
                 return await interaction.followup.send("⚠️ ファイルを受け取れませんでした。もう一度どうぞ。", ephemeral=True)
         item = await asyncio.to_thread(self.vend.add, name, yen, desc, link, data, getattr(att, "filename", "") if att else "")
         await self.refresh_panels({"vend", "admin_vend"})
+        await self.x_shop_post("stock", xpromo.stock_text(f"💻 ソースコード「{item['name']}」", int(item["price"]), self.x_invite_url()))
         await interaction.followup.send(f"✅ 自販機に並べました：{vend.item_line(item)}\nソースコードのパネルに出て、すぐ買えます。", ephemeral=True)
 
     async def vend_set_price(self, interaction: discord.Interaction, iid: str, price: str) -> None:
@@ -5161,6 +5212,8 @@ class FreeBot(discord.Client):
         st = await asyncio.to_thread(records.summary)
         msg = await ch.send(embed=record_post_embed(r, m, st), allowed_mentions=discord.AllowedMentions.none())
         await asyncio.to_thread(records.mark_posted, key, msg.id)
+        await self.x_shop_post("review", xpromo.review_text(records.stars(r["stars"]), r["stars"], r["text"], m.get("name") or records.ANON,
+                                                           m.get("item") or records.LABELS.get(r["shop"], ""), r["when"], self.x_invite_url()))
         return True
 
     # ---- 注文を始める（パネルのボタン）

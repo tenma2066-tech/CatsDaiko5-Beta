@@ -63,6 +63,8 @@ def run_post(s, row):
     images = [os.path.join(store.UPLOAD_DIR, f) for f in json.loads(row["images"] or "[]")]
     missing = [p for p in images if not os.path.exists(p)]
     text = logic.render_text(row["text"], time.time())
+    if rep and s.get("ai_rewrite") and ai.enabled() and text.strip():   # 定期の宣伝は、毎回言い回しを変える（スパム判定よけ）
+        text = rewrite_text(s, row, text)
     with store.db() as d:
         d.execute("UPDATE posts SET state='posting', tries=tries+1 WHERE id=?", (row["id"],))
     dry = bool(s["dry_run"])
@@ -94,6 +96,21 @@ def run_post(s, row):
             d.execute("UPDATE posts SET state=?, error=?, at=? WHERE id=?",
                       ("scheduled" if retry else "failed", str(e)[:500], time.time() + 600 if retry else row["at"], row["id"]))
         store.log("error", "post", f"#{row['id']} 失敗{'（10分後にもう一度）' if retry else '（3回失敗したので止めました）'}: {e}")
+
+
+def rewrite_text(s, row, text):
+    """宣伝文を AI に言い換えさせる。だめなら元の文（投稿は止めない）。"""
+    with store.db() as d:
+        recent = [r["text"] for r in d.execute("SELECT text FROM posts WHERE parent=? AND state IN ('posted','dry') "
+                                               "ORDER BY id DESC LIMIT 5", (row["id"],))]
+    try:
+        out, yen = ai.rewrite_promo(text, s.get("ai_insights") or "", recent)
+    except ai.AIError as e:
+        ai_used(0, ok=False)
+        store.log("warn", "ai", f"#{row['id']} {e}")
+        return text
+    ai_used(yen)
+    return out
 
 
 # ---------------------------------------------------------------------- DM
@@ -465,6 +482,211 @@ def ai_tick(s, now=None, rnd=random):
     return pid
 
 
+# ---------------------------------------------------------------------- メンション・数字・学び・シャドウバン（2026-12-07）
+def _ts(iso):
+    from datetime import datetime
+    try:
+        return datetime.fromisoformat(str(iso).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def _due(st, key, every_sec):
+    return time.time() - float((st or {}).get(key) or 0) >= every_sec
+
+
+def routines(s):
+    """一定の間隔でやること（どれかが失敗しても、ほかと予約投稿は止めない）。"""
+    st = store.get("status") or {}
+    jobs = []
+    if s.get("mention_reply") and _due(st, "mention_at", max(5, int(s.get("mention_interval_min") or 15)) * 60):
+        jobs.append(("mention_at", run_mentions))
+    if _due(st, "stats_at", max(1, int(s.get("stats_every_h") or 6)) * 3600):
+        jobs.append(("stats_at", collect_stats))
+    if _due(st, "learn_at", max(6, int(s.get("learn_every_h") or 24)) * 3600):
+        jobs.append(("learn_at", learn))
+    if _due(st, "shadow_at", max(1, int(s.get("shadow_every_h") or 6)) * 3600):
+        jobs.append(("shadow_at", shadow_check))
+    for key, fn in jobs:
+        store.update_status(**{key: time.time()})   # 先に時刻を進める（失敗してもすぐ繰り返さない）
+        try:
+            fn(store.get_all())
+        except (NotLoggedIn, ChatLocked) as e:
+            store.log("warn", "check", str(e)[:200])
+        except Exception as e:  # noqa: BLE001
+            store.log("warn", "check", f"{fn.__name__} でつまずきました（{type(e).__name__}）")
+        if _post_due_now():   # 予約の時刻が来ていたら、そちらを先に
+            return
+
+
+MENTION_OLD_SEC = 24 * 3600   # これより古いメンションには返さない（はじめて見たときの分も返さない）
+
+
+def run_mentions(s, manual=False):
+    """メンション・リプライを読み、まだ見ていないものに AI が返事をする（要対応は知らせるだけ・スパムは返さない）。"""
+    dry = bool(s.get("dry_run"))
+    with store.db() as d:
+        first = d.execute("SELECT COUNT(*) AS n FROM mentions").fetchone()["n"] == 0
+        seen = {r["id"] for r in d.execute("SELECT id FROM mentions WHERE action != 'dry'")}
+        recent = d.execute("SELECT COUNT(*) AS n FROM mentions WHERE action='reply' AND at>?", (time.time() - 3600,)).fetchone()["n"]
+    counts = {"new": 0, "reply": 0, "handoff": 0, "skip": 0}
+    with Browser() as b:
+        me = b.my_handle()
+        rows = [r for r in b.mentions(20) if r["id"] and r["author"].lower() != (me or "").lower()]
+        for r in sorted(rows, key=lambda r: r["time"]):
+            if r["id"] in seen:
+                continue
+            counts["new"] += 1
+            age = time.time() - _ts(r["time"])
+
+            def note(action, reply="", reason=""):
+                with store.db() as d:
+                    d.execute("INSERT INTO mentions(id, author, text, at, action, reply, reason) VALUES(?,?,?,?,?,?,?) "
+                              "ON CONFLICT(id) DO UPDATE SET action=excluded.action, reply=excluded.reply, reason=excluded.reason, at=excluded.at",
+                              (r["id"], r["author"], (r["text"] or "")[:500], time.time(), action, reply[:500], reason[:200]))
+            if first or age > MENTION_OLD_SEC:
+                note("old")
+                continue
+            if not ai.enabled():
+                note("noai")
+                continue
+            if recent + counts["reply"] >= int(s.get("mention_max_hour") or 6):
+                break   # 1時間の上限：残りは次の回に（「見た」にしない）
+            try:
+                res, yen = ai.write_public_reply(s.get("ai_persona") or "", s.get("ai_facts") or "", r["text"], "@" + r["author"],
+                                                 s.get("ai_insights") or "")
+                ai_used(yen)
+            except ai.AIError as e:
+                ai_used(0, ok=False)
+                store.log("warn", "ai", f"リプライの返事：{e}")
+                continue
+            if res["action"] == "handoff":
+                with store.db() as d:
+                    d.execute("INSERT OR IGNORE INTO handoffs(conv, msg_hash, who, rule_id, snippet, at) VALUES(?,?,?,?,?,?)",
+                              ("tw:" + r["id"], r["id"], "@" + r["author"], None, (r["text"] or "")[:200], time.time()))
+                note("handoff", reason=res["reason"])
+                counts["handoff"] += 1
+                store.log("warn", "handoff", f"要対応（リプライ）：@{r['author']} から — {res['reason'] or '人が答えたほうがよい内容'}"
+                                             f"（https://x.com/{r['author']}/status/{r['id']}）")
+                continue
+            if res["action"] != "reply":
+                note("skip", reason=res["reason"])
+                counts["skip"] += 1
+                continue
+            b.reply_to(r["author"], r["id"], res["text"], dry)
+            note("dry" if dry else "reply", res["text"], res["reason"])
+            counts["reply"] += 1
+            store.log("info", "mention", f"🤖 @{r['author']} のリプライに{'返事を下書きしました（送っていません）' if dry else '返事をしました'}")
+            time.sleep(random.uniform(20, 50))
+    store.update_status(mention_checked=time.time(), mention_new=counts["new"])
+    if manual or counts["reply"] or counts["handoff"]:
+        store.log("info", "mention", f"メンションを確認しました：新しい {counts['new']}件・返事 {counts['reply']}件・要対応 {counts['handoff']}件・返さない {counts['skip']}件")
+    return counts
+
+
+def collect_stats(s):
+    """自分の投稿の数字（表示・いいね・返信・リポスト・ブックマーク）を集めて残す。"""
+    with Browser() as b:
+        me = b.my_handle()
+        if not me:
+            raise RuntimeError("自分のユーザー名が分かりません")
+        rows = b.my_posts(me, 40)
+    now = time.time()
+    with store.db() as d:
+        for r in rows:
+            d.execute("INSERT INTO post_stats(id, text, posted, views, likes, replies, reposts, bookmarks, checked) VALUES(?,?,?,?,?,?,?,?,?) "
+                      "ON CONFLICT(id) DO UPDATE SET views=excluded.views, likes=excluded.likes, replies=excluded.replies, "
+                      "reposts=excluded.reposts, bookmarks=excluded.bookmarks, checked=excluded.checked, text=excluded.text",
+                      (r["id"], (r["text"] or "")[:1000], _ts(r["time"]), r["views"], r["likes"], r["replies"], r["reposts"],
+                       r["bookmarks"], now))
+    store.update_status(stats_checked=now, stats_n=len(rows))
+    return len(rows)
+
+
+LEARN_MIN = 8
+
+
+def learn(s, manual=False):
+    """集めた数字から、伸びる書き方・時間帯を AI にまとめさせて残す（言い換え・返事の参考にする）。"""
+    from datetime import datetime
+    since, settled = time.time() - 14 * 86400, time.time() - 6 * 3600
+    with store.db() as d:
+        rows = [dict(r) for r in d.execute("SELECT * FROM post_stats WHERE posted>? AND posted<? ORDER BY views DESC", (since, settled))]
+    if len(rows) < LEARN_MIN or not ai.enabled():
+        if manual:
+            store.log("warn", "insight", f"学ぶには投稿の数字がまだ足りません（{len(rows)}件・{LEARN_MIN}件から）")
+        return None
+    for r in rows:
+        r["hour"] = datetime.fromtimestamp(r["posted"], logic.JST).hour
+    try:
+        res, yen = ai.analyze_posts(rows)
+        ai_used(yen)
+    except ai.AIError as e:
+        ai_used(0, ok=False)
+        store.log("warn", "ai", f"学び：{e}")
+        return None
+    with store.db() as d:
+        d.execute("INSERT INTO insights(at, summary, tips, best_hours, n) VALUES(?,?,?,?,?)",
+                  (time.time(), res["summary"], json.dumps(res["tips"], ensure_ascii=False), json.dumps(res["best_hours"]), len(rows)))
+        d.execute("DELETE FROM insights WHERE id < (SELECT MAX(id) - 100 FROM insights)")
+    store.put("ai_insights", res["summary"] + "\n" + "\n".join("・" + t for t in res["tips"]))
+    store.log("info", "insight", f"📈 投稿の学びをまとめました（{len(rows)}件から）：{res['summary'][:120]}")
+    return res
+
+
+SHADOW_MIN_AGE = 20 * 60   # 検索に出るまで時間がかかるので、これより新しい投稿では確かめない
+
+
+def shadow_check(s, manual=False):
+    """シャドウバン（見えにくくされる制限）の見張り。いくつかの面から確かめ、疑いが強ければ投稿を自動で止めて知らせる。
+    ①アカウントの制限・ロックの表示 ②「from:自分」の検索に最近の投稿が出るか（サーチバン）
+    ③ユーザー検索に自分が出るか（サジェストバン）④表示回数が急に減っていないか（いつもの2割以下）"""
+    sig = []
+    with Browser() as b:
+        if not b.logged_in():
+            raise NotLoggedIn("Xにログインしていません（Discord の「🔑 ログイン」から）")
+        banner = b.account_banner()
+        if banner:
+            sig.append(("bad", f"アカウントに「{banner}」の表示"))
+        me = b.my_handle()
+        mine = [r for r in b.my_posts(me, 12) if not r["pinned"]]
+        now = time.time()
+        check = [r for r in mine if SHADOW_MIN_AGE < now - _ts(r["time"]) < 7 * 86400][:3]
+        if check:
+            found = set(b.search_from_ids(me))
+            missing = [r for r in check if r["id"] not in found]
+            if len(missing) == len(check):
+                sig.append(("bad", f"「from:自分」の検索に最近の投稿が出ません（{len(check)}件中0件・サーチバンの疑い）"))
+            elif missing:
+                sig.append(("warn", f"「from:自分」の検索に出ない投稿があります（{len(check)}件中{len(check) - len(missing)}件）"))
+        if not b.user_search_hit(me):
+            sig.append(("warn", "ユーザー検索に自分が出ません（サジェストバンの疑い）"))
+    with store.db() as d:
+        rows = [dict(r) for r in d.execute("SELECT views, posted FROM post_stats WHERE posted<? ORDER BY posted DESC LIMIT 25",
+                                           (time.time() - 3 * 3600,))]
+    if len(rows) >= 12:
+        import statistics
+        recent, before = statistics.median(r["views"] for r in rows[:5]), statistics.median(r["views"] for r in rows[5:])
+        if before >= 50 and recent < before * 0.2:
+            sig.append(("warn", f"表示回数が急に減っています（最近の中央値 {int(recent)}・いつも {int(before)}）"))
+    level = "bad" if any(lv == "bad" for lv, _ in sig) else "warn" if sig else "ok"
+    prev = (store.get("shadow") or {}).get("level")
+    store.put("shadow", {"at": time.time(), "level": level, "signals": [t for _, t in sig]})
+    text = "・".join(t for _, t in sig)
+    if level == "bad":
+        if s.get("shadow_autopause") and not s.get("post_hold"):
+            store.put("post_hold", "シャドウバンの疑い：" + text[:200])
+            store.log("error", "shadow", f"🚨 シャドウバンの疑いが強いので、投稿を自動で止めました（DM・メンションの返事は続けます）：{text}")
+        elif prev != "bad":
+            store.log("error", "shadow", f"🚨 シャドウバンの疑い：{text}")
+    elif level == "warn" and (prev != "warn" or manual):
+        store.log("warn", "shadow", f"⚠️ シャドウバンの気配：{text}")
+    elif manual or prev in ("bad", "warn"):
+        store.log("info", "shadow", "✅ シャドウバンの見張り：問題は見つかりませんでした" + ("（投稿は止めたままです。Discord の「▶️ 投稿を再開」で戻せます）"
+                                                                                       if s.get("post_hold") else ""))
+    return level, sig
+
+
 # ---------------------------------------------------------------------- ログイン画面（Xvfb + x11vnc + noVNC）
 class LoginScreen:
     def __init__(self):
@@ -623,6 +845,14 @@ def main():
                     store.log("info", "check", "DM画面を調べました（何も送っていません）")
                 except Exception as e:  # noqa: BLE001
                     store.log("error", "check", f"DM画面を調べられませんでした: {type(e).__name__}")
+            elif req in ("check_mentions", "shadow_check", "collect_stats", "learn"):   # Discord の「今すぐ」（2026-12-07）
+                try:
+                    {"check_mentions": lambda: run_mentions(s, manual=True), "shadow_check": lambda: shadow_check(s, manual=True),
+                     "collect_stats": lambda: collect_stats(s), "learn": lambda: learn(s, manual=True)}[req]()
+                except Exception as e:  # noqa: BLE001
+                    store.log("error", "check", f"{req} に失敗しました: {type(e).__name__}: {str(e)[:150]}")
+                store.update_status(**{{"check_mentions": "mention_checked", "shadow_check": "shadow_at", "collect_stats": "stats_checked",
+                                        "learn": "learn_at"}[req]: time.time()})   # Discord の表示が「終わった」と分かるように
             elif req == "check_dm":            # 管理サイトの「今すぐDMを確認」
                 try:
                     run_dms(s, manual=True)
@@ -642,11 +872,12 @@ def main():
                 ai_tick(s)
             except Exception as e:  # noqa: BLE001  AI がだめでも予約投稿は止めない
                 store.log("error", "ai", f"AI の投稿の準備でつまずきました: {type(e).__name__}")
-            row = due_post()
+            row = None if s.get("post_hold") else due_post()   # 投稿だけ止めている（シャドウバンの疑いなど）ときは、予約を待たせる
             if row:
                 run_post(s, row)
             if s["dm_enabled"] and time.time() >= next_dm:
                 next_dm = _auto_dm(s)
+            routines(s)
         except Exception:  # noqa: BLE001
             store.log("error", "loop", traceback.format_exc()[-800:])
         for _ in range(TICK):

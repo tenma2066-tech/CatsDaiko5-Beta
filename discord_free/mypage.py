@@ -18,8 +18,8 @@ import threading
 import time
 
 KIND_JA = {"period": "期間チケット（何度でも0円）", "free": "1回無料", "pct30": "30%引き", "pct10": "10%引き（200円以上の注文）",
-           "kuji10": "10%引き", "inv10": "10%引き（招待）", "kuji5": "5%引き"}
-KIND_ORDER = ("period", "free", "pct30", "kuji10", "inv10", "pct10", "kuji5")   # 得なものから並べる
+           "kuji10": "10%引き", "inv10": "10%引き（招待）", "kuji5": "5%引き", "x5": "5%引き（X限定）"}
+KIND_ORDER = ("period", "free", "pct30", "kuji10", "inv10", "pct10", "kuji5", "x5")   # 得なものから並べる
 UNLIMITED = 3650 * 86400
 PER_USER_MAX = 300
 

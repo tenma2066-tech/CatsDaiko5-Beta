@@ -290,7 +290,12 @@ async def _pause_set(bot, a):
     elif a["state"] == "open":
         shops = [x for x in shops if x != g]
     menus = admin_ops.paused_menus()
+    before = [x for x in core.GAMES if admin_ops.paused_shop(x)]
     admin_ops.set_paused(shops, menus, admin_ops.paused_message(), known_menus=menus)
+    if set(before) != set(shops) and hasattr(bot, "x_shop_post"):   # X でも知らせる（止めた・再開した）
+        from discord_free import xpromo
+        await bot.x_shop_post("pause", xpromo.pause_text([core.GAME_LABELS[x] for x in shops], admin_ops.paused_message(),
+                                                         bot.x_invite_url()))
     return _admin().pause_text()
 
 
@@ -562,6 +567,9 @@ async def _news_add(bot, a):
         return "📢 お知らせを保存しました。まだお知らせパネルがありません。載せたいチャンネルで `/setup`（📢 お知らせ）を1回だけ実行してください。"
     sent = await bot.news_post(items[0], ping=True)   # 1件ずつの投稿・その投稿で全員に通知（2026-12-07〜）
     bot.settings.set("news", items)
+    from discord_free import xpromo
+    if hasattr(bot, "x_shop_post"):
+        await bot.x_shop_post("news", xpromo.news_text(a["title"], a["body"], bot.x_invite_url()))
     return ("📢 お知らせを1件の投稿として載せて、全員に通知しました（@everyone）。" if sent
             else "⚠️ お知らせを保存しましたが、投稿できませんでした（ボットの権限を確かめてください）。")
 
@@ -1164,6 +1172,9 @@ async def _psp_addstock(bot, a):
     if not P.TRANS_CD_RE.match(a["trans_cd"]):
         raise Fail("引き継ぎコードは英数字8文字です。")
     await asyncio.to_thread(bot.psp_stock.add, a["rank"], a.get("note") or "", int(a["price"]), a["trans_cd"], a["password"])
+    from discord_free import xpromo
+    if hasattr(bot, "x_shop_post"):
+        await bot.x_shop_post("stock", xpromo.stock_text(f"⚾ プロスピ初期アカウント（{a['rank'] or '在庫'}）", int(a["price"]), bot.x_invite_url()))
     return f"✅ 在庫に追加しました：{a['rank'] or '垢'}（{int(a['price']):,}円）。パネルの「🎁 初期アカウント」からお客さんが買えます。"
 
 
@@ -1469,7 +1480,8 @@ async def _xb_run(fn, *args):
 
 
 _XB_TOGGLES = (("paused", "⏸ 一時停止"), ("dry_run", "📝 下書きモード"), ("dm_enabled", "💬 DM自動返信"),
-               ("dm_accept_requests", "📨 リクエストの自動許可"), ("ai_reply", "🤖 AI返信"))
+               ("dm_accept_requests", "📨 リクエストの自動許可"), ("ai_reply", "🤖 AI返信"), ("ai_rewrite", "✍️ 宣伝文の言い換え"),
+               ("mention_reply", "💬 リプライへの返事"), ("shadow_autopause", "🕵️ シャドウバンで自動停止"))
 
 
 @op("xbot_status", "🐦 X自動化：状態", "status")
@@ -1506,7 +1518,9 @@ async def _xbot_power(bot, a):
 
 
 @op("xbot_request", "🐦 X自動化：今すぐ確認（DM・ログイン・画面）", "status", "change",
-    args=(Arg("action", "確認", "choice", choices=(("check_dm", "💬 DM"), ("check_login", "🔑 ログイン"), ("snapshot", "📸 画面"))),))
+    args=(Arg("action", "確認", "choice", choices=(("check_dm", "💬 DM"), ("check_login", "🔑 ログイン"), ("snapshot", "📸 画面"),
+                                                  ("check_mentions", "💬 リプライ"), ("shadow_check", "🕵️ シャドウバン"),
+                                                  ("collect_stats", "📊 数字"), ("learn", "📈 学び"))),))
 async def _xbot_request(bot, a):
     x = _xb()
     if not await asyncio.to_thread(x.worker_pid):
@@ -1574,6 +1588,71 @@ async def _xbot_install(bot, a):
         return await bot.xbot_install(await _guild(bot))
     except ValueError as e:
         raise Fail(str(e)) from None
+
+
+@op("xbot_hold_clear", "🐦 X自動化：止めていた投稿を再開", "status", "change", refresh=("xbot",))
+async def _xbot_hold_clear(bot, a):
+    return await _xb_run(_xb().hold_clear)
+
+
+@op("xbot_shop", "🐦 X自動化：お店の自動投稿のオン・オフ", "status", "change",
+    args=(Arg("key", "種類", "choice", choices=(("news", "📢 お知らせ"), ("stock", "🎁 入荷"), ("review", "⭐ 実績"),
+                                              ("pause", "⏸ 受付の停止・再開"), ("coupon", "🎟 クーポンの告知"))),
+          Arg("on", "オン／オフ", "choice", choices=(("on", "オン"), ("off", "オフ")))), refresh=("xbot",))
+async def _xbot_shop(bot, a):
+    await _xb_run(_xb().set_shop, a["key"], a["on"] == "on")
+    return f"✅ お店の自動投稿（{_xb().SHOP_JA[a['key']]}）を{'オン' if a['on'] == 'on' else 'オフ'}にしました。"
+
+
+@op("xbot_insights", "🐦 X自動化：学び・よく見られた投稿", "status")
+async def _xbot_insights(bot, a):
+    return await asyncio.to_thread(_xb().insights_text)
+
+
+@op("xbot_coupon_new", "🎟 X限定クーポンを作る（5%引き・共通コード）", "status", "change",
+    args=(Arg("days", "使える日数（1〜365）", "int", lo=1, hi=365),), refresh=("xbot",))
+async def _xbot_coupon_new(bot, a):
+    from discord_free import xpromo
+    c = xpromo.coupon_create(bot.settings, int(a["days"]))
+    try:
+        await bot.x_invite_make(await _guild(bot))   # 告知にリンクを付けるため
+    except Exception:  # noqa: BLE001
+        pass
+    await bot.x_shop_post("coupon", xpromo.coupon_post_text(c, bot.x_invite_url()))
+    on = await asyncio.to_thread(_xb().shop_on, "coupon")
+    return (f"🎟 X限定クーポンを作りました：**`{c['code']}`**（{xpromo.PCT}%引き・1人1回・{int(a['days'])}日）\n"
+            + ("X に告知を投稿します（1分以内）。" if on else "X への告知はオフです（「⚙️ 設定」でオン）。")
+            + "\nお客さんが Discord の「🎟 クーポンを使う」にこのコードを入れると、その人専用の5%引きクーポンに引き換わります。")
+
+
+@op("xbot_coupon_stop", "🎟 X限定クーポンを止める", "status", "change", refresh=("xbot",))
+async def _xbot_coupon_stop(bot, a):
+    from discord_free import xpromo
+    c = xpromo.coupon_stop(bot.settings)
+    return f"⛔ X限定クーポン `{c.get('code') or '—'}` の受付を止めました（もう引き換えた人の分は、そのまま使えます）。"
+
+
+@op("xbot_promo_status", "🎟 X限定クーポン・招待リンクの状況", "status")
+async def _xbot_promo_status(bot, a):
+    import datetime
+    from discord_free import xpromo
+    st = await asyncio.to_thread(xpromo.coupon_stats, bot.settings)
+    uses = await bot.x_invite_uses(await _guild(bot))
+    url = bot.x_invite_url()
+    until = (datetime.datetime.fromtimestamp(float(st["until"]), datetime.timezone(datetime.timedelta(hours=9))).strftime("%m/%d")
+             if st.get("until") else "—")
+    return ("**🎟 X限定クーポン**\n" + (f"コード `{st['code']}`（{'受付中' if st['on'] else '止めています'}・{until}まで）\n"
+                                       f"引き換えた人 **{st['claims']}人**・使われた **{st['used']}回**" if st.get("code") else "まだありません")
+            + "\n\n**🔗 X限定の招待リンク**\n" + (f"{url}\nこのリンクで入った人：**{uses if uses is not None else '—'}人**" if url else "まだありません"))
+
+
+@op("xbot_invite", "🔗 X限定の招待リンクを作る", "status", "change")
+async def _xbot_invite(bot, a):
+    try:
+        cur = await bot.x_invite_make(await _guild(bot))
+    except ValueError as e:
+        raise Fail(str(e)) from None
+    return f"🔗 X限定の招待リンク：{cur['url']}\nX のプロフィールや投稿に貼ってください。お店の自動投稿にも付けます。"
 
 
 @op("xbot_events", "🐦 X自動化：最近の記録", "status")

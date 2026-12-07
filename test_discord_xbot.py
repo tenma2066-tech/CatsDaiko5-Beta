@@ -286,7 +286,8 @@ class Ops(Base):
         ids = [c.custom_id for c in v.children]
         self.assertEqual(len(ids), len(set(ids)))
         self.assertEqual({i.split(":")[-1] for i in ids}, {"pause", "dry", "dm", "checkdm", "add", "posts", "rules", "handoff",
-                                                           "login", "pin", "shot", "events", "power", "ai"})
+                                                           "login", "pin", "shot", "events", "power", "ai",
+                                                           "promo", "learn", "shadow", "settings", "mentions"})   # 2026-12-07 に5つ追加
         self.assertTrue(all(admin.ACTIONS.get("x_" + i.split(":")[-1]) for i in ids))   # どのボタンにも処理がある
         self.assertIn("まだ Mac に移していません", admin.section_text("xbot", SimpleNamespace(settings=S.Settings(os.path.join(self.tmp.name, "s.json")))))
 

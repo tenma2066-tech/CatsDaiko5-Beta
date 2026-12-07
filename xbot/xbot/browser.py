@@ -57,6 +57,37 @@ PROFILE_LOCK = threading.Lock()   # 同じプロフィールを2つのブラウ�
 
 CHAT = "https://x.com/i/chat"
 
+# 投稿（article）を読むための小さな JS：番号・書いた人・本文・時刻・固定か・数字の文（aria-label）
+ARTICLE_JS = """() => [...document.querySelectorAll('article')].map(a => {
+  const t = a.querySelector('a[href*="/status/"] time');
+  const href = t ? (t.parentElement.getAttribute('href') || '') : '';
+  const m = href.match(/^\\/([A-Za-z0-9_]{1,15})\\/status\\/([0-9]+)/);
+  const txt = a.querySelector('[data-testid=tweetText]');
+  const g = a.querySelector('[role=group]');
+  return {id: m ? m[2] : null, author: m ? m[1] : '', text: txt ? txt.innerText : '', time: t ? t.getAttribute('datetime') : '',
+          pinned: /固定|Pinned/.test((a.innerText || '').slice(0, 40)), label: g ? (g.getAttribute('aria-label') || '') : ''};
+})"""
+
+_METRIC_WORDS = {"views": ("view", "表示"), "likes": ("like", "いいね"), "replies": ("repl", "返信"),
+                 "reposts": ("repost", "リポスト"), "bookmarks": ("bookmark", "ブックマーク")}
+
+
+def parse_metrics(label: str) -> dict:
+    """「1 like, Liked, 518 views」「返信 2件、いいね 5件、表示 1,234件」などから数字を読む（無いものは 0）。"""
+    out = {k: 0 for k in _METRIC_WORDS}
+    for part in re.split(r",\s+|、", label or ""):   # 項目の区切り（数字の中の「1,234」のカンマでは切らない）
+        num = re.search(r"([0-9][0-9,.]*)\s*([万KkMm]?)", part)
+        if not num:
+            continue
+        n = float(num.group(1).replace(",", ""))
+        n *= {"万": 10000, "K": 1000, "k": 1000, "M": 1000000, "m": 1000000}.get(num.group(2), 1)
+        low = part.lower()
+        for key, words in _METRIC_WORDS.items():
+            if any(w in low for w in words):
+                out[key] = int(n)
+                break
+    return out
+
 
 class DMBrowser:
     """DM（チャット）用：iPhone 側のログイン情報をパソコン（Chromium）側に写して開く。"""
@@ -413,8 +444,22 @@ class Browser:
                 self.page.locator('[data-testid^="dm-message-request-item-"]').evaluate_all("els => els.map(e => e.getAttribute('data-testid'))")]
 
     def dm_chat_keys(self, limit):
-        keys = self.page.locator('[data-testid^="dm-conversation-item-"]').evaluate_all("els => els.map(e => e.getAttribute('data-testid'))")
-        return [t.split("dm-conversation-item-", 1)[1] for t in keys][:limit]
+        """会話の一覧の番号（上＝新しい順）。一覧は見えている分しか読み込まれないので、足りなければ下に送って読む（2026-12-07）。"""
+        sel = '[data-testid^="dm-conversation-item-"]'
+        keys: list = []
+        for _ in range(8):
+            got = self.page.locator(sel).evaluate_all("els => els.map(e => e.getAttribute('data-testid'))")
+            new = [t.split("dm-conversation-item-", 1)[1] for t in got]
+            before = len(keys)
+            keys += [k for k in new if k not in keys]
+            if len(keys) >= limit or len(keys) == before:
+                break
+            try:
+                self.page.locator(sel).last.scroll_into_view_if_needed(timeout=5000)
+            except Exception:  # noqa: BLE001
+                break
+            time.sleep(2)
+        return keys[:limit]
 
     def _last_message(self):
         """開いている会話の最後のメッセージ：(本文, 自分が送ったものか, 自分が一度も送っていないか)。"""
@@ -471,7 +516,16 @@ class Browser:
         human_pause(1, 2)
 
     def dm_open_chat(self, key):
-        self.page.locator(f'[data-testid="dm-conversation-item-{key}"]').first.click()
+        item = self.page.locator(f'[data-testid="dm-conversation-item-{key}"]')
+        for _ in range(8):   # 下のほうの会話は、一覧を下に送らないと出てこない
+            if item.count():
+                break
+            try:
+                self.page.locator('[data-testid^="dm-conversation-item-"]').last.scroll_into_view_if_needed(timeout=5000)
+            except Exception:  # noqa: BLE001
+                break
+            time.sleep(2)
+        item.first.click()
         self.page.wait_for_selector('[data-testid="dm-composer-textarea"]', timeout=20000)
         human_pause(1, 2)
         return self._last_message()
@@ -499,6 +553,119 @@ class Browser:
         if left:
             raise RuntimeError("返信を送れたことを確認できませんでした（入力欄に文字が残っています）")
         return self.shot("dm")
+
+    # ------------------------------------------------------------------ 投稿の一覧を読む（メンション・自分の投稿・検索。読むだけ・2026-12-07）
+    def my_handle(self) -> str:
+        """自分のユーザー名（@ なし）。ログインの印（twid）のユーザー番号 → プロフィールの表示から読む。"""
+        import urllib.parse
+        cached = store.get("my_handle") or ""
+        if cached:
+            return cached
+        twid = next((c["value"] for c in self.ctx.cookies("https://x.com") if c["name"] == "twid"), "")
+        uid = urllib.parse.unquote(twid).split("=")[-1]
+        if not uid.isdigit():
+            return ""
+        self.goto(f"https://x.com/i/user/{uid}")
+        for _ in range(15):
+            h = self.page.evaluate("""() => { const e=document.querySelector('[data-testid=UserName]');
+                const m=e && e.innerText.match(/@([A-Za-z0-9_]{1,15})/); return m ? m[1] : null }""")
+            if h:
+                store.put("my_handle", h)
+                return h
+            time.sleep(1)
+        return ""
+
+    def read_articles(self, url, limit=20, scrolls=0, wait=8):
+        """ページの投稿を読む：[{id, author, text, time, pinned, views, likes, replies, reposts, bookmarks}]（新しい順・重なりなし）。"""
+        self.goto(url)
+        for _ in range(wait):
+            if self.page.locator("article").count():
+                break
+            time.sleep(1)
+        time.sleep(2)
+        seen, out = set(), []
+        for i in range(scrolls + 1):
+            rows = self.page.evaluate(ARTICLE_JS)
+            for r in rows:
+                if r["id"] and r["id"] not in seen:
+                    seen.add(r["id"])
+                    r.update(parse_metrics(r.pop("label") or ""))
+                    out.append(r)
+            if len(out) >= limit or i == scrolls:
+                break
+            self.page.mouse.wheel(0, 2500)
+            time.sleep(2.5)
+        return out[:limit]
+
+    def mentions(self, limit=20):
+        return self.read_articles("https://x.com/notifications/mentions", limit)
+
+    def my_posts(self, handle, limit=40):
+        return [r for r in self.read_articles(f"https://x.com/{handle}", limit, scrolls=8) if r["author"].lower() == handle.lower()]
+
+    def search_from_ids(self, handle):
+        return [r["id"] for r in self.read_articles(f"https://x.com/search?q=from%3A{handle}&f=live", 30, scrolls=1)]
+
+    def user_search_hit(self, handle) -> bool:
+        self.goto(f"https://x.com/search?q=%40{handle}&f=user")
+        for _ in range(10):
+            if self.page.locator('[data-testid=UserCell]').count():
+                break
+            time.sleep(1)
+        time.sleep(1)
+        return bool(self.page.evaluate("""h => [...document.querySelectorAll('[data-testid=UserCell] a[href^="/"]')]
+            .some(a => a.getAttribute('href').toLowerCase() === '/' + h.toLowerCase())""", handle))
+
+    def account_banner(self) -> str:
+        """ホームに出る、アカウントの制限・ロック・凍結の表示（無ければ空）。"""
+        self.goto(HOME)
+        time.sleep(5)
+        body = self.page.inner_text("body") or ""
+        for k in ("アカウントはロックされています", "アカウントが凍結", "Your account is locked", "Your account is suspended",
+                  "一時的に制限", "temporarily limited", "restricted", "機能が制限"):
+            if k in body:
+                return k
+        return ""
+
+    def reply_to(self, author, tweet_id, text, dry):
+        """その投稿に返信する（返信ボタン → 入力 → 投稿）。dry なら入力まで。戻り値は画面の記録。"""
+        p = self.page
+        self.goto(f"https://x.com/{author}/status/{tweet_id}")
+        art = None
+        for _ in range(15):
+            arts = p.locator("article")
+            for i in range(arts.count()):
+                a = arts.nth(i)
+                if a.locator(f'a[href$="/status/{tweet_id}"]').count():
+                    art = a
+                    break
+            if art is not None:
+                break
+            time.sleep(1)
+        if art is None:
+            raise RuntimeError("返信する投稿が見つかりませんでした（消された可能性）")
+        if p.locator('[data-testid=sheetDialog]').count():
+            p.keyboard.press("Escape")
+            time.sleep(1)
+        art.locator('[data-testid=reply]').first.click(timeout=15000)
+        box = p.wait_for_selector(SEL["compose_text"], timeout=20000)
+        box.click()
+        human_pause()
+        p.keyboard.insert_text(text)
+        human_pause()
+        if dry:
+            shot = self.shot("reply-dry")
+            p.keyboard.press("Escape")
+            return shot
+        p.click(SEL["post_button"])
+        try:
+            p.wait_for_selector(SEL["toast"], timeout=20000)
+        except Exception:  # noqa: BLE001
+            pass
+        human_pause(2, 3)
+        if p.query_selector(SEL["compose_text"]) and p.url.startswith(COMPOSE):
+            raise RuntimeError("返信ボタンを押しましたが、返信できたことを確認できませんでした")
+        return self.shot("reply")
 
     def snapshot(self):
         """画面の確認用：ホーム・投稿画面・DM画面の記録を撮る（何も送らない）。"""

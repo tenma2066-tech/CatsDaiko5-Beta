@@ -90,7 +90,7 @@ def fake_bot(tmp, **kw):
     fake = SimpleNamespace(vend=vend.Store(os.path.join(tmp, "v.json")), cfg=SimpleNamespace(owners={OWNER}),
                            settings=S.Settings(os.path.join(tmp, "s.json")), is_blocked=lambda u: False,
                            refresh_panels=AsyncMock(return_value=1), notify=AsyncMock(), dm=AsyncMock(return_value=True),
-                           dm_file=AsyncMock(return_value=True), **kw)
+                           dm_file=AsyncMock(return_value=True), x_shop_post=AsyncMock(), x_invite_url=lambda: "", **kw)
     for name in ("vend_add", "vend_set_price", "vend_remove", "vend_buy", "vend_pick", "vend_deliver", "vend_again", "_reply", "optional_review_view"):
         setattr(fake, name, getattr(B.FreeBot, name).__get__(fake))
     return fake

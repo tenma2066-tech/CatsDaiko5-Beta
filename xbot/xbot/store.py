@@ -38,6 +38,20 @@ DEFAULTS = {
     "ai_facts": "",             # お店の事実（空なら ai.DEFAULT_FACTS。ここに無いことは書かせない）
     "ai_plan": {},              # その日の AI 投稿の時刻 {"day", "times", "done"}
     "ai_usage": {},             # その日の AI の回数と原価 {"day", "n", "yen", "fail"}
+    # --- 2026-12-07 のアップデート
+    "ai_rewrite": True,         # 予約の宣伝文（くり返し）を、投稿のたびに AI が言い換える（値段・リンク・タグ・数字はそのまま）
+    "mention_reply": True,      # メンション・リプライに AI が返事をする
+    "mention_interval_min": 15, # メンションを見る間隔（分）
+    "mention_max_hour": 6,      # 1時間に返す数の上限（メンション）
+    "stats_every_h": 6,         # 自分の投稿の数字を集める間隔（時間）
+    "learn_every_h": 24,        # 数字から学びをまとめる間隔（時間）
+    "shadow_every_h": 6,        # シャドウバンの見張りの間隔（時間）
+    "shadow_autopause": True,   # シャドウバンの疑いが強いとき、投稿（予約・お店の自動投稿）を自動で止める
+    "post_hold": "",            # 投稿だけを止めている理由（空＝止めていない。DM・メンションの返事は続ける）
+    "my_handle": "",            # 自分のユーザー名（@ なし）
+    "ai_insights": "",          # いちばん新しい「学び」（言い換え・返事の参考にする）
+    "shadow": {},               # シャドウバンの見張りの結果
+    "auto_shop": {"news": True, "stock": True, "review": True, "pause": True, "coupon": True},   # お店の出来事を X にも投稿する（discord_free/xpromo.py）
 }
 
 
@@ -58,6 +72,13 @@ def _init(db):
     CREATE TABLE IF NOT EXISTS handoffs (
         id INTEGER PRIMARY KEY AUTOINCREMENT, conv TEXT NOT NULL, msg_hash TEXT NOT NULL, who TEXT, rule_id INTEGER,
         snippet TEXT, at REAL NOT NULL, done INTEGER NOT NULL DEFAULT 0, UNIQUE (conv, msg_hash));
+    CREATE TABLE IF NOT EXISTS mentions (
+        id TEXT PRIMARY KEY, author TEXT, text TEXT, at REAL NOT NULL, action TEXT, reply TEXT, reason TEXT);
+    CREATE TABLE IF NOT EXISTS post_stats (
+        id TEXT PRIMARY KEY, text TEXT, posted REAL, views INTEGER, likes INTEGER, replies INTEGER, reposts INTEGER,
+        bookmarks INTEGER, checked REAL NOT NULL);
+    CREATE TABLE IF NOT EXISTS insights (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, summary TEXT, tips TEXT, best_hours TEXT, n INTEGER);
     CREATE TABLE IF NOT EXISTS events (
         id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, level TEXT NOT NULL, kind TEXT NOT NULL, msg TEXT NOT NULL);
     """)
