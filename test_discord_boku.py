@@ -345,3 +345,56 @@ class EngineFlow(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BokuInstallAndBackup(unittest.TestCase):
+    """2026-12-08（Mac 側で足したもの）：注文チャンネルを作る・お客さんのセーブの控えはバックアップに入れない・📖 利用方法に出す。"""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_install_creates_channel_next_to_psp(self):
+        import asyncio
+        import os
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+
+        from discord_free import bot as B
+        from discord_free import support as S
+        settings = S.Settings(os.path.join(self.tmp.name, "s.json"))
+        settings.set("lock_public", True)
+        cat = SimpleNamespace(name="🛒 代行のご注文")
+        psp_ch = SimpleNamespace(id=10, category=cat)
+        ch = SimpleNamespace(id=77, move=AsyncMock())
+        guild = SimpleNamespace(get_channel=lambda i: None, create_text_channel=AsyncMock(return_value=ch))
+        bot = SimpleNamespace(settings=settings, cfg=SimpleNamespace(owners={1}), _place=AsyncMock(return_value="placed"),
+                              refresh_panels=AsyncMock(), _panel_channel=lambda k: psp_ch if k == "psp" else None)
+        with patch.object(S, "lock_channel", AsyncMock(return_value=True)) as lock, patch.object(S, "keep_list", AsyncMock(return_value=[])):
+            out = asyncio.run(B.FreeBot.boku_install(bot, guild))
+        self.assertIn("<#77>", out)
+        self.assertIs(guild.create_text_channel.await_args.kwargs["category"], cat)
+        self.assertIs(ch.move.await_args.kwargs["after"], psp_ch)
+        lock.assert_awaited_once()
+        bot._place.assert_awaited_with(ch, "boku")
+        bot.refresh_panels.assert_awaited_with({"guide"})
+        self.assertEqual(settings.get("boku_channel"), 77)
+
+    def test_saves_not_in_backup(self):
+        from pathlib import Path
+
+        from discord_free import maclink as M
+        self.assertFalse(M._keep(Path("paypay/boku_jobs/job_1_123/original_backup_data.txt")))
+        self.assertTrue(M._keep(Path("paypay/boku.key")))                        # 預かり情報を開く鍵は入れる
+        self.assertTrue(M._keep(Path("paypay/discord_free_boku.json")))
+
+    def test_guide_lists_boku(self):
+        from types import SimpleNamespace
+
+        from discord_free import guide
+        e = guide.embed(lambda k: SimpleNamespace(id=5, mention="<#5>") if k == "boku" else None)
+        flow = next(f.value for f in e.fields if f.name.startswith("②"))
+        self.assertIn("👹 <#5>", flow)

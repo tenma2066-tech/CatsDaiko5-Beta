@@ -31,7 +31,8 @@ def embed(find) -> discord.Embed:
                    _ch(find, "status", "📡 いまの対応状況：")])
     e.add_field(name="① はじめに", value=(start + "\n" if start else "") + "-# ご注文の時点で、利用規約に同意したものとみなします。",
                 inline=False)
-    games = _join([_ch(find, "nyanko", "🐱"), _ch(find, "tsum", "🟢"), _ch(find, "puni", "👻"), _ch(find, "psp", "⚾")], "　")
+    games = _join([_ch(find, "nyanko", "🐱"), _ch(find, "tsum", "🟢"), _ch(find, "puni", "👻"), _ch(find, "psp", "⚾"),
+                   _ch(find, "boku", "👹")], "　")
     e.add_field(name="② 代行の注文の流れ", value=_join([
         "**1.** 代行したいゲームのチャンネルへ" + (f"：{games}" if games else ""),
         "**2.** 「🎮 注文する」→ あなたにしか見えない画面で、メニュー・引継ぎ情報を入れる（送る前に、入れた内容を確かめる画面が出ます）",

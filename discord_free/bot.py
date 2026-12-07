@@ -2603,6 +2603,30 @@ class FreeBot(discord.Client):
             self._xbot_sig = sig
             await self.refresh_panels({"xbot"})
 
+    async def boku_install(self, guild) -> str:
+        """👹 ボク殺3代行の注文チャンネルを、プロスピ（無ければにゃんこ）のチャンネルの隣に作り、パネルを置く（2026-12-08）。
+        見え方はカテゴリと同じ（だれでも見える）・書き込みはほかの公開チャンネルと同じく締める。もうあればパネルを最新にするだけ。"""
+        if guild is None:
+            raise ValueError("サーバーが見つかりません。")
+        cid = self.settings.get("boku_channel")
+        ch = guild.get_channel(int(cid)) if cid else None
+        if ch is None:
+            near = next((c for c in (self._panel_channel(k) for k in ("psp", "nyanko", "tsum", "puni")) if c is not None), None)
+            if near is None:
+                raise ValueError("ゲームの注文チャンネル（プロスピ・にゃんこ など）が見つかりません。")
+            ch = await guild.create_text_channel("👹｜ボク殺3代行", category=near.category, reason="ボク殺3代行のパネル",
+                                                 topic="君の目的は僕を殺すこと3 の代行（ご注文はパネルから）")
+            self.settings.set("boku_channel", int(ch.id))
+            try:
+                await ch.move(after=near, sync_permissions=True, reason="ほかのゲームの注文チャンネルの隣へ")
+            except discord.HTTPException:
+                log.warning("free: ボク殺3のチャンネルを動かせませんでした")
+            if self.settings.get("lock_public"):
+                await support.lock_channel(ch, guild, await support.keep_list(guild, self.cfg.owners))
+        state = await self._place(ch, "boku")
+        await self.refresh_panels({"guide"})   # 📖 利用方法のゲームの一覧にも出す
+        return f"👹 <#{ch.id}> にボク殺3代行のパネルを{'置きました' if state == 'placed' else '最新にしました'}。"
+
     async def guide_install(self, guild) -> str:
         """📖 利用方法のチャンネルを「📌 はじめに」のいちばん上に作り（見え方はカテゴリと同じ・書き込みは締める）、パネルを置く。
         もうあればパネルを最新にするだけ。"""
