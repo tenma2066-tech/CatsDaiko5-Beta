@@ -1,0 +1,202 @@
+[
+ {
+  "skill_id": 1,
+  "name_key": "SKILL_NAME_01",
+  "name_ja": "タマフィーバー",
+  "icon_sprite": "stage_button_skill1",
+  "max_lv": 40,
+  "effect_id": 100001,
+  "charge_sec": 60.0,
+  "effect_prefab": ""
+ },
+ {
+  "skill_id": 2,
+  "name_key": "SKILL_NAME_02",
+  "name_ja": "獅子奮迅",
+  "icon_sprite": "stage_button_skill3",
+  "max_lv": 40,
+  "effect_id": 100002,
+  "charge_sec": 360.0,
+  "effect_prefab": ""
+ },
+ {
+  "skill_id": 2,
+  "name_key": "SKILL_NAME_02",
+  "name_ja": "獅子奮迅",
+  "icon_sprite": "stage_button_skill2",
+  "max_lv": 10,
+  "effect_id": 100002,
+  "charge_sec": 600.0,
+  "effect_prefab": ""
+ },
+ {
+  "skill_id": 3,
+  "name_key": "SKILL_NAME_03",
+  "name_ja": "クリティカル祭り",
+  "icon_sprite": "stage_button_skill4",
+  "max_lv": 40,
+  "effect_id": 100003,
+  "charge_sec": 60.0,
+  "effect_prefab": ""
+ },
+ {
+  "skill_id": 4,
+  "name_key": "SKILL_NAME_04",
+  "name_ja": "赤い彗星",
+  "icon_sprite": "stage_button_skill5",
+  "max_lv": 40,
+  "effect_id": 100004,
+  "charge_sec": 600.0,
+  "effect_prefab": ""
+ },
+ {
+  "skill_id": 5,
+  "name_key": "SKILL_NAME_05",
+  "name_ja": "キャンプファイヤー",
+  "icon_sprite": "stage_button_skill6",
+  "max_lv": 40,
+  "effect_id": 100005,
+  "charge_sec": 10.0,
+  "effect_prefab": "eff_skill_hit06"
+ },
+ {
+  "skill_id": 6,
+  "name_key": "SKILL_NAME_06",
+  "name_ja": "電気ショック",
+  "icon_sprite": "stage_button_skill7",
+  "max_lv": 40,
+  "effect_id": 100006,
+  "charge_sec": 30.0,
+  "effect_prefab": "eff_skill_hit07"
+ },
+ {
+  "skill_id": 7,
+  "name_key": "SKILL_NAME_07",
+  "name_ja": "たらい投げ",
+  "icon_sprite": "stage_button_skill8",
+  "max_lv": 40,
+  "effect_id": 100007,
+  "charge_sec": 60.0,
+  "effect_prefab": "eff_skill_hit08"
+ },
+ {
+  "skill_id": 8,
+  "name_key": "SKILL_NAME_08",
+  "name_ja": "タマちゃんマシンガン",
+  "icon_sprite": "stage_button_skill9",
+  "max_lv": 40,
+  "effect_id": 100008,
+  "charge_sec": 30.0,
+  "effect_prefab": ""
+ },
+ {
+  "skill_id": 9,
+  "name_key": "SKILL_NAME_09",
+  "name_ja": "下僕フィーバー",
+  "icon_sprite": "stage_button_skill11",
+  "max_lv": 40,
+  "effect_id": 100009,
+  "charge_sec": 300.0,
+  "effect_prefab": ""
+ },
+ {
+  "skill_id": 10,
+  "name_key": "SKILL_NAME_10",
+  "name_ja": "クリティカルアップ",
+  "icon_sprite": "stage_button_skill12",
+  "max_lv": 40,
+  "effect_id": 100010,
+  "charge_sec": 300.0,
+  "effect_prefab": ""
+ },
+ {
+  "skill_id": 10,
+  "name_key": "SKILL_NAME_10",
+  "name_ja": "クリティカルアップ",
+  "icon_sprite": "stage_button_skill10",
+  "max_lv": 10,
+  "effect_id": 100010,
+  "charge_sec": 300.0,
+  "effect_prefab": ""
+ },
+ {
+  "skill_id": 11,
+  "name_key": "SKILL_NAME_11",
+  "name_ja": "タマちゃん手品",
+  "icon_sprite": "stage_button_skill13",
+  "max_lv": 40,
+  "effect_id": 100011,
+  "charge_sec": 120.0,
+  "effect_prefab": ""
+ },
+ {
+  "skill_id": 12,
+  "name_key": "SKILL_NAME_12",
+  "name_ja": "タイムエンペラー",
+  "icon_sprite": "stage_button_skill14",
+  "max_lv": 40,
+  "effect_id": 100012,
+  "charge_sec": 60.0,
+  "effect_prefab": ""
+ },
+ {
+  "skill_id": 13,
+  "name_key": "SKILL_NAME_13",
+  "name_ja": "コイン手品",
+  "icon_sprite": "stage_button_skill15",
+  "max_lv": 40,
+  "effect_id": 100013,
+  "charge_sec": 60.0,
+  "effect_prefab": ""
+ },
+ {
+  "skill_id": 14,
+  "name_key": "SKILL_NAME_14",
+  "name_ja": "破壊砲",
+  "icon_sprite": "stage_button_skill16",
+  "max_lv": 40,
+  "effect_id": 100014,
+  "charge_sec": 60.0,
+  "effect_prefab": "eff_skill_hit16"
+ },
+ {
+  "skill_id": 15,
+  "name_key": "SKILL_NAME_15",
+  "name_ja": "テレビっ子",
+  "icon_sprite": "stage_button_skill17",
+  "max_lv": 1,
+  "effect_id": 100015,
+  "charge_sec": 600.0,
+  "effect_prefab": ""
+ },
+ {
+  "skill_id": 16,
+  "name_key": "SKILL_NAME_16",
+  "name_ja": "タマちゃんガトリング",
+  "icon_sprite": "stage_button_skill18",
+  "max_lv": 40,
+  "effect_id": 100016,
+  "charge_sec": 60.0,
+  "effect_prefab": ""
+ },
+ {
+  "skill_id": 17,
+  "name_key": "SKILL_NAME_17",
+  "name_ja": "チラシっ子",
+  "icon_sprite": "stage_button_skill19",
+  "max_lv": 1,
+  "effect_id": 100017,
+  "charge_sec": 300.0,
+  "effect_prefab": ""
+ },
+ {
+  "skill_id": 18,
+  "name_key": "SKILL_NAME_18",
+  "name_ja": "ちゃぶ台かえし",
+  "icon_sprite": "stage_button_skill20",
+  "max_lv": 40,
+  "effect_id": 100018,
+  "charge_sec": 90.0,
+  "effect_prefab": "eff_skill_hit18"
+ }
+]

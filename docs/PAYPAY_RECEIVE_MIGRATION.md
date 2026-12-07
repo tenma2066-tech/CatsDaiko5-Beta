@@ -286,6 +286,14 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-12-08（👹 ボク殺3代行の統合）
+- 依頼：ボク殺3（君の目的は僕を殺すこと3）の代行を、他のゲームと合わせてお店ボットに入れる。決済と実績の仕組みに統合する。
+- やったこと：discord_free/boku.py・boku_engine.py を追加し、/api/boku/order（product 注文）→既存の支払い（Kyash/PayPay）→ボット側で復元・編集・再バックアップ、の流れを psp と同じ形で接続。パネルは /boku-setup・/free-setup・/setup から置ける。メニューは12件（全下僕・全アーティファクト・コイン・ルビー・時のかけら・神玉・全素材・スキル・VIP・基本攻撃力・広告破壊パック・月額会員）、アカウントは既存（バックアップID＋パスワード）／新規作成の2種類。引き継ぎ情報は暗号化ストア（boku.key）にだけ置き、注文台帳には入れない。実行は restore→原本をジョブフォルダへ即保管→編集→再backup、失敗時は原本で自動復旧。エンジンの自動実行は既定オフ（BOKU_ENGINE_ON=1 で有効。オフの間は管理者へ作業待ちが届き、完了ボタン／結果登録ボタンで手作業を回せる）。実績の部門に「👹 ボク殺3」を追加。
+- 実績の形：ボク殺3は再バックアップでも引き継ぎコードが変わらない（パスワード＝backup_key先頭8文字・同じ鍵で再登録）ため、既存垢に結果ゲートは付けず「2回目以降の利用ゲート」（前回の感想が無いと次の注文を受け付けない）にした。新規作成だけ従来どおり結果ゲート（感想を書くと新しいID・パスワードが見られる）。
+- 料金：既存の PRICES は変更なし。新規キー boku_* を未設定（0円）で追加し、設定されるまで注文は受け付けない（管理者の無料実行は除く）。実価格はオーナーが管理パネルの料金変更（price_set）で設定する。料金表のグループに「👹 ボク殺3」を追加。
+- 主なファイル：discord_free/boku.py・boku_engine.py・boku_master/（マスター同梱）・bot.py・records.py・core.py・admin.py、app.py、pricing.py、test_discord_boku.py（新規23件）。
+- テスト：bash tools/run_tests.sh は、変更前から落ちている2件（test_discord_free.py の QA::test_workspace_header＝実行環境のライブラリ起因／test_discord_xbot.py の Posts::test_repeat_forms＝曜日依存。どちらも discord-free の素のツリーでも同じ失敗を確認）以外は全部成功（新規の test_discord_boku.py 23件を含む）。
+
 ### 2026-12-08（テストの直し：X自動化の「毎週」のテストが CI で落ちる）
 - `test_discord_xbot.py::Posts::test_repeat_forms` が、日付をまたぐ時間帯に GitHub の CI（UTC）で落ちていた（Muse の報告の「曜日依存の既存の失敗」）。
   「毎週 月水金」の初回の曜日を Mac の時刻（time.localtime）で見ていたため。→ 日本時間（logic.JST）で見るようにした。テストだけの変更（お店の動きは変わらない）。

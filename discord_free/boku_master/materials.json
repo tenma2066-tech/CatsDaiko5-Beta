@@ -1,0 +1,232 @@
+[
+ {
+  "material_id": 1,
+  "name_key": "MATERIAL_NAME_01",
+  "name_ja": "木材",
+  "menu_category_id": 1,
+  "menu_category_sort_index": 1,
+  "icon_sprite": "material_01",
+  "use_desc_ja": "アーティファクトのレベルアップ",
+  "get_desc_ja": "時空再起動、素材採掘装置、素材クエスト、デイリーミッションなど"
+ },
+ {
+  "material_id": 2,
+  "name_key": "MATERIAL_NAME_02",
+  "name_ja": "石材",
+  "menu_category_id": 1,
+  "menu_category_sort_index": 2,
+  "icon_sprite": "material_02",
+  "use_desc_ja": "アーティファクトのレベルアップ",
+  "get_desc_ja": "時空再起動、素材採掘装置、素材クエスト、デイリーミッションなど"
+ },
+ {
+  "material_id": 3,
+  "name_key": "MATERIAL_NAME_03",
+  "name_ja": "銅材",
+  "menu_category_id": 1,
+  "menu_category_sort_index": 3,
+  "icon_sprite": "material_03",
+  "use_desc_ja": "アーティファクトのレベルアップ",
+  "get_desc_ja": "時空再起動、素材採掘装置、素材クエスト、デイリーミッションなど"
+ },
+ {
+  "material_id": 4,
+  "name_key": "MATERIAL_NAME_04",
+  "name_ja": "銀材",
+  "menu_category_id": 1,
+  "menu_category_sort_index": 4,
+  "icon_sprite": "material_04",
+  "use_desc_ja": "アーティファクトのレベルアップ",
+  "get_desc_ja": "時空再起動、素材採掘装置、素材クエスト、デイリーミッションなど"
+ },
+ {
+  "material_id": 5,
+  "name_key": "MATERIAL_NAME_05",
+  "name_ja": "金材",
+  "menu_category_id": 1,
+  "menu_category_sort_index": 5,
+  "icon_sprite": "material_05",
+  "use_desc_ja": "アーティファクトのレベルアップ",
+  "get_desc_ja": "時空再起動、素材採掘装置、素材クエストなど"
+ },
+ {
+  "material_id": 51,
+  "name_key": "MATERIAL_NAME_51",
+  "name_ja": "イベントの書",
+  "menu_category_id": 1,
+  "menu_category_sort_index": 6,
+  "icon_sprite": "material_51",
+  "use_desc_ja": "下僕の限界突破",
+  "get_desc_ja": "イベントミッション、素材クエストなど"
+ },
+ {
+  "material_id": 52,
+  "name_key": "MATERIAL_NAME_52",
+  "name_ja": "魔神の魂",
+  "menu_category_id": 1,
+  "menu_category_sort_index": 7,
+  "icon_sprite": "material_52",
+  "use_desc_ja": "下僕の限界突破",
+  "get_desc_ja": "時空再起動、素材クエスト、イベントミッションなど"
+ },
+ {
+  "material_id": 53,
+  "name_key": "MATERIAL_NAME_53",
+  "name_ja": "魔神メダル",
+  "menu_category_id": 2,
+  "menu_category_sort_index": 2,
+  "icon_sprite": "material_53",
+  "use_desc_ja": "お守りの入手＆レベルアップ",
+  "get_desc_ja": "降臨ダンジョンの敵討伐など"
+ },
+ {
+  "material_id": 54,
+  "name_key": "MATERIAL_NAME_54",
+  "name_ja": "勲章",
+  "menu_category_id": 2,
+  "menu_category_sort_index": 3,
+  "icon_sprite": "material_54",
+  "use_desc_ja": "チャンピオンガチャ",
+  "get_desc_ja": "降臨ダンジョンのランキング報酬など"
+ },
+ {
+  "material_id": 55,
+  "name_key": "MATERIAL_NAME_55",
+  "name_ja": "牢獄の鍵",
+  "menu_category_id": 2,
+  "menu_category_sort_index": 4,
+  "icon_sprite": "material_55",
+  "use_desc_ja": "牢獄ガチャ",
+  "get_desc_ja": "手配書イベントのランキング報酬など"
+ },
+ {
+  "material_id": 56,
+  "name_key": "MATERIAL_NAME_56",
+  "name_ja": "ガチャP",
+  "menu_category_id": 2,
+  "menu_category_sort_index": 1,
+  "icon_sprite": "material_56",
+  "use_desc_ja": "ポイントガチャ",
+  "get_desc_ja": "デイリーミッションなど"
+ },
+ {
+  "material_id": 57,
+  "name_key": "MATERIAL_NAME_57",
+  "name_ja": "サントリーメダル",
+  "menu_category_id": 2,
+  "menu_category_sort_index": 10,
+  "icon_sprite": "material_57",
+  "use_desc_ja": "サントリーガチャ",
+  "get_desc_ja": "SUNTORY×ボク殺3コラボ参加"
+ },
+ {
+  "material_id": 58,
+  "name_key": "MATERIAL_NAME_58",
+  "name_ja": "学園メダル",
+  "menu_category_id": 2,
+  "menu_category_sort_index": 11,
+  "icon_sprite": "material_58",
+  "use_desc_ja": "学園メダル交換所",
+  "get_desc_ja": "校長魔神の討伐、ボク殺学園特別課題"
+ },
+ {
+  "material_id": 59,
+  "name_key": "MATERIAL_NAME_59",
+  "name_ja": "ミニクラッカー",
+  "menu_category_id": 2,
+  "menu_category_sort_index": 12,
+  "icon_sprite": "material_59",
+  "use_desc_ja": "ミニクラッカー交換所",
+  "get_desc_ja": "パリピ魔神の討伐、9周年特別ミッション"
+ },
+ {
+  "material_id": 60,
+  "name_key": "MATERIAL_NAME_60",
+  "name_ja": "クリスタル",
+  "menu_category_id": 2,
+  "menu_category_sort_index": 13,
+  "icon_sprite": "material_60",
+  "use_desc_ja": "クリスタル交換所",
+  "get_desc_ja": "アワード魔神の討伐、8.5周年特別ミッション"
+ },
+ {
+  "material_id": 61,
+  "name_key": "MATERIAL_NAME_61",
+  "name_ja": "スイカ",
+  "menu_category_id": 2,
+  "menu_category_sort_index": 14,
+  "icon_sprite": "material_61",
+  "use_desc_ja": "スイカ交換所",
+  "get_desc_ja": "水着魔神の討伐、夏祭り前半戦ミッション"
+ },
+ {
+  "material_id": 62,
+  "name_key": "MATERIAL_NAME_62",
+  "name_ja": "ヨーヨー",
+  "menu_category_id": 2,
+  "menu_category_sort_index": 15,
+  "icon_sprite": "material_62",
+  "use_desc_ja": "ヨーヨー交換所",
+  "get_desc_ja": "浴衣魔神の討伐、夏祭り後半戦ミッション"
+ },
+ {
+  "material_id": 63,
+  "name_key": "MATERIAL_NAME_63",
+  "name_ja": "ふんどしメダル",
+  "menu_category_id": 2,
+  "menu_category_sort_index": 5,
+  "icon_sprite": "material_63",
+  "use_desc_ja": "ふんどしガチャ",
+  "get_desc_ja": "ふんどし"
+ },
+ {
+  "material_id": 64,
+  "name_key": "MATERIAL_NAME_64",
+  "name_ja": "ダルマ",
+  "menu_category_id": 2,
+  "menu_category_sort_index": 16,
+  "icon_sprite": "material_64",
+  "use_desc_ja": "ダルマ交換所",
+  "get_desc_ja": ""
+ },
+ {
+  "material_id": 65,
+  "name_key": "MATERIAL_NAME_65",
+  "name_ja": "レジェンドメダル",
+  "menu_category_id": 2,
+  "menu_category_sort_index": 17,
+  "icon_sprite": "material_65",
+  "use_desc_ja": "レジェンドストア",
+  "get_desc_ja": ""
+ },
+ {
+  "material_id": 66,
+  "name_key": "MATERIAL_NAME_66",
+  "name_ja": "カレコレメダル",
+  "menu_category_id": 2,
+  "menu_category_sort_index": 18,
+  "icon_sprite": "material_66",
+  "use_desc_ja": "カレコレメダル交換所",
+  "get_desc_ja": ""
+ },
+ {
+  "material_id": 67,
+  "name_key": "MATERIAL_NAME_67",
+  "name_ja": "ムーメダル",
+  "menu_category_id": 2,
+  "menu_category_sort_index": 19,
+  "icon_sprite": "material_67",
+  "use_desc_ja": "ムーメダル交換所",
+  "get_desc_ja": ""
+ },
+ {
+  "material_id": 68,
+  "name_key": "MATERIAL_NAME_68",
+  "name_ja": "ムーレアメダル",
+  "menu_category_id": 2,
+  "menu_category_sort_index": 20,
+  "icon_sprite": "material_68",
+  "use_desc_ja": "ムーメダル交換所",
+  "get_desc_ja": ""
+ }
+]
