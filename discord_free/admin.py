@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import logging
 import re
 import io
@@ -3344,3 +3345,364 @@ ACTIONS.update({"x_pause": _x_toggle("paused"), "x_dry": _x_toggle("dry_run"), "
                 "x_ai": _x_ai, "x_promo": _x_promo, "x_learn": _x_learn, "x_settings": _x_settings,
                 "x_shadow": _x_request_live("shadow_check", "シャドウバンの確認", ("shadow",), "shadow_at"),
                 "x_mentions": _x_request_live("check_mentions", "リプライの確認", ("mention", "handoff"), "mention_checked")})
+
+
+# ================================================================ 📁 Mac のファイル（中身は files.py・2026-12-07）
+FILES_TEXT = ("## 📁 Mac のファイル（管理者だけ）\n"
+              "ホームの中のフォルダ・ファイルを **見る・ダウンロード・アップロード・書き換え・名前を変える・ごみ箱へ**。押した人にだけ表示します。\n"
+              "・書き換え系は、遠隔操作と同じ **暗証番号＋iPhone の6桁**（30分に1回）。上書きの前の中身とごみ箱は `~/catsdaiko-host/trash` に残ります（戻せます）。\n"
+              "・秘密（.env・鍵・トークン・ログイン情報）と、macOS の保護がかかる場所（デスクトップ・書類・ダウンロード・Library）は開けません。\n"
+              "-# 操作は記録に残ります（~/catsdaiko-host/logs/console_audit.log）。")
+FS_TIMEOUT = 25
+
+
+def _fs_mod():
+    from discord_free import files
+    return files
+
+
+async def _fs(fn, *args):
+    """ファイルの操作を裏で（固まっても画面は止めない）。失敗は FileError の文にそろえる。"""
+    files = _fs_mod()
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(fn, *args), FS_TIMEOUT)
+    except asyncio.TimeoutError:
+        raise files.FileError("応答がありません（macOS の保護か、とても大きいフォルダかもしれません）。") from None
+    except PermissionError:
+        raise files.FileError("権限がないので読めません・書けません。") from None
+    except FileNotFoundError:
+        raise files.FileError("見つかりません（消された・名前が変わった可能性）。") from None
+    except OSError as e:
+        raise files.FileError(f"できませんでした（{type(e).__name__}）。") from None
+
+
+async def _fs_reply(ia, text: str, view=None, edit: bool = False, **kw):
+    """同じメッセージを書き換える（edit）か、本人にだけ新しく返す。"""
+    kw = {**kw, **({"view": view} if view is not None else {})}
+    if edit:
+        if ia.response.is_done():
+            return await ia.edit_original_response(content=text[:1990], **kw)
+        return await ia.response.edit_message(content=text[:1990], **kw)
+    return await _send(ia, text[:1990], **kw)
+
+
+async def _fs_need_unlock(ia) -> bool:
+    """書き換え系の前に：暗証番号＋6桁（30分）を通しているか。通していなければ案内して True。"""
+    if not _guard(ia):
+        await ia.response.send_message(DENIED, ephemeral=True)
+        return True
+    if console.unlocked(ia.client.settings, ia.user.id):
+        return False
+    await _send(ia, "🔒 書き換え・アップロード・名前の変更・ごみ箱は、先に **暗証番号＋iPhone の6桁** を通してください（30分有効）。"
+                    "通したら、もう一度押してください。", view=unlock_view())
+    return True
+
+
+def _fs_btn(view, label, style, fn, row=None, disabled=False):
+    b = discord.ui.Button(label=label, style=style, row=row, disabled=disabled)
+
+    async def cb(ia):
+        if not _guard(ia):
+            return await ia.response.send_message(DENIED, ephemeral=True)
+        await fn(ia)
+    b.callback = cb
+    view.add_item(b)
+    return b
+
+
+async def fs_open(ia, path, page: int = 0, hidden: bool = False, edit: bool = False):
+    """フォルダを開く（中身はファイル・フォルダを選ぶとそちらへ）。ファイルを指していれば、ファイルの画面。"""
+    files = _fs_mod()
+    try:
+        p = await _fs(files.resolve, path)
+        if (await _fs(os.path.isfile, p)):
+            return await fs_file(ia, p, 0, edit=edit)
+        entries = await _fs(files.listdir, p, hidden)
+    except files.FileError as e:
+        return await _fs_reply(ia, f"⚠️ {e}", edit=False)
+    pages = max(1, -(-len(entries) // files.PAGE))
+    page = max(0, min(page, pages - 1))
+    cur = entries[page * files.PAGE:(page + 1) * files.PAGE]
+    text = (f"📁 **{files.show(p)}**　{len(entries)}件" + ("（隠しファイルも）" if hidden else "") + f"　{page + 1}/{pages}ページ\n"
+            + ("\n".join(files.entry_line(e) for e in cur) or "（空のフォルダ）"))
+    v = discord.ui.View(timeout=900)
+    if cur:
+        sel = discord.ui.Select(placeholder="開くもの（フォルダ・ファイル）を選ぶ", row=0, options=[
+            discord.SelectOption(label=(("🔒 " if e["blocked"] else "📁 " if e["dir"] else "📄 ") + e["name"])[:100], value=str(i),
+                                 description=(("フォルダ" if e["dir"] else files.human(e["size"])) + "・" + files.when(e["mtime"]))[:100])
+            for i, e in enumerate(cur)])
+
+        async def picked(i2):
+            if not _guard(i2):
+                return await i2.response.send_message(DENIED, ephemeral=True)
+            e = cur[int(sel.values[0])]
+            if e["blocked"]:
+                why = files.why_blocked(p / e["name"]) or "開けない場所です。"
+                return await i2.response.send_message(f"🔒 {why}", ephemeral=True)
+            await fs_open(i2, p / e["name"], 0, hidden, edit=True)
+        sel.callback = picked
+        v.add_item(sel)
+    _fs_btn(v, "⬆️ 上へ", discord.ButtonStyle.secondary, lambda i2: fs_open(i2, p.parent, 0, hidden, edit=True), row=1, disabled=p == files.HOME)
+    _fs_btn(v, "◀", discord.ButtonStyle.secondary, lambda i2: fs_open(i2, p, page - 1, hidden, edit=True), row=1, disabled=page <= 0)
+    _fs_btn(v, "▶", discord.ButtonStyle.secondary, lambda i2: fs_open(i2, p, page + 1, hidden, edit=True), row=1, disabled=page >= pages - 1)
+    _fs_btn(v, "👁 隠しファイル " + ("を隠す" if hidden else "も見る"), discord.ButtonStyle.secondary,
+            lambda i2: fs_open(i2, p, 0, not hidden, edit=True), row=1)
+    _fs_btn(v, "🔄", discord.ButtonStyle.secondary, lambda i2: fs_open(i2, p, page, hidden, edit=True), row=1)
+    _fs_btn(v, "🔍 ここで探す", discord.ButtonStyle.primary, lambda i2: i2.response.send_modal(FsFindModal(p, hidden)), row=2)
+    _fs_btn(v, "🧭 場所を入れる", discord.ButtonStyle.primary, lambda i2: i2.response.send_modal(FsGotoModal()), row=2)
+    _fs_btn(v, "🔀 git の状態", discord.ButtonStyle.secondary, lambda i2: fs_git(i2, p), row=2)
+
+    async def up(i2):
+        if await _fs_need_unlock(i2):
+            return
+        await i2.response.send_modal(FsUploadModal(p))
+
+    async def newdir(i2):
+        if await _fs_need_unlock(i2):
+            return
+        await i2.response.send_modal(FsMkdirModal(p))
+    _fs_btn(v, "📤 アップロード", discord.ButtonStyle.success, up, row=3)
+    _fs_btn(v, "📁 新しいフォルダ", discord.ButtonStyle.success, newdir, row=3)
+    await _fs_reply(ia, text, v, edit=edit)
+
+
+def _fence(text: str) -> str:
+    return "```\n" + text.replace("```", "ˋˋˋ") + "\n```"
+
+
+async def fs_file(ia, path, page: int = 0, edit: bool = False):
+    files = _fs_mod()
+    try:
+        i = await _fs(files.info, path)
+        body, pages = (await _fs(files.read_page, i["path"], page)) if i["text"] else ("", 1)
+    except files.FileError as e:
+        return await _fs_reply(ia, f"⚠️ {e}", edit=False)
+    p = i["path"]
+    page = max(0, min(page, pages - 1))
+    text = (f"📄 **{files.show(p)}**\n{files.human(i['size'])}・{files.when(i['mtime'])}" + (f"　{page + 1}/{pages}ページ" if i["text"] else "（文字のファイルではありません）")
+            + ("\n" + _fence(body) if i["text"] and body else ("\n（空のファイル）" if i["text"] else "")))
+    v = discord.ui.View(timeout=900)
+    _fs_btn(v, "⬅️ フォルダへ", discord.ButtonStyle.secondary, lambda i2: fs_open(i2, p.parent, 0, False, edit=True), row=0)
+    _fs_btn(v, "◀", discord.ButtonStyle.secondary, lambda i2: fs_file(i2, p, page - 1, edit=True), row=0, disabled=page <= 0)
+    _fs_btn(v, "▶", discord.ButtonStyle.secondary, lambda i2: fs_file(i2, p, page + 1, edit=True), row=0, disabled=page >= pages - 1)
+    _fs_btn(v, "⬇️ ダウンロード", discord.ButtonStyle.primary, lambda i2: fs_download(i2, p), row=0)
+
+    async def edit_(i2):
+        if await _fs_need_unlock(i2):
+            return
+        try:
+            cur = await _fs(files.read_all, p)
+        except files.FileError as e:
+            return await _send(i2, f"⚠️ {e}")
+        if len(cur) > files.EDIT_MAX:
+            return await _send(i2, f"⚠️ 長いファイル（{len(cur):,}文字）は、ここでは書き換えられません（{files.EDIT_MAX:,}文字まで）。"
+                                   "直したものを「📤 置き換え」でアップロードしてください。")
+        await i2.response.send_modal(FsEditModal(p, cur))
+
+    async def replace_(i2):
+        if await _fs_need_unlock(i2):
+            return
+        await i2.response.send_modal(FsUploadModal(p.parent, replace_name=p.name))
+
+    async def rename_(i2):
+        if await _fs_need_unlock(i2):
+            return
+        await i2.response.send_modal(FsRenameModal(p))
+
+    async def trash_(i2):
+        if await _fs_need_unlock(i2):
+            return
+        cv = discord.ui.View(timeout=300)
+        _fs_btn(cv, "🗑 ごみ箱へ移す", discord.ButtonStyle.danger, lambda i3: fs_do(i3, "ごみ箱へ", files.trash, p), row=0)
+        await _send(i2, f"🗑 **{files.show(p)}** をごみ箱（~/catsdaiko-host/trash）へ移しますか？（消しはしません・あとで戻せます）", view=cv)
+    _fs_btn(v, "✏️ 書き換え", discord.ButtonStyle.success, edit_, row=1, disabled=not i["text"])
+    _fs_btn(v, "📤 置き換え", discord.ButtonStyle.success, replace_, row=1)
+    _fs_btn(v, "🏷 名前を変える・移す", discord.ButtonStyle.secondary, rename_, row=1)
+    _fs_btn(v, "🗑 ごみ箱へ", discord.ButtonStyle.danger, trash_, row=1)
+    await _fs_reply(ia, text, v, edit=edit)
+
+
+async def fs_download(ia, p):
+    files = _fs_mod()
+    try:
+        path = await _fs(files.for_download, p)
+    except files.FileError as e:
+        return await _send(ia, f"⚠️ {e}")
+    await ia.response.defer(ephemeral=True, thinking=True)
+    console.audit(ia.user.id, f"📁 ダウンロード：{files.show(path)}")
+    await ia.followup.send(f"⬇️ {files.show(path)}", file=discord.File(str(path), filename=path.name), ephemeral=True)
+
+
+async def fs_do(ia, label: str, fn, *args):
+    """書き換え系をひとつ実行（暗証番号＋6桁を、送るときにももう一度確かめる）して、結果と記録。"""
+    files = _fs_mod()
+    if not _guard(ia):
+        return await ia.response.send_message(DENIED, ephemeral=True)
+    if not console.unlocked(ia.client.settings, ia.user.id):
+        return await _send(ia, "🔒 暗証番号の有効時間（30分）が切れました。もう一度通してください。", view=unlock_view())
+    try:
+        msg = await _fs(fn, *args)
+    except files.FileError as e:
+        return await _send(ia, f"⚠️ {e}")
+    console.audit(ia.user.id, f"📁 {label}：{msg[:200]}")
+    await _send(ia, "✅ " + msg)
+
+
+async def fs_git(ia, p):
+    files = _fs_mod()
+    try:
+        text = await _fs(files.git_status, p)
+    except files.FileError as e:
+        return await _send(ia, f"⚠️ {e}")
+    await _send(ia, _fence(text) if text else "ここは git の管理の外です。")
+
+
+class FsEditModal(discord.ui.Modal, title="ファイルを書き換える"):
+    def __init__(self, path, current: str):
+        super().__init__()
+        self.path = path
+        self.body = discord.ui.TextInput(label=str(path.name)[:45], style=discord.TextStyle.paragraph, default=current,
+                                         required=False, max_length=4000)
+        self.add_item(self.body)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await fs_do(interaction, "書き換え", _fs_mod().write_text, self.path, str(self.body.value or ""))
+
+
+class FsUploadModal(discord.ui.Modal, title="アップロード"):
+    def __init__(self, folder, replace_name: str = ""):
+        super().__init__(title=("置き換え：" + replace_name)[:45] if replace_name else "このフォルダにアップロード")
+        self.folder, self.replace_name = folder, replace_name
+        self.upload = discord.ui.Label(text="ファイル（10MB まで）" + ("・1つ" if replace_name else "・5つまで"),
+                                       component=discord.ui.FileUpload(custom_id="fs:up", required=True,
+                                                                       max_values=1 if replace_name else 5))
+        self.add_item(self.upload)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        files = _fs_mod()
+        if not _guard(interaction):
+            return await interaction.response.send_message(DENIED, ephemeral=True)
+        if not console.unlocked(interaction.client.settings, interaction.user.id):
+            return await _send(interaction, "🔒 暗証番号の有効時間（30分）が切れました。もう一度通してください。", view=unlock_view())
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        out = []
+        for att in list(getattr(self.upload.component, "values", None) or []):
+            try:
+                data = await att.read()
+                msg = await _fs(files.save_upload, self.folder, self.replace_name or att.filename, data, bool(self.replace_name))
+                console.audit(interaction.user.id, f"📁 アップロード：{msg[:200]}")
+                out.append("✅ " + msg)
+            except files.FileError as e:
+                out.append(f"⚠️ {att.filename}：{e}")
+            except discord.HTTPException:
+                out.append(f"⚠️ {att.filename}：受け取れませんでした")
+        await _send(interaction, "\n".join(out) or "ファイルがありませんでした。")
+
+
+class FsMkdirModal(discord.ui.Modal, title="新しいフォルダ"):
+    name = discord.ui.TextInput(label="フォルダの名前", max_length=200)
+
+    def __init__(self, folder):
+        super().__init__()
+        self.folder = folder
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await fs_do(interaction, "フォルダを作る", _fs_mod().mkdir, self.folder, str(self.name.value))
+
+
+class FsRenameModal(discord.ui.Modal, title="名前を変える・移す"):
+    def __init__(self, path):
+        super().__init__()
+        self.path = path
+        self.new = discord.ui.TextInput(label="新しい名前（~/… や a/b なら、そこへ移す）", default=path.name[:200], max_length=400)
+        self.add_item(self.new)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await fs_do(interaction, "名前の変更・移動", _fs_mod().rename, self.path, str(self.new.value))
+
+
+class FsFindModal(discord.ui.Modal, title="名前で探す"):
+    q = discord.ui.TextInput(label="名前の一部（* ? も使える）", max_length=100)
+
+    def __init__(self, folder, hidden: bool = False):
+        super().__init__()
+        self.folder, self.hidden = folder, hidden
+
+    async def on_submit(self, interaction: discord.Interaction):
+        files = _fs_mod()
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            hits = await _fs(files.search, self.folder, str(self.q.value), self.hidden)
+        except files.FileError as e:
+            return await _send(interaction, f"⚠️ {e}")
+        if not hits:
+            return await _send(interaction, f"🔍 {files.show(self.folder)} の中に「{self.q.value}」は見つかりませんでした。")
+        v = discord.ui.View(timeout=900)
+        sel = discord.ui.Select(placeholder="開くものを選ぶ", options=[
+            discord.SelectOption(label=files.show(h)[-100:], value=str(i)) for i, h in enumerate(hits[:25])])
+
+        async def picked(i2):
+            if not _guard(i2):
+                return await i2.response.send_message(DENIED, ephemeral=True)
+            await fs_open(i2, hits[int(sel.values[0])], 0, self.hidden)
+        sel.callback = picked
+        v.add_item(sel)
+        await _send(interaction, f"🔍 「{self.q.value}」：{len(hits)}件" + ("（多いので最初の25件）" if len(hits) >= files.SEARCH_MAX_HITS else "")
+                    + "\n" + "\n".join(files.show(h) for h in hits[:25]), view=v)
+
+
+class FsGotoModal(discord.ui.Modal, title="場所を入れて開く"):
+    path = discord.ui.TextInput(label="場所（例 ~/catsdaiko-host/logs）", default="~/", max_length=400)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if not _guard(interaction):
+            return await interaction.response.send_message(DENIED, ephemeral=True)
+        await fs_open(interaction, str(self.path.value))
+
+
+class FilesPanel(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+        _btn(self, "🏠 ホーム", "free:adm:files:home", "fs_home", discord.ButtonStyle.primary)
+        _btn(self, "🛒 お店のコード", "free:adm:files:repo", "fs_repo", discord.ButtonStyle.primary)
+        _btn(self, "📦 データ・ログ", "free:adm:files:host", "fs_host", discord.ButtonStyle.primary)
+        _btn(self, "🔍 名前で探す", "free:adm:files:find", "fs_find")
+        _btn(self, "🧭 場所を入れる", "free:adm:files:goto", "fs_goto")
+        _btn(self, "🗑 ごみ箱", "free:adm:files:trash", "fs_trash", row=1)
+        _btn(self, "🔀 git の状態", "free:adm:files:git", "fs_git", row=1)
+
+
+async def _fs_home(ia):
+    await fs_open(ia, "~")
+
+
+async def _fs_repo(ia):
+    await fs_open(ia, "~/ClaudeProjects/catsdaiko5-beta")
+
+
+async def _fs_host(ia):
+    await fs_open(ia, "~/catsdaiko-host")
+
+
+async def _fs_find(ia):
+    await ia.response.send_modal(FsFindModal(_fs_mod().HOME))
+
+
+async def _fs_goto(ia):
+    await ia.response.send_modal(FsGotoModal())
+
+
+async def _fs_trash(ia):
+    files = _fs_mod()
+    await asyncio.to_thread(files.TRASH_DIR.mkdir, parents=True, exist_ok=True)
+    await fs_open(ia, files.TRASH_DIR)
+
+
+async def _fs_git_panel(ia):
+    await fs_git(ia, _fs_mod().resolve("~/ClaudeProjects/catsdaiko5-beta"))
+
+
+VIEWS["files"] = FilesPanel
+TITLES["files"] = "📁 Mac のファイル"
+ACTIONS.update({"fs_home": _fs_home, "fs_repo": _fs_repo, "fs_host": _fs_host, "fs_find": _fs_find, "fs_goto": _fs_goto,
+                "fs_trash": _fs_trash, "fs_git": _fs_git_panel})

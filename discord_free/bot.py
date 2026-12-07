@@ -1785,7 +1785,7 @@ class PanelNotPrivate(Exception):
                 "管理者だけが持つロール・必要なボットなら `/panel-access` で許可してください。")
 
 
-PRIVATE_KINDS = frozenset(core.ADMIN_KINDS) | {"console", "xbot"}   # 管理者とボットだけが見えるチャンネルにしか置かない
+PRIVATE_KINDS = frozenset(core.ADMIN_KINDS) | {"console", "xbot", "files"}   # 管理者とボットだけが見えるチャンネルにしか置かない
 
 
 class FreeBot(discord.Client):
@@ -2479,26 +2479,35 @@ class FreeBot(discord.Client):
 
     XBOT_CHANNEL_NAME = "🐦｜x自動化"
 
+    async def files_install(self, guild) -> str:
+        """📁 Mac のファイルの専用チャンネル（管理チャンネルと同じ見え方＝管理者だけ）を作り、パネルを置く。"""
+        return await self.private_install(guild, "files_channel", "📁｜mac-files", "files",
+                                          "Mac のファイルを見る・受け渡す・書き換える（管理者だけ）", "📁 Mac のファイル")
+
     async def xbot_install(self, guild) -> str:
         """🐦 X自動化の専用チャンネル（管理チャンネルと同じカテゴリ・同じ見え方＝管理者だけ）を作り、パネルを置く。
         もうあればパネルを最新にするだけ。管理チャンネルにあった前のパネル（admin_x）は、使わない種類として自動で消える。"""
+        return await self.private_install(guild, "xbot_channel", self.XBOT_CHANNEL_NAME, "xbot",
+                                          "X（旧Twitter）の予約投稿・DM自動返信・AI（管理者だけ）", "X自動化")
+
+    async def private_install(self, guild, key: str, name: str, kind: str, topic: str, label: str) -> str:
+        """管理者だけの専用チャンネルを作って（管理チャンネルと同じカテゴリ・同じ見え方）、パネルを置く。もうあればパネルを最新に。"""
         if guild is None:
             raise ValueError("サーバーが見つかりません。")
-        cid = self.settings.get("xbot_channel")
+        cid = self.settings.get(key)
         ch = guild.get_channel(int(cid)) if cid else None
         if ch is None:
             base = self._panel_channel("admin_orders")
             if base is None:
                 raise ValueError("管理チャンネル（🧾 注文・売上のパネル）が見つかりません。")
             kw = {"overwrites": base.overwrites} if base.overwrites else {}   # 無ければカテゴリの見え方をそのまま使う
-            ch = await guild.create_text_channel(self.XBOT_CHANNEL_NAME, category=base.category, reason="X自動化のパネル",
-                                                 topic="X（旧Twitter）の予約投稿・DM自動返信・AI（管理者だけ）", **kw)
-            self.settings.set("xbot_channel", int(ch.id))
+            ch = await guild.create_text_channel(name, category=base.category, reason=label + "のパネル", topic=topic, **kw)
+            self.settings.set(key, int(ch.id))
         try:
-            state = await self._place(ch, "xbot")
+            state = await self._place(ch, kind)
         except PanelNotPrivate as e:
             raise ValueError("チャンネルが非公開ではないので、パネルを置きませんでした。\n" + e.text()) from None
-        return f"🐦 <#{ch.id}> に X自動化のパネルを{'置きました' if state == 'placed' else '最新にしました'}。"
+        return f"<#{ch.id}> に {label}のパネルを{'置きました' if state == 'placed' else '最新にしました'}。"
 
     # ---- 🤝 招待キャンペーン（くわしくは invite.py）
     INVITE_EVERY = 60
@@ -3382,6 +3391,8 @@ class FreeBot(discord.Client):
             if self.settings.get("verify_external", False):   # 認証はベッドロック → こちらは案内と利用規約だけ
                 return support.VERIFY_TEXT_EXTERNAL, support.TermsOnlyPanel()
             return support.VERIFY_TEXT, support.VerifyPanel()
+        if kind == "files":   # 📁 Mac のファイル（2026-12-07・管理者だけのチャンネル）
+            return admin.FILES_TEXT, admin.FilesPanel()
         if kind in core.ADMIN_KINDS or kind == "xbot":   # 🐦 X自動化は専用のチャンネル（2026-12-06〜。前は管理チャンネルの中）
             return admin.section_text(kind, self), admin.VIEWS[kind]()
         if ready is None:

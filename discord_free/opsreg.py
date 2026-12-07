@@ -1582,6 +1582,14 @@ async def _guide_install(bot, a):
         raise Fail(str(e)) from None
 
 
+@op("files_install", "📁 Mac のファイルの専用チャンネルを作ってパネルを置く", "server", "change")
+async def _files_install(bot, a):
+    try:
+        return await bot.files_install(await _guild(bot))
+    except ValueError as e:
+        raise Fail(str(e)) from None
+
+
 @op("xbot_install", "🐦 X自動化：専用のチャンネルを作ってパネルを置く", "server", "change")
 async def _xbot_install(bot, a):
     try:
