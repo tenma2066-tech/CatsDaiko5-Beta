@@ -496,7 +496,7 @@ async def ungate_all(guild, role) -> int:
 
 
 # ---------------------------------------------------------------- お知らせ（管理パネルから書く。新しい順に NEWS_KEEP 件）
-NEWS_KEEP = 5
+NEWS_KEEP = 50   # 2026-12-07 から1件ずつの投稿なので、消すときのためにメッセージの番号を多めに覚えておく（前は一覧に5件）
 NEWS_COLOR = 0x5865F2
 
 
@@ -507,11 +507,39 @@ def news_add(items, title: str, body: str, now: float | None = None) -> list:
     return [item, *[x for x in (items or []) if isinstance(x, dict)]][:NEWS_KEEP]
 
 
+def news_dedupe(items) -> list:
+    """まったく同じ（見出し・本文が同じで、10分以内に続けて）二重に入ったお知らせを1つにする（新しい順のまま）。"""
+    out, prev = [], None
+    for x in [x for x in (items or []) if isinstance(x, dict)]:
+        dup = prev is not None and prev.get("title") == x.get("title") and prev.get("body") == x.get("body") \
+            and abs(float(prev.get("at") or 0) - float(x.get("at") or 0)) < 600   # すぐ前の1件と比べる
+        prev = x
+        if not dup:
+            out.append(x)
+    return out
+
+
+def news_item_embed(x: dict) -> discord.Embed:
+    """お知らせ1件の投稿（2026-12-07〜：1件ずつ送る）。"""
+    import datetime
+    e = discord.Embed(title=f"📢 {x.get('title') or 'お知らせ'}"[:256], description=(x.get("body") or "—")[:4000], color=NEWS_COLOR,
+                      timestamp=datetime.datetime.fromtimestamp(float(x.get("at") or 0), datetime.timezone.utc))
+    e.set_footer(text="TN SHOP のお知らせ")
+    return e
+
+
+def news_header_embed() -> discord.Embed:
+    """お知らせチャンネルのいちばん上に置くパネル（中身は下に1件ずつ投稿する）。"""
+    return discord.Embed(title="📢 お知らせ", color=NEWS_COLOR,
+                         description="お店からのお知らせは、**この下に1件ずつ**投稿されます（新しいものほど下）。\n"
+                                     "大事なお知らせのときは、全員に通知が届きます。")
+
+
 def news_embed(items) -> discord.Embed:
     import datetime
     from zoneinfo import ZoneInfo
     e = discord.Embed(title="📢 お知らせ", color=NEWS_COLOR)
-    rows = [x for x in (items or []) if isinstance(x, dict)][:NEWS_KEEP]
+    rows = [x for x in (items or []) if isinstance(x, dict)][:5]   # 前の一覧の形（1枚に5件まで）
     if not rows:
         e.description = "いまお知らせはありません。"
         return e

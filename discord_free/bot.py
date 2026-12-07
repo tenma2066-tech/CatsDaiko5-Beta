@@ -2090,7 +2090,7 @@ class FreeBot(discord.Client):
         log.warning("discord free bot ready as %s（管理者 %d人）", self.user, len(self.cfg.owners))
         if not self._refreshed:
             self._refreshed = True
-            for step in (self.refresh_panels, self.after_restart, self.resume_watches, self.psp_tidy, self.console_resume,
+            for step in (self.refresh_panels, self.news_split, self.after_restart, self.resume_watches, self.psp_tidy, self.console_resume,
                          self.run_boot_ops,
                          self.open_bots_on_boot):   # ここで失敗しても、見張り・VPS との連絡は必ず始める
                 try:
@@ -3343,7 +3343,7 @@ class FreeBot(discord.Client):
         if kind == "record":
             return await asyncio.to_thread(record_embed)
         if kind == "news":
-            return support.news_embed(self.settings.get("news") or [])
+            return support.news_header_embed()   # お知らせは1件ずつ投稿する（2026-12-07〜。前はこの1枚に一覧）
         if kind == "recruit":
             return recruit.embed(self.settings)
         if kind == "vend":
@@ -4846,30 +4846,64 @@ class FreeBot(discord.Client):
             return await interaction.response.send_message("このチケットのお客さんが分かりません。", ephemeral=True)
         await admin.customer_card(interaction, int(uid))
 
-    async def news_ping(self, title: str) -> int:
-        """お知らせパネルのあるチャンネルで、全員に通知する（パネルの書き換えだけでは通知が飛ばないため）。
-        前の通知メッセージは消して、1つだけ残す。戻り値は通知したチャンネルの数。"""
-        pings = dict(self.settings.get("news_ping") or {})
+    def news_channel_ids(self) -> list[int]:
+        return [cid for cid, _mid, kind in self.panels.all() if kind == "news"]
+
+    async def news_post(self, item: dict, ping: bool) -> int:
+        """お知らせ1件を、お知らせパネルのあるチャンネルに1つの投稿として送る（2026-12-07〜）。
+        ping：新しく書いたときは、その投稿で全員に通知（@everyone）。前からあった分を移すときは通知しない。
+        送った投稿の番号は item["msgs"] に覚える（消すときに使う）。戻り値は送ったチャンネルの数。"""
+        msgs = dict(item.get("msgs") or {})
         done = 0
-        for cid, _mid, kind in self.panels.all():
-            if kind != "news":
+        for cid in self.news_channel_ids():
+            if str(cid) in msgs:
                 continue
             try:
                 ch = self.get_channel(cid) or await self.fetch_channel(cid)
-                old = pings.pop(str(cid), None)
-                if old:
-                    try:
-                        await ch.get_partial_message(int(old)).delete()
-                    except discord.HTTPException:
-                        pass
-                msg = await ch.send(f"@everyone 📢 **新しいお知らせ**：{title[:80]}\n上の「📢 お知らせ」をご覧ください。",
-                                    allowed_mentions=discord.AllowedMentions(everyone=True))
-                pings[str(cid)] = msg.id
+                msg = await ch.send("@everyone" if ping else None, embed=support.news_item_embed(item),
+                                    allowed_mentions=discord.AllowedMentions(everyone=True) if ping else discord.AllowedMentions.none())
+                msgs[str(cid)] = msg.id
                 done += 1
             except discord.HTTPException:
-                log.exception("free: news ping failed (#%s)", cid)
-        self.settings.set("news_ping", pings)
+                log.exception("free: news post failed (#%s)", cid)
+        item["msgs"] = msgs
         return done
+
+    async def news_unpost(self, item: dict) -> int:
+        n = 0
+        for cid, mid in (item.get("msgs") or {}).items():
+            try:
+                ch = self.get_channel(int(cid)) or await self.fetch_channel(int(cid))
+                await ch.get_partial_message(int(mid)).delete()
+                n += 1
+            except discord.HTTPException:
+                pass
+        return n
+
+    async def news_split(self) -> int:
+        """前の「1枚に一覧」のお知らせを、1件ずつの投稿に移す（起動時・1回だけ・通知はしない）。古い順に送る（新しいものが下）。
+        二重に入っていた同じお知らせは1つにする。前の通知だけのメッセージ（news_ping）は消す。戻り値は送った件数。"""
+        if not self.news_channel_ids():
+            return 0
+        items = support.news_dedupe(self.settings.get("news") or [])
+        todo = [x for x in items if not x.get("msgs")]
+        if not todo and not self.settings.get("news_ping"):
+            return 0
+        sent = 0
+        for x in reversed(todo):          # 古い順
+            if await self.news_post(x, ping=False):
+                sent += 1
+        self.settings.set("news", items)
+        for cid, mid in (self.settings.get("news_ping") or {}).items():   # 前の「新しいお知らせ」だけの通知メッセージ
+            try:
+                ch = self.get_channel(int(cid)) or await self.fetch_channel(int(cid))
+                await ch.get_partial_message(int(mid)).delete()
+            except discord.HTTPException:
+                pass
+        self.settings.set("news_ping", {})
+        if sent:
+            log.warning("free: お知らせ %d件を1件ずつの投稿に移しました", sent)
+        return sent
 
     # ---- 書き込み禁止（一度オンにしたら、あとから作られた公開チャンネルにも効かせる）
     def verified_role(self, guild):

@@ -556,13 +556,14 @@ async def _news_list(bot, a):
     args=(Arg("title", "見出し", max_len=80), Arg("body", "本文", max_len=1000)))
 async def _news_add(bot, a):
     from discord_free import support
-    bot.settings.set("news", support.news_add(bot.settings.get("news") or [], a["title"], a["body"]))
-    n = await bot.refresh_panels({"news"})
-    if not n:
+    items = support.news_add(bot.settings.get("news") or [], a["title"], a["body"])
+    if not bot.news_channel_ids():
+        bot.settings.set("news", items)
         return "📢 お知らせを保存しました。まだお知らせパネルがありません。載せたいチャンネルで `/setup`（📢 お知らせ）を1回だけ実行してください。"
-    pinged = await bot.news_ping(a["title"])
-    return ("📢 お知らせを載せて、全員に通知しました（@everyone）。" if pinged
-            else "📢 お知らせを載せました（⚠️ 通知は送れませんでした。ボットに「@everyone にメンション」の権限が要ります）。")
+    sent = await bot.news_post(items[0], ping=True)   # 1件ずつの投稿・その投稿で全員に通知（2026-12-07〜）
+    bot.settings.set("news", items)
+    return ("📢 お知らせを1件の投稿として載せて、全員に通知しました（@everyone）。" if sent
+            else "⚠️ お知らせを保存しましたが、投稿できませんでした（ボットの権限を確かめてください）。")
 
 
 @op("news_del", "🗑 お知らせを消す", "status", "change", args=(Arg("id", "お知らせの ID（「いまのお知らせ」に出る）", max_len=40),),
@@ -573,7 +574,8 @@ async def _news_del(bot, a):
         if str(x.get("at")) == a["id"]:
             gone = cur.pop(i)
             bot.settings.set("news", cur)
-            return f"🗑 「{gone.get('title')}」を消しました。"
+            n = await bot.news_unpost(gone)   # チャンネルの投稿も消す
+            return f"🗑 「{gone.get('title')}」を消しました" + ("（チャンネルの投稿も消しました）。" if n else "。")
     return "その ID のお知らせはありません（もう消えているかもしれません）。"
 
 

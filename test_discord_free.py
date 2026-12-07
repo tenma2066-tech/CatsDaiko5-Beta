@@ -1745,10 +1745,11 @@ class PayWordingNewsTidy(unittest.TestCase):
     def test_news_keeps_latest_and_fits_embed(self):
         from discord_free import support
         items = []
-        for i in range(7):
+        for i in range(support.NEWS_KEEP + 2):
             items = support.news_add(items, f"件名{i}", "本文" * 600, now=1764500000 + i)
-        self.assertEqual([x["title"] for x in items], ["件名6", "件名5", "件名4", "件名3", "件名2"])   # 新しい順に5件
-        e = support.news_embed(items)
+        self.assertEqual(len(items), support.NEWS_KEEP)                                     # 新しい順に NEWS_KEEP 件（2026-12-07 から50）
+        self.assertEqual(items[0]["title"], f"件名{support.NEWS_KEEP + 1}")
+        e = support.news_embed(items)                                                         # 前の一覧の形（いまはパネルに使っていない）
         self.assertEqual(len(e.fields), 5)
         self.assertTrue(e.fields[0].name.startswith("🆕"))
         self.assertLessEqual(len(e), 6000)                                                    # 埋め込みの上限
