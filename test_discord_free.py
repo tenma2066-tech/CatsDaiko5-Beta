@@ -763,7 +763,7 @@ class Verify(unittest.TestCase):
             ia = SimpleNamespace(client=c)
             for b in support.VerifyPanel().children + B.RecordPanel().children:
                 await b.callback(ia)
-            self.assertEqual((c.verify_begin.await_count, c.show_terms.await_count, c.show_records.await_count), (1, 1, 7))   # 実績はもっと見る＋6部門（AI 相談・プロスピ・ソスコを含む）
+            self.assertEqual((c.verify_begin.await_count, c.show_terms.await_count, c.show_records.await_count), (1, 1, 8))   # 実績はもっと見る＋7部門（AI 相談・プロスピ・ソスコ・ボク殺3を含む）
             from discord_free import admin
             ids = {x.custom_id for x in admin.ServerView().children}
             self.assertTrue({"free:admin:gate", "free:admin:ungate"} <= ids)
@@ -1156,7 +1156,7 @@ class RecordLook(unittest.TestCase):
             c = SimpleNamespace(show_records=AsyncMock())
             for b in B.RecordPanel().children:
                 await b.callback(SimpleNamespace(client=c))
-            self.assertEqual([a.args[1] for a in c.show_records.await_args_list], [None, "nyanko", "tsum", "puni", "ai", "psp", "vend"])
+            self.assertEqual([a.args[1] for a in c.show_records.await_args_list], [None, "nyanko", "tsum", "puni", "ai", "psp", "vend", "boku"])
         asyncio.run(run())
 
 

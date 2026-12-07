@@ -27,7 +27,7 @@ from discord import app_commands
 import puni_service
 import tsum_service
 import admin_ops
-from discord_free import admin, adminai, aichat, community, core, guide, invite, xpromo, kuji, mypage, ops, psp as psp_mod, machealth, maclink, promo, qa, records, recruit, shell, subadmin, support, terms, vend, vpslink, watch
+from discord_free import admin, adminai, aichat, community, core, guide, invite, xpromo, kuji, mypage, ops, psp as psp_mod, boku as boku_mod, machealth, maclink, promo, qa, records, recruit, shell, subadmin, support, terms, vend, vpslink, watch
 from discord_shop.bot import load_config
 
 log = logging.getLogger("discord_free")
@@ -211,11 +211,11 @@ class ReviewModal(discord.ui.Modal, title="感想を書く"):
                                                self.reveal, lookup=self.lookup)
 
 
-_SHOP_CODE = {"nyanko": "n", "tsum": "t", "puni": "p", "ai": "a", "psp": "b", "vend": "v"}
+_SHOP_CODE = {"nyanko": "n", "tsum": "t", "puni": "p", "ai": "a", "psp": "b", "vend": "v", "boku": "k"}
 _CODE_SHOP = {v: k for k, v in _SHOP_CODE.items()}
 
 
-class ReviewButton(discord.ui.DynamicItem[discord.ui.Button], template=r"rv:(?P<m>[mn]):(?P<s>[ntpabv]):(?P<id>[^:]{1,80})"):
+class ReviewButton(discord.ui.DynamicItem[discord.ui.Button], template=r"rv:(?P<m>[mn]):(?P<s>[ntpabvk]):(?P<id>[^:]{1,80})"):
     """感想ボタン。注文の番号をボタン自体に持たせるので、Bot の再起動や時間がたった後でも押せる
     （以前は1時間・再起動で無効になり「感想の欄が出ない」と言われた）。結果の文は持たせず、送信のときに注文から探す。"""
 
@@ -438,6 +438,160 @@ class PspModal(discord.ui.Modal):
             await bot.psp_create(ia, product, code, pw, laps)
         await check_inputs(interaction, "psp", rows, go,
                            lambda: PspModal(bot, product, {"trans_cd": code, "password": pw, "laps": str(laps) if laps else ""}))
+
+
+# ================================================================ 👹 ボク殺3代行（くわしくは boku.py）
+class BokuMenuSelect(discord.ui.Select):
+    """代行メニューのプルダウン（複数選択）。値段は料金の設定から出す。"""
+
+    def __init__(self):
+        options = [discord.SelectOption(label=boku_mod.menu_option(key)[0][:100],
+                                        description=boku_mod.menu_option(key)[1][:100], value=key)
+                   for key in boku_mod.MENU_ORDER]
+        super().__init__(placeholder="▶️ メニューを選ぶ（複数OK）…", min_values=1, max_values=len(boku_mod.MENU_ORDER),
+                         options=options, custom_id="boku:menu")
+
+    async def callback(self, interaction: discord.Interaction):
+        await interaction.client.boku_kind(interaction, list(self.values))
+
+
+class BokuPanel(discord.ui.View):
+    """👹 ボク殺3代行のパネル（置く用・常駐用で共通）。「🎮 注文する」→ メニュー選択へ。"""
+
+    def __init__(self):
+        super().__init__(timeout=None)
+        start = discord.ui.Button(label="🎮 注文する", style=discord.ButtonStyle.success, custom_id="boku:start", row=0)
+        start.callback = self._start
+        self.add_item(start)
+        self.add_item(mypage_button(row=1))
+
+    @staticmethod
+    async def _start(interaction: discord.Interaction):
+        await interaction.client.boku_begin(interaction)
+
+
+class BokuMenuView(discord.ui.View):
+    """メニュー選択（本人だけ・押して引き出す形）。"""
+
+    def __init__(self):
+        super().__init__(timeout=VIEW_TIMEOUT)
+        self.add_item(BokuMenuSelect())
+
+
+class BokuKindView(discord.ui.View):
+    """アカウントの種類（既存＝ID・パスワードを入れる／新規作成）。"""
+
+    def __init__(self, bot: "FreeBot", menus: list):
+        super().__init__(timeout=VIEW_TIMEOUT)
+        self.bot, self.menus = bot, menus
+        b1 = discord.ui.Button(label="🔑 既存アカウントで", style=discord.ButtonStyle.primary)
+        b1.callback = self._existing
+        self.add_item(b1)
+        b2 = discord.ui.Button(label="🆕 新規アカウントで", style=discord.ButtonStyle.success)
+        b2.callback = self._new
+        self.add_item(b2)
+
+    async def _existing(self, interaction: discord.Interaction):
+        await interaction.response.send_modal(BokuModal(self.bot, self.menus))
+
+    async def _new(self, interaction: discord.Interaction):
+        await self.bot.boku_create(interaction, self.menus, "new", "", "")
+
+
+class BokuModal(discord.ui.Modal):
+    """既存アカウントのユーザーID・パスワード。中身は暗号化して預かる。"""
+
+    def __init__(self, bot: "FreeBot", menus: list, prefill: dict | None = None):
+        super().__init__(title="ボク殺3：引き継ぎ情報")
+        self.bot, self.menus = bot, menus
+        pre = prefill or {}
+        self.user_id = discord.ui.TextInput(label="ユーザーID（9桁の数字）", min_length=9, max_length=9,
+                                            default=pre.get("user_id") or None)
+        self.password = discord.ui.TextInput(label="パスワード（8文字）", min_length=8, max_length=8,
+                                             default=pre.get("password") or None)
+        self.add_item(self.user_id)
+        self.add_item(self.password)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        uid_s, pw, bot, menus = str(self.user_id.value).strip(), str(self.password.value), self.bot, self.menus
+        rows = [("ユーザーID", uid_s, False), ("パスワード", pw, True)]
+
+        async def go(ia):
+            await bot.boku_create(ia, menus, "existing", uid_s, pw)
+        await check_inputs(interaction, "boku", rows, go,
+                           lambda: BokuModal(bot, menus, {"user_id": uid_s, "password": pw}))
+
+
+def boku_cred_text(c: dict) -> str:
+    """管理者だけ：預かった引き継ぎ情報・結果の文。"""
+    lines = [f"種類：{boku_mod.KIND_LABELS.get(c.get('kind'), '')}／メニュー：{boku_mod.menus_label(c.get('menus') or [])}"]
+    if c.get("kind") == "existing":
+        lines.append(f"ユーザーID：`{c.get('user_id', '')}`\nパスワード：`{c.get('password', '')}`")
+    o = c.get("outcome")
+    if o:
+        lines.append("結果：" + ("完了" if o.get("ok") else f"失敗（{o.get('status', '')}）")
+                     + (f"\n新しいID：`{o.get('user_id', '')}`\n新しいパスワード：`{o.get('password', '')}`"
+                        if o.get("ok") and c.get("kind") == "new" else ""))
+    return "🔑 **ボク殺3の引き継ぎ情報**（あなたにしか見えません）\n" + "\n".join(lines)
+
+
+def boku_cred_button(ref: str) -> discord.ui.Button:
+    """管理者だけ：預かった引き継ぎ情報を、本人にしか見えない形で出す。"""
+    b = discord.ui.Button(label="🔑 引き継ぎ情報を見る", style=discord.ButtonStyle.danger, custom_id=f"boku:cred:{ref}")
+
+    async def cb(ia: discord.Interaction):
+        if ia.user.id not in ia.client.cfg.owners:
+            return await ia.response.send_message(DENIED, ephemeral=True)
+        c = await asyncio.to_thread(ia.client.boku_creds.get, ref)
+        if not c:
+            return await ia.response.send_message("情報が見つかりません（終わって消したか、期限切れ）。", ephemeral=True)
+        await ia.response.send_message(boku_cred_text(c), ephemeral=True)
+    b.callback = cb
+    return b
+
+
+def boku_owner_view(bot: "FreeBot", ref: str, cred: dict) -> discord.ui.View:
+    """管理者への作業待ちの見せ方：引き継ぎ情報ボタン＋（手作業のとき）完了・結果登録のボタン。"""
+    v = discord.ui.View(timeout=None)
+    v.add_item(boku_cred_button(ref))
+    if not cred.get("outcome"):
+        if cred.get("kind") == "new":
+            reg = discord.ui.Button(label="📝 結果を登録（新規のID・パスワード）", style=discord.ButtonStyle.success)
+
+            async def reg_cb(ia: discord.Interaction):
+                if ia.user.id not in ia.client.cfg.owners:
+                    return await ia.response.send_message(DENIED, ephemeral=True)
+                await ia.response.send_modal(BokuResultModal(bot, ref))
+            reg.callback = reg_cb
+            v.add_item(reg)
+        else:
+            done = discord.ui.Button(label="✅ 完了にする（お客さんへDM）", style=discord.ButtonStyle.success)
+
+            async def done_cb(ia: discord.Interaction):
+                if ia.user.id not in ia.client.cfg.owners:
+                    return await ia.response.send_message(DENIED, ephemeral=True)
+                await bot.boku_manual_done(ia, ref)
+            done.callback = done_cb
+            v.add_item(done)
+    return v
+
+
+class BokuResultModal(discord.ui.Modal, title="ボク殺3：新規アカウントの結果を登録"):
+    """手作業で作った新規アカウントのID・パスワードを登録する（管理者だけ）。登録するとお客さんへ、感想ゲート経由で渡る。"""
+    new_id = discord.ui.TextInput(label="新しいユーザーID（9桁の数字）", min_length=9, max_length=9)
+    new_pw = discord.ui.TextInput(label="新しいパスワード（8文字）", min_length=8, max_length=8)
+
+    def __init__(self, bot: "FreeBot", ref: str):
+        super().__init__()
+        self.bot, self.ref = bot, ref
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if interaction.user.id not in self.bot.cfg.owners:
+            return await interaction.response.send_message(DENIED, ephemeral=True)
+        uid_s, pw = str(self.new_id.value).strip(), str(self.new_pw.value).strip()
+        if not boku_mod.USER_ID_RE.match(uid_s) or not boku_mod.PASSWORD_RE.match(pw):
+            return await interaction.response.send_message("⚠️ ユーザーIDは9桁の数字、パスワードは8文字で入れてください。", ephemeral=True)
+        await self.bot.boku_register_result(interaction, self.ref, uid_s, pw)
 
 
 class KujiPanel(discord.ui.View):
@@ -1849,6 +2003,9 @@ class FreeBot(discord.Client):
         self.ai_store = aichat.Store(os.path.join(base, "discord_free_ai.json") if base else None)   # AIチャットの残り回数・スレッド
         self.psp_creds = psp_mod.CredStore(os.path.join(base, "discord_free_psp.json") if base else None)   # プロスピの引き継ぎ情報（暗号化）
         self.psp_stock = psp_mod.StockStore(os.path.join(base, "discord_free_psp_stock.json") if base else None)   # リセマラ垢の在庫（暗号化）
+        self.boku_creds = boku_mod.CredStore(os.path.join(base, "discord_free_boku.json") if base else None)   # ボク殺3の引き継ぎ情報・結果（暗号化）
+        self._boku_announced: set[str] = set(self.settings.get("boku_announced") or [])   # ボク殺3の受付を二重に知らせない
+        self._boku_tasks: dict[str, object] = {}   # ボク殺3の実行中ジョブ（ref → Task。二重起動しない）
         self._ai_busy: set[int] = set()               # 返事を作っているスレッド
         self.wallet = mypage.Wallet(os.path.join(base, "discord_free_wallet.json") if base else None)   # 見つけたクーポン（👤 マイページ）
         self.invites = invite.Store(os.path.join(base, "discord_free_invite.json") if base else None)   # 🤝 招待キャンペーン
@@ -1898,6 +2055,7 @@ class FreeBot(discord.Client):
         self.add_view(AIPanel())
         self.add_view(KujiPanel())
         self.add_view(PspPanel())   # 周回メニュー（プルダウン）を再起動後も押せるように
+        self.add_view(BokuPanel())   # ボク殺3の「🎮 注文する」を再起動後も押せるように
         self.add_view(recruit.RecruitPanel())
         self.add_view(invite.InvitePanel())
         for v in (promo.MutualPanel(), promo.PaidPanel(), promo.PromoTicketPanel(),   # 📣 相互宣伝の3つのパネル
@@ -1912,12 +2070,15 @@ class FreeBot(discord.Client):
 
         @self.tree.command(name="free-setup", description="無料代行パネルを、いまのチャンネルに置く（管理者だけ）")
         @app_commands.describe(game="このチャンネルで受け付けるゲーム")
-        @app_commands.choices(game=[app_commands.Choice(name=core.GAME_LABELS[g], value=g) for g in core.GAMES])
+        @app_commands.choices(game=[app_commands.Choice(name=core.GAME_LABELS[g], value=g) for g in core.GAMES]
+                              + [app_commands.Choice(name="👹 ボク殺3", value="boku")])
         async def free_setup(interaction: discord.Interaction, game: app_commands.Choice[str]):
             if interaction.user.id not in self.cfg.owners:
                 return await interaction.response.send_message(DENIED, ephemeral=True)
             if not isinstance(interaction.channel, discord.TextChannel):
                 return await interaction.response.send_message("テキストチャンネルで実行してください。", ephemeral=True)
+            if game.value == "boku":   # ボク殺3は /run 型ではない（product 注文）ので、専用パネルを置く
+                return await self.place_panel(interaction, "boku", "ボク殺3代行 のパネル")
             await self.place_panel(interaction, game.value, core.GAME_LABELS[game.value] + " のパネル")
 
         @self.tree.command(name="ticket-setup", description="お問い合わせ（チケット作成）パネルを、いまのチャンネルに置く（管理者だけ）")
@@ -2027,6 +2188,12 @@ class FreeBot(discord.Client):
                 return await interaction.response.send_message(DENIED, ephemeral=True)
             await self.place_panel(interaction, "psp", "プロスピ代行パネル")
 
+        @self.tree.command(name="boku-setup", description="ボク殺3代行パネルを、いまのチャンネルに置く（管理者だけ）")
+        async def boku_setup(interaction: discord.Interaction):
+            if interaction.user.id not in self.cfg.owners:
+                return await interaction.response.send_message(DENIED, ephemeral=True)
+            await self.place_panel(interaction, "boku", "ボク殺3代行パネル")
+
         @self.tree.command(name="recruit-setup", description="管理者募集のパネルを、いまのチャンネルに置く（管理者だけ）")
         async def recruit_setup(interaction: discord.Interaction):
             if interaction.user.id not in self.cfg.owners:
@@ -2121,7 +2288,7 @@ class FreeBot(discord.Client):
         log.warning("discord free bot ready as %s（管理者 %d人）", self.user, len(self.cfg.owners))
         if not self._refreshed:
             self._refreshed = True
-            for step in (self.refresh_panels, self.news_split, self.after_restart, self.resume_watches, self.psp_tidy, self.console_resume,
+            for step in (self.refresh_panels, self.news_split, self.after_restart, self.resume_watches, self.psp_tidy, self.boku_tidy, self.console_resume,
                          self.run_boot_ops,
                          self.open_bots_on_boot):   # ここで失敗しても、見張り・VPS との連絡は必ず始める
                 try:
@@ -3016,6 +3183,8 @@ class FreeBot(discord.Client):
             res = r.get("result") or {}
             if r.get("product") == "psp" and isinstance(res, dict):
                 await self.psp_announce(r["order"], res, int(r["user"]) if r.get("user") else None)
+            if r.get("product") == "boku" and isinstance(res, dict):
+                await self.boku_deliver(r["order"], res, int(r["user"]) if r.get("user") else None)
             if r.get("product") == "psp_acct" and isinstance(res, dict):
                 await self.psp_acct_deliver(r["order"], res, int(r["user"]) if r.get("user") else None)
             if r.get("product") == "promo" and isinstance(res, dict):   # 有料宣伝：あとから入金が分かった
@@ -3550,6 +3719,8 @@ class FreeBot(discord.Client):
             return kuji.panel_text(), KujiPanel()
         if kind == "psp":
             return psp_mod.panel_text(), PspPanel()
+        if kind == "boku":
+            return boku_mod.panel_text(), BokuPanel()
         if kind == "recruit":
             return "", recruit.RecruitPanel()   # 中身は埋め込み（panel_embed）
         if kind == "invite":
@@ -3821,6 +3992,8 @@ class FreeBot(discord.Client):
             return await self._reply(interaction, AI_REVIEW_FIRST, ephemeral=True, view=ai_review_view([order_id]))
         if result.get("product") == "psp":
             return await self.psp_announce(order_id, result, interaction.user.id, interaction)
+        if result.get("product") == "boku":
+            return await self.boku_deliver(order_id, result, interaction.user.id, interaction)
         if result.get("product") == "psp_acct":
             return await self.psp_acct_deliver(order_id, result, interaction.user.id, interaction)
         if result.get("product") == "promo":
@@ -4154,6 +4327,216 @@ class FreeBot(discord.Client):
             await self.notify("🤖 プロスピ：自動で回します。" + start[:150])
             if uid:
                 await self.dm(uid, "🤖 自動で代行を開始しました。進み具合はこの DM にお知らせします。")
+
+    # ---- 👹 ボク殺3代行（くわしくは boku.py。受付・支払い・引き継ぎ情報の預かり・ボット側実行）
+    def boku_pending_review(self, uid: int) -> tuple[str, str] | None:
+        """ボク殺3の「2回目以降ゲート」：いちばん新しい完了済みボク殺注文の感想がまだなら (key, 要約)。
+        ボク殺3は代行しても引き継ぎコードが変わらない（パスワード＝backup_key 先頭8文字・同じ鍵で再登録）ため、
+        既存垢に結果ゲートは付けず、前回の感想が無いと次の注文を受け付けない形にする（オーナーの設計指示）。
+        管理者・REVIEW_GATE_DAYS より前の注文は対象外。全体ゲート（pending_review）は /run 型専用なので混ぜない。"""
+        if self.free.unlimited(uid):
+            return None
+        since = time.time() - REVIEW_GATE_DAYS * 86400
+        for r in self.free.recent_orders(uid, 20):
+            if r.get("product") != "boku":
+                continue
+            if r.get("state") != "done":
+                continue   # いちばん新しい完了済みの1件だけを見る
+            if float(r.get("created") or 0) < since:
+                return None
+            key = "dc:" + r["order"]
+            return None if self.reviewed(key) else (key, str(r.get("summary") or ""))
+        return None
+
+    async def boku_begin(self, interaction: discord.Interaction):
+        """パネルの「🎮 注文する」：ブロック確認→2回目ゲート→メニュー選択。"""
+        uid = interaction.user.id
+        if self.is_blocked(uid):
+            return await interaction.response.send_message(BLOCKED_MSG, ephemeral=True)
+        pend = await asyncio.to_thread(self.boku_pending_review, uid)
+        if pend:
+            key, summary = pend
+            v = discord.ui.View(timeout=None)
+            v.add_item(review_button(key, "boku", label="⭐ 前回の感想を書く"))
+            return await interaction.response.send_message(
+                f"⭐ **前回のボク殺3のご注文の感想がまだです**（{summary[:50]}）\n"
+                "ボク殺3は、代行してもID・パスワードが変わらないため、結果ではなく次のご利用のときに確認しています。\n"
+                "感想を書いていただくと、次のご注文に進めます（星1〜5・20文字以上）。\n"
+                "書き終わったら、もう一度「🎮 注文する」を押してください。", view=v, ephemeral=True)
+        await interaction.response.send_message("👹 **ボク殺3代行** のメニューを選んでください（複数選べます）。\n"
+                                                "-# メニューの値段は1件分です。合計は確認の画面で出ます。",
+                                                view=BokuMenuView(), ephemeral=True)
+
+    async def boku_kind(self, interaction: discord.Interaction, menus: list):
+        """メニューを選んだあと：アカウントの種類を選ぶ。"""
+        if self.is_blocked(interaction.user.id):
+            return await interaction.response.send_message(BLOCKED_MSG, ephemeral=True)
+        picked = [m for m in boku_mod.MENU_ORDER if m in menus]
+        if not picked:
+            return await interaction.response.send_message("メニューを選んでください。", ephemeral=True)
+        await interaction.response.send_message(
+            f"👹 **{boku_mod.menus_label(picked)}**\nアカウントの種類を選んでください。\n"
+            "・🔑 既存アカウント：ゲーム内の「データバックアップ」のID・パスワードを預けて代行します\n"
+            "・🆕 新規アカウント：新しいアカウントを作って、メニューを適用した状態でお渡しします",
+            view=BokuKindView(self, picked), ephemeral=True)
+
+    async def boku_create(self, interaction: discord.Interaction, menus: list, kind: str, user_id: str, password: str):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        err = boku_mod.check_order(menus, kind, user_id, password)
+        if err:
+            return await interaction.followup.send(f"⚠️ {err}", ephemeral=True)
+        uid = interaction.user.id
+        if not self.free.unlimited(uid) and not await asyncio.to_thread(self.free.pay_ready):   # 管理者タダは受付オフでも通す
+            return await interaction.followup.send("いまはお支払いを受け付けていません。少し時間をおいてお試しください。", ephemeral=True)
+        self.free.remember(uid)
+        ref = "boku" + secrets.token_urlsafe(12)
+        await asyncio.to_thread(self.boku_creds.put, ref, uid, kind, menus, user_id, password)
+        free = self.free.unlimited(uid)   # 管理者（オーナー）はタダ
+        s, d, _r = await asyncio.to_thread(self.free.shop._call, uid, "post", "/api/boku/order",
+                                           {"menus": list(menus), "kind": kind, "ref": ref, "admin_free": free})
+        if s != 200 or not d.get("order"):
+            await asyncio.to_thread(self.boku_creds.forget, ref)
+            return await interaction.followup.send(f"⚠️ {d.get('error') or '注文を作れませんでした。'}", ephemeral=True)
+        order = str(d["order"])
+        if d.get("admin_free"):   # 管理者タダ：支払いを飛ばして、入金時と同じ受け渡しをその場で走らせる
+            await interaction.followup.send("👑 管理者なので **無料** で受け付けます。", ephemeral=True)
+            kind2, job, msg, data = await asyncio.to_thread(self.free.retry, uid, order)
+            return await after_pay(self, interaction, order, 0, None, kind2, job, msg, data, "")
+        amount = int(d.get("amount") or 0)
+        await interaction.followup.send(
+            f"👹 **ボク殺3代行：{boku_mod.menus_label(menus)}（{boku_mod.KIND_LABELS[kind]}）**：**{amount:,}円**\n"
+            + pay_steps(self.free, amount, "引き継ぎ情報は暗号化して預かりました（管理者だけが扱います）。入金を確認でき次第、受け付けます。"),
+            ephemeral=True, view=PayView(self, order, amount))
+
+    async def boku_deliver(self, order_id: str, res: dict, uid: int | None, interaction=None) -> None:
+        """ボク殺3の入金を確認したとき（同期の支払い・あとからの入金・状況の見直しの各経路から呼ぶ）。"""
+        ref = str(res.get("ref") or "")
+        kind = str(res.get("kind") or "existing")
+        menus = list(res.get("menus") or [])
+        cred = await asyncio.to_thread(self.boku_creds.get, ref) if ref else None
+        outcome = (cred or {}).get("outcome")
+        if interaction is not None:   # 本人がその場で開いた：いまの状態を見せる（知らせはしない）
+            if kind == "new" and outcome and outcome.get("ok"):
+                head, v = await self.result_view(interaction.user.id, "dc:" + order_id, "boku",
+                                                  boku_mod.new_secret_text(outcome))
+                return await self._reply(interaction, head, ephemeral=True, view=v)
+            if outcome:
+                text = (boku_mod.existing_done_text(menus) if outcome.get("ok")
+                        else boku_mod.existing_failed_text(str(outcome.get("status") or "")) if kind == "existing"
+                        else boku_mod.new_failed_text())
+                return await self._reply(interaction, text, ephemeral=True)
+            rv = await self.optional_review_view(interaction.user.id, "dc:" + order_id, "boku") if kind == "existing" else None
+            return await self._reply(interaction, boku_mod.queued_text(kind, menus), ephemeral=True,
+                                     **({"view": rv} if rv else {}))
+        if order_id in self._boku_announced:
+            return
+        self._boku_announced.add(order_id)
+        log_ = [x for x in (self.settings.get("boku_announced") or []) if x != order_id] + [order_id]
+        self.settings.set("boku_announced", log_[-1000:])
+        if ref:
+            await asyncio.to_thread(self.boku_creds.mark_paid, ref, order_id)
+        await asyncio.to_thread(records.note_item, "dc:" + order_id,
+                                f"ボク殺3代行（{boku_mod.menus_short(menus)}・{boku_mod.KIND_LABELS.get(kind, '')}）")
+        if uid:   # あとから入金が分かった → DM で受付を知らせる
+            await self.dm(uid, boku_mod.queued_text(kind, menus))
+        auto = boku_mod.engine_on()
+        extra = "🤖 エンジン有効：自動で代行します。" if auto else "✋ オーナー作業待ち：手作業で代行してください。"
+        who = f"・<@{uid}>" if uid else ""
+        await self.notify(f"👹 **ボク殺3代行の入金**：{boku_mod.menus_label(menus)}（{boku_mod.KIND_LABELS.get(kind, '')}）{who}\n{extra}")
+        if cred:
+            v = boku_owner_view(self, ref, cred)
+            for o in self.cfg.owners:
+                await self.dm(int(o), f"👹 **ボク殺3代行 作業待ち**：{boku_mod.menus_label(menus)}（{boku_mod.KIND_LABELS.get(kind, '')}）{who}\n{extra}",
+                              v)
+        if auto and ref and not outcome and ref not in self._boku_tasks:
+            self._boku_tasks[ref] = asyncio.create_task(self.boku_run_job(order_id, ref))
+
+    async def boku_run_job(self, order_id: str, ref: str) -> None:
+        """👹 ボク殺3の実行（エンジン有効のとき・入金確認で自動で回す）。進み具合はお客さんに DM。
+        ゲームのサーバーと通信するのは boku_engine の中だけ（テストでは差し替える）。"""
+        from discord_free import boku_engine
+        try:
+            cred = await asyncio.to_thread(self.boku_creds.get, ref)
+            if not cred or cred.get("outcome"):
+                return
+            uid = int(cred.get("uid") or 0)
+            kind = str(cred.get("kind") or "existing")
+            menus = list(cred.get("menus") or [])
+            who = f"・<@{uid}>" if uid else ""
+            if kind == "new":
+                r = await asyncio.to_thread(boku_engine.run_new_job, menus)
+                if r.get("ok"):
+                    outcome = {"ok": True, "user_id": int(r["user_id"]), "password": str(r["password"])}
+                    await asyncio.to_thread(self.boku_creds.set_outcome, ref, outcome)
+                    if uid:
+                        head, v = await self.result_view(uid, "dc:" + order_id, "boku", boku_mod.new_secret_text(outcome))
+                        await self.dm(uid, head, v)
+                    await self.notify(f"👹 **ボク殺3 新規作成が完了**：{boku_mod.menus_label(menus)}{who}")
+                else:
+                    await asyncio.to_thread(self.boku_creds.set_outcome, ref,
+                                              {"ok": False, "status": str(r.get("status") or ""), "detail": str(r.get("detail") or "")})
+                    if uid:
+                        await self.dm(uid, boku_mod.new_failed_text())
+                    await self.notify(f"⚠️ **ボク殺3 新規作成に失敗**：{boku_mod.menus_label(menus)}{who}\n理由：{str(r.get('detail') or '')[:200]}")
+                return
+            r = await asyncio.to_thread(boku_engine.run_existing_job,
+                                        int(cred.get("user_id") or 0), str(cred.get("password") or ""), menus)
+            status = str(r.get("status") or "")
+            if status == boku_engine.STATUS_DONE:
+                await asyncio.to_thread(self.boku_creds.set_outcome, ref, {"ok": True, "status": status})
+                if uid:
+                    rv = await self.optional_review_view(uid, "dc:" + order_id, "boku")
+                    await self.dm(uid, boku_mod.existing_done_text(menus), rv)
+                await self.notify(f"👹 **ボク殺3代行が完了**：{boku_mod.menus_label(menus)}{who}")
+            else:
+                await asyncio.to_thread(self.boku_creds.set_outcome, ref,
+                                        {"ok": False, "status": status, "detail": str(r.get("detail") or "")})
+                if uid:
+                    await self.dm(uid, boku_mod.existing_failed_text(status))
+                await self.notify(f"⚠️ **ボク殺3代行に失敗**：{boku_mod.menus_label(menus)}{who}"
+                                  f"\n状態：{status}／{str(r.get('detail') or '')[:200]}")
+        except Exception:  # noqa: BLE001  エンジンの失敗でお店は落とさない
+            log.exception("free: boku job failed (%s)", ref)
+        finally:
+            self._boku_tasks.pop(ref, None)
+
+    async def boku_manual_done(self, interaction: discord.Interaction, ref: str) -> None:
+        """手作業で代行した既存アカウントを「完了」にする（管理者だけ・お客さんへ完了DM＋感想ボタン）。"""
+        cred = await asyncio.to_thread(self.boku_creds.get, ref)
+        if not cred or cred.get("outcome"):
+            return await interaction.response.send_message("すでに結果が入っています。", ephemeral=True)
+        await asyncio.to_thread(self.boku_creds.set_outcome, ref, {"ok": True, "status": "done", "manual": True})
+        uid = int(cred.get("uid") or 0)
+        order = str(cred.get("order") or "")
+        if uid and order:
+            rv = await self.optional_review_view(uid, "dc:" + order, "boku")
+            await self.dm(uid, boku_mod.existing_done_text(list(cred.get("menus") or [])), rv)
+        await interaction.response.send_message("✅ 完了にしました（お客さんへDMしました）。", ephemeral=True)
+        await self.notify(f"👹 **ボク殺3代行が完了（手作業）**：{boku_mod.menus_label(cred.get('menus') or [])}"
+                          + (f"・<@{uid}>" if uid else ""))
+
+    async def boku_register_result(self, interaction: discord.Interaction, ref: str, user_id: str, password: str) -> None:
+        """手作業で作った新規アカウントのID・パスワードを登録する（管理者だけ）。お客さんへは感想ゲート経由で渡る。"""
+        cred = await asyncio.to_thread(self.boku_creds.get, ref)
+        if not cred or cred.get("outcome"):
+            return await interaction.response.send_message("その受付は見つからないか、すでに結果が入っています。", ephemeral=True)
+        outcome = {"ok": True, "user_id": int(user_id), "password": password, "manual": True}
+        await asyncio.to_thread(self.boku_creds.set_outcome, ref, outcome)
+        uid = int(cred.get("uid") or 0)
+        order = str(cred.get("order") or "")
+        if uid and order:
+            head, v = await self.result_view(uid, "dc:" + order, "boku", boku_mod.new_secret_text(outcome))
+            await self.dm(uid, head, v)
+        await interaction.response.send_message("✅ 結果を登録しました（お客さんへ、感想を書くと見られる形でDMしました）。", ephemeral=True)
+        await self.notify(f"👹 **ボク殺3 新規作成が完了（手作業）**：{boku_mod.menus_label(cred.get('menus') or [])}"
+                          + (f"・<@{uid}>" if uid else ""))
+
+    async def boku_tidy(self) -> None:
+        """起動時：払われなかった注文の引き継ぎ情報と、渡し終わって古い結果を消す（預かりっぱなしにしない）。"""
+        n = await asyncio.to_thread(self.boku_creds.purge_unpaid)
+        n += await asyncio.to_thread(self.boku_creds.purge_done)
+        if n:
+            log.warning("free: ボク殺3の預かりを %d 件片づけました", n)
 
     # ---- 📣 相互宣伝・有料宣伝（くわしくは promo.py）
     PROMO_PENDING_MAX = 2   # 1人が同時に出せる「確認待ち」の申し込みの数（いたずらの連投よけ）
@@ -5337,6 +5720,12 @@ class FreeBot(discord.Client):
                 return core.result_text(st) + core.coupon_line(o)
         res = mo.get("result") or {}
         if mo.get("state") != "done" or not res:
+            return None
+        if res.get("product") == "boku":   # ボク殺3の新規作成：結果（新しいID・パスワード）は暗号化ストアから出す（台帳には無い）
+            cred = self.boku_creds.get(str(res.get("ref") or ""))
+            outcome = (cred or {}).get("outcome") or {}
+            if outcome.get("ok") and outcome.get("user_id"):
+                return boku_mod.new_secret_text(outcome) + core.coupon_line(mo)
             return None
         return core.result_text({"result": res}) + core.coupon_line(mo)
 
