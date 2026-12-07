@@ -514,7 +514,7 @@ def routines(s):
         except (NotLoggedIn, ChatLocked) as e:
             store.log("warn", "check", str(e)[:200])
         except Exception as e:  # noqa: BLE001
-            store.log("warn", "check", f"{fn.__name__} でつまずきました（{type(e).__name__}）")
+            store.log("warn", "check", f"{fn.__name__} でつまずきました（{type(e).__name__}: {str(e).splitlines()[0][:160] if str(e) else ''}）")
         if _post_due_now():   # 予約の時刻が来ていたら、そちらを先に
             return
 

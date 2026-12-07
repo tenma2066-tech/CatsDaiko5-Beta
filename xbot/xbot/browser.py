@@ -593,7 +593,7 @@ class Browser:
                     out.append(r)
             if len(out) >= limit or i == scrolls:
                 break
-            self.page.mouse.wheel(0, 2500)
+            self.page.evaluate("window.scrollBy(0, 2500)")   # スマホ版（WebKit・タッチ）ではマウスのホイールが使えない
             time.sleep(2.5)
         return out[:limit]
 
