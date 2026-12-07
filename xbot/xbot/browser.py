@@ -462,7 +462,7 @@ class Browser:
         return keys[:limit]
 
     def _last_message(self):
-        """開いている会話の最後のメッセージ：(本文, 自分が送ったものか, 自分が一度も送っていないか)。"""
+        """開いている会話の最後のメッセージ：(本文, 自分が送ったものか, 自分が一度も送っていないか, 直近8通の流れ, お店から始めた会話か)。"""
         p = self.page
         for _ in range(20):
             if p.locator('[data-testid^="message-text-"]').count():
@@ -477,7 +477,9 @@ class Browser:
         if not info:
             return None
         last = info[-1]
-        return last["text"], bool(last["mine"]), not any(m["mine"] for m in info)
+        hist = [{"mine": bool(m["mine"]), "text": m["text"][:300]} for m in info[-8:]]
+        started_by_me = bool(info[0]["mine"]) and len(info) < 25   # 会話の最初から見えていて、最初の1通が自分（お店から話しかけた会話）
+        return last["text"], bool(last["mine"]), not any(m["mine"] for m in info), hist, started_by_me
 
     def dm_open_request(self, key):
         item = self.page.locator(f'[data-testid="dm-message-request-item-{key}"]').first
@@ -517,14 +519,23 @@ class Browser:
 
     def dm_open_chat(self, key):
         item = self.page.locator(f'[data-testid="dm-conversation-item-{key}"]')
-        for _ in range(8):   # 下のほうの会話は、一覧を下に送らないと出てこない
+        rows = self.page.locator('[data-testid^="dm-conversation-item-"]')
+        if not item.count():   # 一覧は見えている分しか作られない：いちど一番上に戻してから、下に送りながら探す
+            try:
+                rows.first.scroll_into_view_if_needed(timeout=5000)
+                time.sleep(1.5)
+            except Exception:  # noqa: BLE001
+                pass
+        for _ in range(10):
             if item.count():
                 break
             try:
-                self.page.locator('[data-testid^="dm-conversation-item-"]').last.scroll_into_view_if_needed(timeout=5000)
+                rows.last.scroll_into_view_if_needed(timeout=5000)
             except Exception:  # noqa: BLE001
                 break
             time.sleep(2)
+        if not item.count():
+            raise RuntimeError("会話が一覧に見つかりませんでした")
         item.first.click()
         self.page.wait_for_selector('[data-testid="dm-composer-textarea"]', timeout=20000)
         human_pause(1, 2)
@@ -606,26 +617,56 @@ class Browser:
     def search_from_ids(self, handle):
         return [r["id"] for r in self.read_articles(f"https://x.com/search?q=from%3A{handle}&f=live", 30, scrolls=1)]
 
+    def search_works(self) -> bool:
+        """X の検索そのものが動いているか（ふつうの言葉で1件も出なければ、検索が止まっている・制限中とみなす）。"""
+        return len(self.read_articles("https://x.com/search?q=%E3%81%AB%E3%82%83%E3%82%93%E3%81%93%E5%A4%A7%E6%88%A6%E4%BA%89&f=live", 5)) > 0
+
     def user_search_hit(self, handle) -> bool:
-        self.goto(f"https://x.com/search?q=%40{handle}&f=user")
-        for _ in range(10):
-            if self.page.locator('[data-testid=UserCell]').count():
-                break
+        for attempt in range(2):   # 読み込みが遅いだけで「出ない」としないよう、1回やり直す
+            self.goto(f"https://x.com/search?q=%40{handle}&f=user")
+            for _ in range(12):
+                if self.page.locator('[data-testid=UserCell]').count():
+                    break
+                time.sleep(1)
             time.sleep(1)
-        time.sleep(1)
-        return bool(self.page.evaluate("""h => [...document.querySelectorAll('[data-testid=UserCell] a[href^="/"]')]
-            .some(a => a.getAttribute('href').toLowerCase() === '/' + h.toLowerCase())""", handle))
+            if self.page.evaluate("""h => [...document.querySelectorAll('[data-testid=UserCell] a[href^="/"]')]
+                    .some(a => a.getAttribute('href').toLowerCase() === '/' + h.toLowerCase())""", handle):
+                return True
+        return False
 
     def account_banner(self) -> str:
-        """ホームに出る、アカウントの制限・ロック・凍結の表示（無ければ空）。"""
+        """ホームに出る、アカウントの制限・ロック・凍結の表示（無ければ空）。
+        タイムラインの投稿（article）の文字は除く（他人の投稿の「restricted」などで、まちがって止めないように・2026-12-07）。"""
         self.goto(HOME)
         time.sleep(5)
-        body = self.page.inner_text("body") or ""
+        body = self.page.evaluate("""() => { const c = document.body.cloneNode(true);
+            c.querySelectorAll('article, [data-testid=cellInnerDiv], [data-testid=tweetText]').forEach(e => e.remove());
+            return c.innerText || ''; }""") or ""
         for k in ("アカウントはロックされています", "アカウントが凍結", "Your account is locked", "Your account is suspended",
                   "一時的に制限", "temporarily limited", "restricted", "機能が制限"):
             if k in body:
                 return k
         return ""
+
+    def thread_check(self, author, tweet_id, me) -> dict:
+        """その投稿のスレッドを開いて確かめる（読むだけ）：
+        found＝投稿がある／parent_mine＝すぐ上（返信先）が自分の投稿／replied＝その下に自分の返事がもうある（人が手で返した分も）。"""
+        p = self.page
+        self.goto(f"https://x.com/{author}/status/{tweet_id}")
+        info = []
+        for _ in range(15):
+            info = p.evaluate(ARTICLE_JS)
+            if any(a["id"] == str(tweet_id) for a in info):
+                break
+            time.sleep(1)
+        time.sleep(2)
+        info = p.evaluate(ARTICLE_JS)   # 返事（下の投稿）も読み込まれてから
+        idx = next((i for i, a in enumerate(info) if a["id"] == str(tweet_id)), -1)
+        if idx < 0:
+            return {"found": False, "parent_mine": False, "replied": False}
+        meL = (me or "").lower()
+        return {"found": True, "parent_mine": idx > 0 and info[idx - 1]["author"].lower() == meL,
+                "replied": any(a["author"].lower() == meL for a in info[idx + 1:])}
 
     def reply_to(self, author, tweet_id, text, dry):
         """その投稿に返信する（返信ボタン → 入力 → 投稿）。dry なら入力まで。戻り値は画面の記録。"""

@@ -6,6 +6,7 @@ import os
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -91,6 +92,12 @@ class FakeBrowser:
     def user_search_hit(self, handle):
         return self.kw.get("user_hit", True)
 
+    def search_works(self):
+        return self.kw.get("search_works", True)
+
+    def thread_check(self, author, tid, me):
+        return self.kw.get("threads", {}).get(tid, {"found": True, "parent_mine": True, "replied": False})
+
     def reply_to(self, author, tid, text, dry):
         self.replied.append((author, tid, text, dry))
 
@@ -161,6 +168,29 @@ class Mentions(Base):
             self.w.run_mentions(self.store.get_all())
             wr.assert_not_called()                                                    # 同じリプライに2回返さない
 
+    def test_skips_manual_replies_and_other_peoples_threads(self):
+        """オーナーが手で返したリプライ・ほかの人どうしの会話には返さない（2026-12-07：二重に返すところだった）。"""
+        with self.store.db() as d:
+            d.execute("INSERT INTO mentions(id, at, action) VALUES('seed', ?, 'old')", (time.time(),))   # はじめての回ではない
+        threads = {"21": {"found": True, "parent_mine": True, "replied": True},       # もう手で返した
+                   "22": {"found": True, "parent_mine": False, "replied": False},     # ほかの人への返信（巻き込まれただけ）
+                   "23": {"found": False, "parent_mine": False, "replied": False},    # 消された
+                   "24": {"found": True, "parent_mine": True, "replied": False}}      # 返すもの
+        fb = FakeBrowser(mentions=[self._m(i) for i in (21, 22, 23, 24)], threads=threads)
+        with patch.object(self.w, "Browser", fb), patch.object(self.w.time, "sleep"), \
+                patch.object(self.ai, "write_public_reply", return_value=({"action": "reply", "text": "はい！", "reason": ""}, 0.01)) as wr:
+            self.w.run_mentions(self.store.get_all())
+        self.assertEqual([x[1] for x in fb.replied], ["24"])
+        self.assertEqual(wr.call_count, 1)                                            # AI にも聞かない（お金もかからない）
+        acts = {r["id"]: r["action"] for r in X._q("SELECT id, action FROM mentions")}
+        self.assertEqual((acts["21"], acts["22"], acts["23"]), ("manual", "not_for_me", "gone"))
+        fb2 = FakeBrowser(mentions=[{"id": "25", "author": "fan", "text": "@tnshop 質問です", "time": iso(time.time() - 60)}],
+                          threads={"25": {"found": True, "parent_mine": False, "replied": False}})
+        with patch.object(self.w, "Browser", fb2), patch.object(self.w.time, "sleep"), \
+                patch.object(self.ai, "write_public_reply", return_value=({"action": "reply", "text": "はい！", "reason": ""}, 0.01)):
+            self.w.run_mentions(self.store.get_all())
+        self.assertEqual([x[1] for x in fb2.replied], ["25"])                         # 本文で自分あて（@自分）なら返す
+
     def test_hourly_limit(self):
         self.store.put("mention_max_hour", 1)
         with self.store.db() as d:
@@ -209,6 +239,15 @@ class StatsShadow(Base):
         self.assertIn("🚨", X.recent_events(3)[-1]["msg"])
         self.assertIn("投稿を止めています", X.panel_text(True))
         self.assertEqual(X.hold_clear(), "▶️ 投稿を再開しました。")
+
+    def test_search_outage_is_not_shadowban(self):
+        """X の検索そのものが止まっているときは、シャドウバンと判定しない（まちがって投稿を止めない）。"""
+        posts = self._posts(5)
+        with patch.object(self.w, "Browser", FakeBrowser(posts=posts, search=[], user_hit=False, search_works=False)):
+            level, sig = self.w.shadow_check(self.store.get_all())
+        self.assertEqual(level, "ok")
+        self.assertFalse(self.store.get("post_hold"))
+        self.assertTrue(any("検索が動いていない" in t for _, t in sig))
 
     def test_banner_and_views_drop(self):
         with patch.object(self.w, "Browser", FakeBrowser(posts=[], banner="一時的に制限")):
@@ -361,3 +400,44 @@ class Metrics(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DMContext(Base):
+    """DM：お店から話しかけた会話には返さない・AI に会話の流れを見せる（2026-12-07：同業者への声かけに宣伝を返していた）。"""
+
+    def _run(self, got, ai_res=None):
+        X.add_rule("すべて", "r", "", "連絡ありがとうございます https://inv.example/abc")
+        self.store.put("ai_reply", True)
+        b = SimpleNamespace(dm_peer=lambda: "えくす", dm_reply=unittest.mock.MagicMock())
+        counts = {"replied": 0, "limited": False}
+        with patch.object(self.ai, "write_reply", return_value=(ai_res or {"action": "reply", "text": "x https://inv.example/abc", "reason": ""}, 0.01)) as wr, \
+                patch.object(self.w.time, "sleep"):
+            self.w._handle(b, self.store.get_all(), self.w.rules(), "c1", got, False, counts)
+        return b, wr
+
+    def test_started_by_me_is_not_answered(self):
+        hist = [{"mine": True, "text": "代行友達ふやしたいです"}, {"mine": False, "text": "どういう意味ですか？"}]
+        b, wr = self._run(("どういう意味ですか？", False, False, hist, True))
+        b.dm_reply.assert_not_called()
+        wr.assert_not_called()
+        self.assertIn("お店から話しかけた会話", X.recent_events(2)[-1]["msg"])
+
+    def test_history_is_given_to_ai(self):
+        hist = [{"mine": False, "text": "料金は？"}]
+        b, wr = self._run(("料金は？", False, True, hist, False))
+        self.assertEqual(wr.call_args.kwargs["history"], hist)
+        b.dm_reply.assert_called_once()
+
+    def test_old_three_item_shape_still_works(self):
+        b, _wr = self._run(("料金は？", False, True))
+        b.dm_reply.assert_called_once()
+
+    def test_prompt_has_flow(self):
+        fc = FakeClient({"action": "skip", "text": "", "reason": "お店から話しかけた"})
+        res, _ = self.ai.write_reply("", "", "どういう意味？", "x", "", client=fc,
+                                     history=[{"mine": True, "text": "代行友達ふやしたい"}, {"mine": False, "text": "どういう意味？"}])
+        content = fc.calls[0]["messages"][0]["content"]
+        self.assertIn("お店：代行友達ふやしたい", content)
+        self.assertIn("相手：どういう意味？", content)
+        self.assertIn("同業者", fc.calls[0]["system"])
+        self.assertEqual(res["action"], "skip")

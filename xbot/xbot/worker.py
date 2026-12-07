@@ -145,7 +145,9 @@ def _handle(b, s, rs, key, got, dry, counts, who=None):
     """1つの会話：最後が相手のメッセージで、ルールに合えば返信する。"""
     if not got:
         return
-    message, mine, first = got
+    message, mine, first = got[:3]
+    hist = got[3] if len(got) > 3 else []
+    started_by_me = bool(got[4]) if len(got) > 4 else False
     if mine:
         return
     h = logic.msg_hash(key, message)
@@ -172,11 +174,18 @@ def _handle(b, s, rs, key, got, dry, counts, who=None):
                 d.execute("INSERT INTO replied(conv, msg_hash, rule_id, at, dry, who) VALUES(?,?,?,?,0,?) "
                           "ON CONFLICT(conv, msg_hash) DO NOTHING", (key, h, rule["id"], time.time(), who or None))
             return
+    if started_by_me and not (rule and rule["kind"] == "handoff"):
+        # お店（オーナー）から話しかけた会話：自動では返さない（同業者への声かけに宣伝の決まり文句を返していた・2026-12-07）
+        with store.db() as d:
+            d.execute("INSERT INTO replied(conv, msg_hash, rule_id, at, dry) VALUES(?,?,?,?,1) "
+                      "ON CONFLICT(conv, msg_hash) DO UPDATE SET rule_id=NULL, at=excluded.at, dry=1", (key, h, None, time.time()))
+        store.log("info", "dm", f"{(who or '相手')} はお店から話しかけた会話なので、自動では返しませんでした")
+        return
     text = None
     if s.get("ai_reply") and ai.enabled():   # AI が返事を書く（ルールの文は必ず入れさせる）。だめならルールの文に戻す
         if who is None:
             who = b.dm_peer()
-        res = ai_reply(s, message, who, logic.render_reply(rule["reply"], who) if rule else "")
+        res = ai_reply(s, message, who, logic.render_reply(rule["reply"], who) if rule else "", hist)
         if res and res["action"] == "handoff":
             with store.db() as d:
                 new = d.execute("INSERT OR IGNORE INTO handoffs(conv, msg_hash, who, rule_id, snippet, at) VALUES(?,?,?,?,?,?)",
@@ -426,10 +435,10 @@ def ai_used(yen: float, ok: bool = True) -> None:
     store.put("ai_usage", u)
 
 
-def ai_reply(s, message, who, must):
-    """AI に返事を書かせる。失敗したら None（呼んだ側がルールの文に戻す）。"""
+def ai_reply(s, message, who, must, history=None):
+    """AI に返事を書かせる（会話の流れも見せる）。失敗したら None（呼んだ側がルールの文に戻す）。"""
     try:
-        res, yen = ai.write_reply(s.get("ai_persona") or "", s.get("ai_facts") or "", message, who or "", must)
+        res, yen = ai.write_reply(s.get("ai_persona") or "", s.get("ai_facts") or "", message, who or "", must, history=history)
     except ai.AIError as e:
         ai_used(0, ok=False)
         store.log("warn", "ai", f"DM の返信：{e}。ルールの文で続けます")
@@ -519,7 +528,7 @@ def routines(s):
             return
 
 
-MENTION_OLD_SEC = 24 * 3600   # これより古いメンションには返さない（はじめて見たときの分も返さない）
+MENTION_OLD_SEC = 48 * 3600   # これより古いメンションには返さない（はじめて見たときの分も返さない）。2026-12-07 に 24→48時間
 
 
 def run_mentions(s, manual=False):
@@ -552,6 +561,18 @@ def run_mentions(s, manual=False):
                 continue
             if recent + counts["reply"] >= int(s.get("mention_max_hour") or 6):
                 break   # 1時間の上限：残りは次の回に（「見た」にしない）
+            th = b.thread_check(r["author"], r["id"], me)   # 2026-12-07：もう返したか・自分あてか（オーナーが手で返した分に二重に返していた）
+            if not th["found"]:
+                note("gone")
+                continue
+            if th["replied"]:
+                note("manual", reason="もう返事がある（手で返した分も）")
+                counts["skip"] += 1
+                continue
+            if not (th["parent_mine"] or ("@" + (me or "").lower()) in (r["text"] or "").lower()):
+                note("not_for_me", reason="自分の投稿への返信でも、自分あてでもない（ほかの人どうしの会話）")
+                counts["skip"] += 1
+                continue
             try:
                 res, yen = ai.write_public_reply(s.get("ai_persona") or "", s.get("ai_facts") or "", r["text"], "@" + r["author"],
                                                  s.get("ai_insights") or "")
@@ -655,11 +676,14 @@ def shadow_check(s, manual=False):
         if check:
             found = set(b.search_from_ids(me))
             missing = [r for r in check if r["id"] not in found]
-            if len(missing) == len(check):
+            if missing and not b.search_works():   # 検索そのものが止まっている → シャドウバンとは言えない（まちがって投稿を止めない）
+                sig.append(("info", "X の検索が動いていないため、検索の確認はできませんでした"))
+                missing = []
+            if missing and len(missing) == len(check):
                 sig.append(("bad", f"「from:自分」の検索に最近の投稿が出ません（{len(check)}件中0件・サーチバンの疑い）"))
             elif missing:
                 sig.append(("warn", f"「from:自分」の検索に出ない投稿があります（{len(check)}件中{len(check) - len(missing)}件）"))
-        if not b.user_search_hit(me):
+        if not b.user_search_hit(me) and b.search_works():
             sig.append(("warn", "ユーザー検索に自分が出ません（サジェストバンの疑い）"))
     with store.db() as d:
         rows = [dict(r) for r in d.execute("SELECT views, posted FROM post_stats WHERE posted<? ORDER BY posted DESC LIMIT 25",
@@ -669,7 +693,7 @@ def shadow_check(s, manual=False):
         recent, before = statistics.median(r["views"] for r in rows[:5]), statistics.median(r["views"] for r in rows[5:])
         if before >= 50 and recent < before * 0.2:
             sig.append(("warn", f"表示回数が急に減っています（最近の中央値 {int(recent)}・いつも {int(before)}）"))
-    level = "bad" if any(lv == "bad" for lv, _ in sig) else "warn" if sig else "ok"
+    level = "bad" if any(lv == "bad" for lv, _ in sig) else "warn" if any(lv == "warn" for lv, _ in sig) else "ok"
     prev = (store.get("shadow") or {}).get("level")
     store.put("shadow", {"at": time.time(), "level": level, "signals": [t for _, t in sig]})
     text = "・".join(t for _, t in sig)
