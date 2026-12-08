@@ -4688,19 +4688,22 @@ class FreeBot(discord.Client):
             ephemeral=True, view=PayView(self, order, amount))
 
     async def psp2_announce(self, order_id: str, res: dict, uid: int | None, interaction=None) -> None:
-        """プロスピ（新）の入金を確認したとき（同期の支払い・あとからの入金の両方から呼ぶ。同じ注文は1回だけ）。"""
+        """プロスピ（新）の入金を確認したとき（同期の支払い・あとからの入金の両方から呼ぶ。同じ注文は1回だけ）。
+        本人がその場で開いた（interaction 付き）ときも、状態の返信だけで終わらせず、受付と自動実行まで進める
+        （旧 psp_announce と同じ形。ここで止めると「受付のまま動かない・DMも来ない」になる）。"""
         from discord_free import psp2_engine
         ref = str(res.get("ref") or "")
         menu = str(res.get("menu") or "")
         cred = await asyncio.to_thread(self.psp2_creds.get, ref) if ref else None
         outcome = (cred or {}).get("outcome")
-        if interaction is not None:   # 本人がその場で開いた：いまの状態を見せる（知らせはしない）
+        if interaction is not None:   # 本人がその場で開いた：いまの状態を見せる（受付・実行はこのあと続ける）
             if outcome and outcome.get("ok") and menu in ("account", "stone"):
-                return await self._reply(interaction, psp2_mod.account_result_text(outcome), ephemeral=True)
-            if outcome:
+                await self._reply(interaction, psp2_mod.account_result_text(outcome), ephemeral=True)
+            elif outcome:
                 text = psp2_mod.done_text(menu, outcome) if outcome.get("ok") else psp2_mod.failed_text(outcome)
-                return await self._reply(interaction, text, ephemeral=True)
-            return await self._reply(interaction, psp2_mod.queued_text(menu), ephemeral=True)
+                await self._reply(interaction, text, ephemeral=True)
+            else:
+                await self._reply(interaction, psp2_mod.queued_text(menu), ephemeral=True)
         if order_id in self._psp2_announced:
             return
         self._psp2_announced.add(order_id)
@@ -4709,7 +4712,7 @@ class FreeBot(discord.Client):
         if ref:
             await asyncio.to_thread(self.psp2_creds.mark_paid, ref, order_id)
         await asyncio.to_thread(records.note_item, "dc:" + order_id, f"プロスピ代行（新）（{psp2_mod.MENUS.get(menu, ('', menu))[1]}）")
-        if uid:   # あとから入金が分かった → DM で受付を知らせる
+        if uid and interaction is None:   # あとから入金が分かった → DM で受付を知らせる（その場の支払いは上の返信で足りる）
             await self.dm(uid, psp2_mod.queued_text(menu))
         auto = psp2_engine.available() and psp2_mod.live_on()
         extra = "🤖 新エンジン有効（PROSPI2_LIVE）：自動で代行します。" if auto else "✋ オーナー作業待ち：手作業で代行してください（自動実行は PROSPI2_LIVE=1 で有効）。"
@@ -4735,9 +4738,17 @@ class FreeBot(discord.Client):
             menu = str(cred.get("menu") or "")
             who = f"・<@{uid}>" if uid else ""
 
+            last_progress = 0.0   # 進捗DMの間引き（前回から120秒以上空いた時だけ送る）
+
             async def on_event(kind: str, payload: dict):
+                nonlocal last_progress
                 if kind == "started" and uid:
                     await self.dm(uid, f"▶️ プロスピ代行（新）を開始しました（{psp2_mod.menu_label(menu)}）。終わったらまた連絡します。")
+                elif kind == "progress" and uid:   # 周回中の進捗（橋渡しが5試合ごとに知らせる）
+                    now = time.monotonic()
+                    if now - last_progress >= 120:
+                        last_progress = now
+                        await self.dm(uid, psp2_mod.progress_text(menu, payload))
 
             if menu == "vroad":
                 r = await psp2_engine.run_vroad(ref, str(cred.get("trans_cd") or ""), str(cred.get("password") or ""), on_event)

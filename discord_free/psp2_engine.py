@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import secrets
 import sys
 import threading
@@ -30,6 +31,11 @@ _jobs: dict[str, "_Job"] = {}   # ref → _Job（走っているもの。止め�
 # 周回の安全既定（固定。BAN 対策として橋渡し側からは変えられない）
 FARM_MODE = "auto"
 FARM_WAIT_RANGE = (22, 70)
+
+# 進捗イベントの間隔（試合数）。farm のログ（"match N: result=R score=…"／"gifts: count=C energy=+E"）から拾う
+PROGRESS_EVERY = 5
+_MATCH_LOG = re.compile(r"^match (\d+): result=(\d+)")
+_GIFT_LOG = re.compile(r"^gifts: count=\d+ energy=\+(\d+)")
 
 
 def live_on() -> bool:
@@ -136,16 +142,42 @@ def _takeover(mod, trans_cd: str, password: str, device_unique_id: str):
     return client
 
 
-def _farm_sync(mod, job: _Job, trans_cd: str, password: str) -> dict:
-    """Vロード周回（同期・スレッドで実行）。引き継ぎ→ farm_pennant（安全既定固定）→ 結果 dict。"""
+def _farm_sync(mod, job: _Job, trans_cd: str, password: str, loop=None) -> dict:
+    """Vロード周回（同期・スレッドで実行）。引き継ぎ→ farm_pennant（安全既定固定）→ 結果 dict。
+    farm のログから進捗を拾い、PROGRESS_EVERY 試合ごとに "progress" イベントを出す（loop は実行中のイベントループ）。"""
     try:
         client = _takeover(mod, trans_cd, password, _device_id())
     except Exception as exc:  # noqa: BLE001  引き継ぎの失敗は、周回の失敗と分けて返す
         return {"ok": False, "error": f"引き継ぎに失敗：{exc}"}
 
-    def _log(*_a):
+    stats = {"matches": 0, "wins": 0, "losses": 0, "draws": 0, "gift_energy": 0}
+    emitted = 0   # 進捗を出した試合数（同じ試合数で二度出さない）
+
+    def _log(*args):
+        nonlocal emitted
         if job.stopped:
             raise _StopRequested()
+        line = str(args[0]) if args else ""
+        m = _MATCH_LOG.match(line)
+        if m:
+            stats["matches"] = int(m.group(1))
+            key = {1: "wins", 2: "losses", 3: "draws"}.get(int(m.group(2)))
+            if key:
+                stats[key] += 1
+        elif line.startswith("match "):
+            stats["matches"] += 1
+        g = _GIFT_LOG.match(line)
+        if g:
+            stats["gift_energy"] += int(g.group(1))
+        if (loop is not None and stats["matches"] >= PROGRESS_EVERY
+                and stats["matches"] % PROGRESS_EVERY == 0 and stats["matches"] != emitted):
+            emitted = stats["matches"]
+            job.progress = dict(stats)
+            try:
+                fut = asyncio.run_coroutine_threadsafe(_emit(job, "progress", dict(stats)), loop)
+                fut.result(timeout=10)
+            except Exception:  # noqa: BLE001  進捗の通知で周回は止めない
+                pass
 
     try:
         out = mod.farm_pennant(client, mode=FARM_MODE, wait_range=FARM_WAIT_RANGE, log=_log)
@@ -168,7 +200,8 @@ async def run_vroad(ref: str, trans_cd: str, password: str, on_event=None) -> di
         return {"ok": False, "error": str(exc)}
     await _emit(job, "started", {"kind": "vroad"})
     try:
-        r = await asyncio.to_thread(_farm_sync, mod, job, str(trans_cd), str(password))
+        loop = asyncio.get_running_loop()   # スレッド側から進捗イベントを戻すために渡す
+        r = await asyncio.to_thread(_farm_sync, mod, job, str(trans_cd), str(password), loop)
     except Exception as exc:  # noqa: BLE001  通信・エンジンの失敗はここで止める（お店は落とさない）
         log.exception("psp2 vroad run failed")
         return {"ok": False, "error": f"周回中にエラー（{type(exc).__name__}）。途中まで回っている可能性があります。"}
