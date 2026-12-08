@@ -93,5 +93,26 @@ class Clone(unittest.TestCase):
             asyncio.run(bot.clone_panels(999))
 
 
+class SubNote(unittest.TestCase):
+    def test_note_only_in_sub(self):
+        from discord_free import bot as B
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        settings = S.Settings(os.path.join(tmp.name, "s.json"))
+        settings.set("sub_guilds", [SUB])
+        settings.set("main_invite_url", "https://example.invalid/x")
+        bot = SimpleNamespace(cfg=SimpleNamespace(guild_id=MAIN), settings=settings, SUB_NOTE=B.FreeBot.SUB_NOTE)
+        for name in ("_with_sub_note", "sub_guild_ids"):
+            setattr(bot, name, getattr(B.FreeBot, name).__get__(bot))
+        main_ch, sub_ch = SimpleNamespace(guild=SimpleNamespace(id=MAIN)), SimpleNamespace(guild=SimpleNamespace(id=SUB))
+        self.assertEqual(bot._with_sub_note(main_ch, "本文"), "本文")
+        t = bot._with_sub_note(sub_ch, "本文")
+        self.assertIn("サブ店舗", t)
+        self.assertIn("本店はこちら", t)
+        self.assertTrue(t.endswith("本文"))
+        self.assertEqual(bot._with_sub_note(sub_ch, t), t)                 # 二重に足さない
+        self.assertIn("サブ店舗", bot._with_sub_note(sub_ch, None))        # 埋め込みだけのパネルにも
+
+
 if __name__ == "__main__":
     unittest.main()

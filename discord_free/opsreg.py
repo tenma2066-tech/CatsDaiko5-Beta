@@ -443,6 +443,18 @@ async def _sub_guild_clone(bot, a):
         raise Fail(str(e)) from None
 
 
+@op("sub_guild_info", "🏬 サブ店舗に「本店のご案内」を置く", "server", "change",
+    args=(Arg("guild_id", "サブ店舗のサーバーID", max_len=25),))
+async def _sub_guild_info(bot, a):
+    gid = str(a.get("guild_id") or "").strip()
+    if not gid.isdigit():
+        raise Fail("サーバーID（数字）を入れてください。")
+    try:
+        return await bot.sub_guild_info(int(gid))
+    except ValueError as e:
+        raise Fail(str(e)) from None
+
+
 @op("refresh_all", "🔄 全パネルを今すぐ最新に", "server", "change")
 async def _refresh_all(bot, a):
     n = await bot.refresh_panels()

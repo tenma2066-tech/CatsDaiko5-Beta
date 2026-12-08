@@ -3810,6 +3810,51 @@ class FreeBot(discord.Client):
         import unicodedata
         return unicodedata.normalize("NFKC", str(name or "")).strip().lower()
 
+    SUB_INFO_CHANNEL = "🏬｜本店のご案内"
+
+    async def sub_guild_info(self, dst_gid: int) -> str:
+        """サブ店舗だと分かるように：本店への招待リンク（無期限）を作って覚え、サブの一番上に「本店のご案内」（読むだけ）を置く。"""
+        main, dst = self.get_guild(int(self.cfg.guild_id or 0)), self.get_guild(int(dst_gid))
+        if main is None or dst is None or dst.id not in self.sub_guild_ids():
+            raise ValueError("サブ店舗が見つかりません（先に「サブ店舗に本店と同じパネルを置く」を）。")
+        url = str(self.settings.get("main_invite_url") or "")
+        if not url:
+            src = next((c for c in main.text_channels if "認証" in c.name), None) or next(
+                (c for c in main.text_channels if "利用方法" in c.name), None) or main.text_channels[0]
+            inv = await src.create_invite(max_age=0, max_uses=0, unique=False, reason="TN SHOP: サブ店舗から本店への入口")
+            url = inv.url
+            self.settings.set("main_invite_url", url)
+        ch = discord.utils.get(dst.text_channels, name=self.SUB_INFO_CHANNEL)
+        if ch is None:
+            ow = {dst.default_role: discord.PermissionOverwrite(view_channel=True, send_messages=False, add_reactions=False,
+                                                                create_public_threads=False, create_private_threads=False),
+                  dst.me: discord.PermissionOverwrite(view_channel=True, send_messages=True, embed_links=True)}
+            ch = await dst.create_text_channel(self.SUB_INFO_CHANNEL, position=0, overwrites=ow,
+                                               topic="ここは TN SHOP のサブ店舗です。本店はこちらから。", reason="TN SHOP: サブ店舗の案内")
+            try:
+                await ch.edit(category=None, position=0)
+            except discord.HTTPException:
+                pass
+        embed = discord.Embed(title="🏬 ここは TN SHOP の「サブ店舗」です", color=0xF1C40F, description=(
+            f"本店（**{main.name}**）と同じお店の、もう1つの入口です。\n\n"
+            "✅ **本店と共通**：ご注文・お支払い・クーポン・マイページ・お問い合わせの対応・代行実績\n"
+            "✅ どちらのサーバーで注文しても、同じように処理されます\n"
+            "🔔 大事なお知らせ・最新情報は**本店**が先です\n\n"
+            f"👉 **[本店に入る]({url})**"))
+        embed.set_footer(text="TN SHOP サブ店舗")
+        mid, done = int(self.settings.get("sub_info_msg") or 0), False
+        if mid:
+            try:
+                await ch.get_partial_message(mid).edit(embed=embed)
+                done = True
+            except discord.HTTPException:
+                pass
+        if not done:
+            msg = await ch.send(embed=embed)
+            self.settings.set("sub_info_msg", msg.id)
+        await self.refresh_panels()
+        return f"🏬 <#{ch.id}> に本店のご案内を置き、サブのパネルに「サブ店舗です」と本店への入口を足しました。"
+
     async def clone_panels(self, dst_gid: int) -> str:
         """本店のお客さん向けパネルを、サブ店舗の同じ名前のチャンネルに置く（管理者だけのパネルは置かない）。
         同じ名前が複数あれば、カテゴリの名前も同じものを選ぶ。見つからないものは一覧で返す。"""
@@ -3977,10 +4022,25 @@ class FreeBot(discord.Client):
         for o in self.cfg.owners:
             await self.dm(int(o), "🔐 **管理用のパネルを更新できません**\n" + err.text())
 
+    SUB_NOTE = "-# 🏬 ここは **TN SHOP のサブ店舗** です。注文・クーポン・支払い・お問い合わせは本店と共通です。"
+
+    def _with_sub_note(self, ch, text):
+        """サブ店舗（2026-12-08）のパネルには、先頭に「サブ店舗です」の一言（と本店への入口）を足す。本店はそのまま。"""
+        gid = getattr(getattr(ch, "guild", None), "id", None)
+        if gid is None or gid not in self.sub_guild_ids():
+            return text
+        url = str(self.settings.get("main_invite_url") or "")
+        note = self.SUB_NOTE + (f"　[本店はこちら]({url})" if url.startswith("https://") else "")
+        body = str(text or "")
+        if body.startswith(self.SUB_NOTE.split("**")[0]):
+            return body
+        return (note + ("\n" + body if body else ""))[:2000]
+
     async def _edit_panel(self, ch, mid: int, text, embed, view) -> int:
         """パネルを書き換える。Discord の「1時間より前のメッセージの編集回数の上限」(30046) で
         弾かれたら、そのメッセージを消して貼り直す（新規投稿はこの上限の対象外）。戻り値は（新しい）message id。
         消されていた等の他のエラーはそのまま投げ直す（呼び元が NotFound を扱う）。"""
+        text = self._with_sub_note(ch, text)
         try:
             await ch.get_partial_message(mid).edit(content=text or None, embed=embed, view=view)
             return mid
@@ -4009,7 +4069,7 @@ class FreeBot(discord.Client):
                 return "updated" if new_mid == old["message"] else "placed"
             except discord.NotFound:
                 self.panels.drop(key)   # 消されていた → 新しく置く
-        msg = await ch.send(text or None, embed=embed, view=view)
+        msg = await ch.send(self._with_sub_note(ch, text) or None, embed=embed, view=view)
         self.panels.put(key, msg.id, kind)
         return "placed"
 

@@ -1805,7 +1805,7 @@ class PayWordingNewsTidy(unittest.TestCase):
                 edit=AsyncMock(side_effect=Boom(30046)),
                 delete=AsyncMock(side_effect=lambda: deleted.append(mid))),
             send=AsyncMock(return_value=SimpleNamespace(id=999)))
-        new_mid = asyncio.run(B.FreeBot._edit_panel(SimpleNamespace(), ch, 100, "t", None, None))
+        new_mid = asyncio.run(B.FreeBot._edit_panel(SimpleNamespace(_with_sub_note=lambda c, t: t), ch, 100, "t", None, None))
         self.assertEqual((new_mid, deleted), (999, [100]))
         ch.send.assert_awaited_once()
 
@@ -1813,7 +1813,7 @@ class PayWordingNewsTidy(unittest.TestCase):
         ch2 = SimpleNamespace(
             get_partial_message=lambda mid: SimpleNamespace(edit=AsyncMock()),
             send=AsyncMock())
-        same = asyncio.run(B.FreeBot._edit_panel(SimpleNamespace(), ch2, 100, "t", None, None))
+        same = asyncio.run(B.FreeBot._edit_panel(SimpleNamespace(_with_sub_note=lambda c, t: t), ch2, 100, "t", None, None))
         self.assertEqual(same, 100)
         ch2.send.assert_not_awaited()
 
@@ -1822,7 +1822,7 @@ class PayWordingNewsTidy(unittest.TestCase):
             get_partial_message=lambda mid: SimpleNamespace(edit=AsyncMock(side_effect=Boom(50001))),
             send=AsyncMock())
         with self.assertRaises(discord.HTTPException):
-            asyncio.run(B.FreeBot._edit_panel(SimpleNamespace(), ch3, 100, "t", None, None))
+            asyncio.run(B.FreeBot._edit_panel(SimpleNamespace(_with_sub_note=lambda c, t: t), ch3, 100, "t", None, None))
         ch3.send.assert_not_awaited()
 
 
@@ -3251,7 +3251,7 @@ class PrivatePanels(unittest.TestCase):
 
         from discord_free import bot as B
         fake = SimpleNamespace(_alerted={}, cfg=SimpleNamespace(owners={OWNER}), dm=AsyncMock(), notify=AsyncMock(),
-                               private_problems=lambda ch: list(problems))
+                               private_problems=lambda ch: list(problems), _with_sub_note=lambda c, t: t)
         for name in ("ensure_private", "private_alert", "_place", "tidy_admin"):
             setattr(fake, name, types.MethodType(getattr(B.FreeBot, name), fake))
         return fake
