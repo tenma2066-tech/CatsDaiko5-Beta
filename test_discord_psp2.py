@@ -221,7 +221,7 @@ class BotWiring(unittest.IsolatedAsyncioTestCase):
         with patch.object(E, "available", return_value=True), patch.object(psp2, "live_on", return_value=True):
             await B.FreeBot.psp2_announce(bot, "ORD2", {"ref": "RF2", "menu": "account"}, U1)
             await asyncio.gather(*bot._psp2_tasks.values())        # ジョブが走り切るまで待つ（エンジンは未接続なので失敗で終わる）
-        self.assertIn("RF2", bot._psp2_announced)
+        self.assertIn("ORD2", bot._psp2_announced)
 
     async def test_run_job_vroad_success(self):
         from discord_free import psp2_engine as E
