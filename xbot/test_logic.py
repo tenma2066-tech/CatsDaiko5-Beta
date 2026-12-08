@@ -653,3 +653,15 @@ def _json_days(row):
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)
+
+
+class SwapInvite(unittest.TestCase):
+    def test_swap_invite(self):
+        new = "https://discord.gg/NEWcode1"
+        ov = {"url": new, "until": 2000.0}
+        t = "注文は👇\nhttps://discord.gg/OLDabc123\nほか https://discord.com/invite/Other9 #タグ"
+        self.assertEqual(logic.swap_invite(t, ov, 1000.0), f"注文は👇\n{new}\nほか {new} #タグ")
+        self.assertEqual(logic.swap_invite(t, ov, 2000.0), t)                     # 期限が来たら元のまま（自動で戻る）
+        self.assertEqual(logic.swap_invite(t, None, 1000.0), t)
+        self.assertEqual(logic.swap_invite(t, {"url": "https://evil.example/x", "until": 9e9}, 1000.0), t)   # 招待以外には差し替えない
+        self.assertEqual(logic.swap_invite("リンクなし", ov, 1000.0), "リンクなし")

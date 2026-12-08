@@ -1,5 +1,6 @@
 """ブラウザを使わない判断部分（テストしやすいよう分けてある）。"""
 import hashlib
+import re
 import time
 import unicodedata
 from datetime import datetime
@@ -162,3 +163,18 @@ def dm_next_delay(interval_min, fail_streak: int) -> float:
     if fail_streak <= 0:
         return base
     return min(DM_BACKOFF_MAX, base * (2 ** min(int(fail_streak), 8)))
+
+
+# ---- 招待リンクの一時差し替え（2026-12-09・本店に入れない間、サブ店舗の招待へ）
+INVITE_RE = re.compile(r"https?://(?:www\.)?(?:discord\.gg|discord(?:app)?\.com/invite)/[A-Za-z0-9-]+")
+
+
+def swap_invite(text, override, now):
+    """override = {"url": 新しい招待, "until": 終わりの時刻(epoch)}。期限内なら、文の中の Discord 招待をすべて差し替える。
+    設定が無い・期限切れなら、そのまま返す（＝自動で元に戻る）。URL はコードに書かず設定（invite_override）に置く。"""
+    if not text or not isinstance(override, dict):
+        return text
+    url, until = str(override.get("url") or ""), float(override.get("until") or 0)
+    if not INVITE_RE.fullmatch(url) or now >= until:
+        return text
+    return INVITE_RE.sub(url, text)

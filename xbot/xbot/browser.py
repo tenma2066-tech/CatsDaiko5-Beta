@@ -5,7 +5,7 @@ import re
 import threading
 import time
 
-from . import store
+from . import logic, store
 
 SEL = {
     "logged_in": '[data-testid="SideNav_NewTweet_Button"], [data-testid="AppTabBar_Home_Link"], [data-testid="SideNav_AccountSwitcher_Button"]',
@@ -88,6 +88,14 @@ def parse_metrics(label: str) -> dict:
                 break
     return out
 
+
+
+def _swap(text):
+    """送る直前に、招待リンクの一時差し替え（設定 invite_override・期限つき）を効かせる。失敗しても元の文で送る。"""
+    try:
+        return logic.swap_invite(text, store.get("invite_override"), time.time())
+    except Exception:  # noqa: BLE001
+        return text
 
 class DMBrowser:
     """DM（チャット）用：iPhone 側のログイン情報をパソコン（Chromium）側に写して開く。"""
@@ -234,6 +242,7 @@ class Browser:
     # ------------------------------------------------------------------ 投稿
     def post(self, text, image_paths, dry):
         """投稿する。dry=True なら入力まで行い、投稿ボタンは押さない。戻り値は画面の記録。"""
+        text = _swap(text)
         self.require_login()
         p = self.page
         p.goto(COMPOSE, wait_until="domcontentloaded")
@@ -307,6 +316,7 @@ class Browser:
         return text, not any_mine
 
     def reply(self, conv, text, dry):
+        text = _swap(text)
         p = self.page
         if not p.url.startswith("https://x.com" + conv):
             p.goto("https://x.com" + conv, wait_until="domcontentloaded")
@@ -542,6 +552,7 @@ class Browser:
         return self._last_message()
 
     def dm_reply(self, text, dry):
+        text = _swap(text)
         p = self.page
         box = p.locator('[data-testid="dm-composer-textarea"]').first
         box.click()
@@ -670,6 +681,7 @@ class Browser:
 
     def reply_to(self, author, tweet_id, text, dry):
         """その投稿に返信する（返信ボタン → 入力 → 投稿）。dry なら入力まで。戻り値は画面の記録。"""
+        text = _swap(text)
         p = self.page
         self.goto(f"https://x.com/{author}/status/{tweet_id}")
         art = None
