@@ -7,10 +7,13 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 
-def _fake_engine(takeover_ok=True, farm_kwargs=None, stop_after=None, realistic_log=False, farm_matches=3):
+def _fake_engine(takeover_ok=True, farm_kwargs=None, stop_after=None, realistic_log=False, farm_matches=3,
+                 stone_reached=True, stone_energy=5123, until_kwargs=None, calls=None):
     """prospi_client の偽物。farm_pennant の呼ばれ方（安全既定）と引き継ぎの形を確かめる。
-    realistic_log=True なら本物の farm と同じ形のログ（match N: result=R …）を farm_matches 試合分出す。"""
+    realistic_log=True なら本物の farm と同じ形のログ（match N: result=R …）を farm_matches 試合分出す。
+    stone_reached=False なら farm_until_energy は目標未達で返る。calls は呼び出し回数の記録用 dict。"""
     mod = types.ModuleType("prospi_client")
+    calls = calls if calls is not None else {}
 
     class Client:
         def __init__(self, device_unique_id=None, **kw):
@@ -49,8 +52,27 @@ def _fake_engine(takeover_ok=True, farm_kwargs=None, stop_after=None, realistic_
 
         @staticmethod
         def create_account(**kw):
+            calls["create"] = calls.get("create", 0) + 1
             return {"login_id": "L9", "token": "T9", "device_unique_id": "dev9",
                     "trans_cd": "abcd1234", "trans_password": "pw123456", "tutorial_phase": 100, "errors": []}
+
+        @staticmethod
+        def farm_until_energy(client, **kw):
+            if until_kwargs is not None:
+                until_kwargs.update(kw)
+            log = kw.get("log") or (lambda *a: None)
+            for i in range(5):
+                log(f"match {i + 1}: result=1 score=3-0")
+            onp = kw.get("on_progress")
+            if onp is not None:
+                onp({"session": 1, "energy": 3000, "matches": 38, "wins": 20, "losses": 15,
+                     "draws": 3, "gift_energy": 100, "target_energy": kw.get("target_energy"),
+                     "reached": False, "stopped_reason": ""})
+            base = {"matches": 40, "wins": 22, "losses": 15, "draws": 3,
+                    "gift_energy": 3000, "sessions": 3}
+            if stone_reached:
+                return {**base, "reached": True, "energy": stone_energy, "stopped_reason": "reached"}
+            return {**base, "reached": False, "energy": 3000, "stopped_reason": "stagnation"}
 
         @staticmethod
         def farm_pennant(client, **kw):
@@ -76,6 +98,7 @@ def _fake_engine(takeover_ok=True, farm_kwargs=None, stop_after=None, realistic_
     mod.transition_to_device = PC.transition_to_device
     mod.create_account = PC.create_account
     mod.farm_pennant = PC.farm_pennant
+    mod.farm_until_energy = PC.farm_until_energy
     return mod
 
 
@@ -167,8 +190,52 @@ class Bridge(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((r["trans_cd"], r["trans_password"]), ("abcd1234", "pw123456"))
         r = await self.E.create_stone("R6")
         self.assertTrue(r["ok"], r)
-        self.assertEqual(r["energy"], 25)                      # ギフト回収まで済んだ状態
-        self.assertEqual(r["gift_count"], 3)
+        self.assertEqual(r["energy"], 5123)                    # 目標（5000）以上まで育成してから渡す
+        self.assertEqual((r["trans_cd"], r["trans_password"]), ("abcd1234", "pw123456"))
+
+    async def test_stone_farms_until_target_with_progress(self):
+        kw, saved = {}, []
+        self.load.stop()
+        with patch.object(self.E, "_load", return_value=_fake_engine(until_kwargs=kw)):
+            got = []
+
+            async def on_event(kind, payload):
+                got.append((kind, payload))
+
+            r = await self.E.create_stone("R10", on_event, on_progress_save=saved.append)
+        self.load.start()
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(kw["target_energy"], 5000)            # 育成目標は5000固定
+        prog = [p for k, p in got if k == "progress"]
+        self.assertTrue(prog)
+        for p in prog:                                          # 進捗には energy と target が入る
+            self.assertEqual(p["target"], 5000)
+            self.assertIn("energy", p)
+        self.assertTrue(any(p["energy"] == 3000 for p in prog))
+        self.assertTrue(saved)                                  # 経過が保存されている
+        self.assertEqual(saved[0]["login_id"], "L9")            # 作った直後に資格情報を控える
+        self.assertTrue(any(p.get("energy") == 3000 for p in saved))
+
+    async def test_stone_pending_when_not_reached(self):
+        self.load.stop()
+        with patch.object(self.E, "_load", return_value=_fake_engine(stone_reached=False)):
+            r = await self.E.create_stone("R11")
+        self.load.start()
+        self.assertFalse(r["ok"])
+        self.assertTrue(r["pending"])                           # 未達は「結果」にせず再開できる形で返す
+        self.assertEqual(r["energy"], 3000)
+
+    async def test_stone_resume_uses_saved_creds(self):
+        calls = {}
+        self.load.stop()
+        with patch.object(self.E, "_load", return_value=_fake_engine(calls=calls)):
+            saved = {"login_id": "L9", "token": "T9", "device_unique_id": "dev9",
+                     "trans_cd": "abcd1234", "trans_password": "pw123456", "energy": 3000}
+            r = await self.E.create_stone("R12", saved=saved)
+        self.load.start()
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(calls.get("create", 0), 0)             # 再開時はアカウントを作り直さない
+        self.assertEqual(r["energy"], 5123)
 
     async def test_engine_missing(self):
         self.load.stop()

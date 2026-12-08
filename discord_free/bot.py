@@ -3532,11 +3532,26 @@ class FreeBot(discord.Client):
             log.warning("free: 払われなかったプロスピ注文の引き継ぎ情報を %d 件消しました", n)
 
     async def psp2_tidy(self) -> None:
-        """起動時：払われなかった注文の引き継ぎ情報と、渡し終わった結果を消す（預かりっぱなしにしない）。"""
+        """起動時：払われなかった注文の引き継ぎ情報と、渡し終わった結果を消す（預かりっぱなしにしない）。
+        あわせて、支払い済み・結果なしの石垢（育成途中・未着手）を拾って実行を再開する
+        （石垢はエナジー5000到達まで日をまたぐ育成になるため、再起動で止めっぱなしにしない）。"""
         n = await asyncio.to_thread(self.psp2_creds.purge_unpaid)
         m = await asyncio.to_thread(self.psp2_creds.purge_done)
         if n or m:
             log.warning("free: プロスピ（新）の預かりを整理しました（未払い %d 件・結果 %d 件）", n, m)
+        from discord_free import psp2_engine
+        if not (psp2_engine.available() and psp2_mod.live_on()):
+            return   # 自動実行が無効な間は、オーナー作業待ちとして置く（勝手に再開しない）
+        try:
+            resumable = await asyncio.to_thread(self.psp2_creds.resumable_stone)
+        except Exception:  # noqa: BLE001
+            log.exception("free: psp2 resumable stone の取得に失敗")
+            return
+        for ref, cred in resumable:
+            if ref in self._psp2_tasks:
+                continue
+            self._psp2_tasks[ref] = asyncio.create_task(self.psp2_run_job(str(cred.get("order") or ""), ref))
+            log.warning("free: 石垢の育成を再開しました（ref %s）", ref)
 
     async def resume_watches(self) -> None:
         """起動時：すでに実行中のジョブ（再起動前から走っているもの・後から入金が分かったもの）にも
@@ -4753,10 +4768,22 @@ class FreeBot(discord.Client):
             if menu == "vroad":
                 r = await psp2_engine.run_vroad(ref, str(cred.get("trans_cd") or ""), str(cred.get("password") or ""), on_event)
             elif menu == "stone":
-                r = await psp2_engine.create_stone(ref, on_event)
+                saved = await asyncio.to_thread(self.psp2_creds.get_progress, ref)
+
+                def _save_progress(p: dict):   # エンジンのスレッドから呼ばれる（CredStore はスレッド安全）
+                    self.psp2_creds.set_progress(ref, p)
+
+                r = await psp2_engine.create_stone(ref, on_event, saved=saved, on_progress_save=_save_progress)
             else:
                 r = await psp2_engine.create_account(ref, on_event)
             if r.get("code") == "not_live":   # ゲートで止まった（手作業に回す。結果は入れない）
+                return
+            if menu == "stone" and not r.get("ok") and (r.get("pending") or r.get("stopped")):
+                # 石垢はエナジー5000以上になるまでお渡ししない。結果は入れず、育成経過から再開できる形で置く
+                if uid:
+                    await self.dm(uid, psp2_mod.growing_text(r))
+                await self.notify(f"🎌 **プロスピ代行（新） 石垢は育成中**：{psp2_mod.menu_label(menu)}{who}\n"
+                                  f"現在エナジー {r.get('energy')}／5000。再起動時に自動で再開します。")
                 return
             if r.get("ok"):
                 outcome = {"ok": True, "stats": r.get("stats") or {},

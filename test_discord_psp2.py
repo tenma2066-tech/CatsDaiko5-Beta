@@ -73,6 +73,16 @@ class MenusAndPrices(unittest.TestCase):
         with patch.dict(pricing.PRICES, {"psp2_stone": 1500}):
             self.assertIn("1,500円", psp2.menu_option("stone")[0])
 
+    def test_stone_menu_says_5000(self):
+        self.assertIn("5000", psp2.MENUS["stone"][2])          # 説明に育成目標（エナジー5000以上）が出る
+        self.assertIn("5000", psp2.panel_text())
+
+    def test_progress_text_stone_shows_energy(self):
+        p = {"matches": 10, "wins": 5, "losses": 4, "draws": 1, "gift_energy": 30,
+             "energy": 1234, "target": 5000}
+        self.assertIn("1234/5000", psp2.progress_text("stone", p))
+        self.assertNotIn("1234/5000", psp2.progress_text("vroad", p))   # 周回には出さない
+
     def test_live_gate_default_off(self):
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("PROSPI2_LIVE", None)
@@ -95,6 +105,26 @@ class CredStoreTest(unittest.TestCase):
         self.assertEqual(st.get("ref1")["outcome"]["trans_cd"], "wxyz9876")
         st.forget("ref1")
         self.assertIsNone(st.get("ref1"))
+
+    def test_progress_and_resumable_stone(self):
+        st = psp2.CredStore(None)
+        st.put("grow", U1, "stone")
+        st.mark_paid("grow", "ORDG")
+        st.set_progress("grow", {"login_id": "L9", "token": "T9", "device_unique_id": "dev9",
+                                 "trans_cd": "abcd1234", "trans_password": "pw123456", "energy": 1200})
+        p = st.get_progress("grow")
+        self.assertEqual(p["energy"], 1200)
+        self.assertEqual(p["login_id"], "L9")
+        # 再開対象：支払い済み・結果なしの石垢だけ
+        st.put("done", U1, "stone")
+        st.mark_paid("done", "ORDD")
+        st.set_outcome("done", {"ok": True})
+        st.put("unpaid", U1, "stone")
+        st.put("vroad", U1, "vroad", "abcd1234", "pw1234")
+        st.mark_paid("vroad", "ORDV")
+        refs = [ref for ref, _c in st.resumable_stone()]
+        self.assertEqual(refs, ["grow"])
+        self.assertIsNone(st.get_progress("done"))             # 経過が無いものは None
 
     def test_purges(self):
         st = psp2.CredStore(None)
@@ -288,6 +318,61 @@ class BotWiring(unittest.IsolatedAsyncioTestCase):
         with patch.object(E, "create_account", fake):
             await B.FreeBot.psp2_run_job(bot, "ORD4", "RF4")
         self.assertTrue(any("wxyz9876" in str(c.args[1]) for c in bot.dm.await_args_list if len(c.args) > 1))
+
+    async def test_run_job_stone_pending_is_not_completed(self):
+        """石垢はエナジー5000未達では完了にならない（結果を入れず、育成中DMだけ）。"""
+        from discord_free import psp2_engine as E
+        B, bot = self._bot()
+        bot.psp2_creds.put("RF7", U1, "stone")
+        bot.psp2_creds.mark_paid("RF7", "ORD7")
+        fake = AsyncMock(return_value={"ok": False, "pending": True, "energy": 1200,
+                                       "error": "エナジー5000にはまだ届きませんでした（現在 1200）。"})
+        with patch.object(E, "create_stone", fake):
+            await B.FreeBot.psp2_run_job(bot, "ORD7", "RF7")
+        self.assertIsNone(bot.psp2_creds.get("RF7")["outcome"])   # 結果（お渡し）にはなっていない
+        texts = [str(c.args[1]) for c in bot.dm.await_args_list if len(c.args) > 1]
+        self.assertTrue(any("育成中" in t and "1200" in t for t in texts))
+        self.assertFalse(any("wxyz" in t or "引き継ぎコード" in t for t in texts))   # 引き継ぎ情報は渡さない
+
+    async def test_run_job_stone_completes_at_target(self):
+        """石垢は目標到達で初めて完了し、最終エナジーつきで引き継ぎ情報を渡す。"""
+        from discord_free import psp2_engine as E
+        B, bot = self._bot()
+        bot.psp2_creds.put("RF8", U1, "stone")
+        bot.psp2_creds.mark_paid("RF8", "ORD8")
+        fake = AsyncMock(return_value={"ok": True, "trans_cd": "wxyz9876", "trans_password": "pw9999",
+                                       "energy": 5123, "stats": {"matches": 900, "wins": 500}})
+        with patch.object(E, "create_stone", fake):
+            await B.FreeBot.psp2_run_job(bot, "ORD8", "RF8")
+        oc = bot.psp2_creds.get("RF8")["outcome"]
+        self.assertTrue(oc["ok"])
+        self.assertEqual(oc["energy"], 5123)
+        texts = [str(c.args[1]) for c in bot.dm.await_args_list if len(c.args) > 1]
+        self.assertTrue(any("wxyz9876" in t and "5123" in t for t in texts))
+        # 保存済みの経過（saved）があれば、それを渡して続きから育てる形で呼ばれる
+        _args, kwargs = fake.await_args
+        self.assertIn("saved", kwargs)
+        self.assertIn("on_progress_save", kwargs)
+
+    async def test_tidy_resumes_unfinished_stone_only(self):
+        """起動時：支払い済み・結果なしの石垢だけを拾って再開する。"""
+        from discord_free import psp2_engine as E
+        B, bot = self._bot()
+        bot.psp2_run_job = AsyncMock()
+        st = bot.psp2_creds
+        st.put("RS1", U1, "stone")
+        st.mark_paid("RS1", "ORDS1")
+        st.set_progress("RS1", {"login_id": "L9", "energy": 1200})     # 育成途中
+        st.put("RS2", U1, "stone")
+        st.mark_paid("RS2", "ORDS2")
+        st.set_outcome("RS2", {"ok": True})                            # 完了済み → 拾わない
+        st.put("RS3", U1, "stone")                                     # 未払い → 拾わない
+        st.put("RS4", U1, "vroad", "abcd1234", "pw1234")
+        st.mark_paid("RS4", "ORDS4")                                   # 石垢以外 → 拾わない
+        with patch.object(E, "available", return_value=True), patch.object(psp2, "live_on", return_value=True):
+            await B.FreeBot.psp2_tidy(bot)
+            await asyncio.gather(*bot._psp2_tasks.values())
+        bot.psp2_run_job.assert_awaited_once_with("ORDS1", "RS1")
 
 
 if __name__ == "__main__":
