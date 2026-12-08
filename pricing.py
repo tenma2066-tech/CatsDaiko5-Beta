@@ -21,6 +21,10 @@ PRICES = {"chara": 50, "crash": 50, "ban_guarantee": 500, "clone": 100, "other":
           "boku_all_servants": 0, "boku_all_artifacts": 0, "boku_coin": 0, "boku_ruby": 0, "boku_relic": 0,
           "boku_god_ball": 0, "boku_all_materials": 0, "boku_skills": 0, "boku_vip": 0, "boku_player_lv": 0,
           "boku_ad_packs": 0, "boku_monthly": 0,
+          # プロセカ代行（新しい大メニュー。金額は未設定＝0円で追加し、管理パネルの料金変更（price_set）で決める。
+          # 設定されるまでは /api/proseka/order が注文を断る。既存キーの金額は変えていない）
+          "proseka_story_all": 0, "proseka_crystal_collect": 0, "proseka_live_clear_all": 0, "proseka_live_fc_all": 0,
+          "proseka_music_purchase_all": 0, "proseka_reward_collect": 0, "proseka_pool_check": 0, "proseka_new_account": 0,
           # チケット（クーポンコード式。全部門で使える）
           "ticket_once": 1000, "ticket_day": 500, "ticket_unlimited": 9800,
           # ソースコード購入（このお店の仕組み一式の zip）
@@ -46,6 +50,10 @@ PRICE_LABELS = {"chara": "キャラ指定（1体・1項目ごと）", "crash": "
                 "boku_god_ball": "ボク殺：神玉", "boku_all_materials": "ボク殺：全素材", "boku_skills": "ボク殺：全スキル",
                 "boku_vip": "ボク殺：VIP", "boku_player_lv": "ボク殺：基本攻撃力", "boku_ad_packs": "ボク殺：広告破壊パック",
                 "boku_monthly": "ボク殺：月額会員",
+                "proseka_story_all": "プロセカ：ストーリー完読", "proseka_crystal_collect": "プロセカ：クリスタル回収（報酬回収型）",
+                "proseka_live_clear_all": "プロセカ：全曲クリア", "proseka_live_fc_all": "プロセカ：全曲FC",
+                "proseka_music_purchase_all": "プロセカ：楽曲全購入", "proseka_reward_collect": "プロセカ：報酬一括回収",
+                "proseka_pool_check": "プロセカ：残りプール確認", "proseka_new_account": "プロセカ：新規アカウント作成",
                 "ticket_once": "チケット：1回なんでも無料", "ticket_day": "チケット：期間無料（1日・長いほど割安になる基準）",
                 "ticket_unlimited": "チケット：期間無料（無制限）",
                 "source_code": "ソースコード購入（一式・zip）"}
@@ -177,6 +185,18 @@ def compute_boku_amount(menus) -> tuple[int, list]:
     for key in boku.MENU_ORDER:
         if key in (menus or []):
             rows.append((f"ボク殺3：{boku.MENUS[key][1]}", 1, int(PRICES.get(boku.price_key(key), 0) or 0)))
+    return sum(n * p for _, n, p in rows), rows
+
+
+def compute_proseka_amount(menus) -> tuple[int, list]:
+    """プロセカ代行の金額を決める（サーバー側の正）。戻り値は (合計, 内訳)。
+    メニュー1件ごとに料金がかかる。料金は PRICES の proseka_*（未設定は0円）。
+    合計が0円の間は注文を受け付けない（/api/proseka/order 側で断る）。"""
+    from discord_free import proseka
+    rows = []
+    for key in proseka.MENU_ORDER:
+        if key in (menus or []):
+            rows.append((f"プロセカ：{proseka.MENUS[key][1]}", 1, int(PRICES.get(proseka.price_key(key), 0) or 0)))
     return sum(n * p for _, n, p in rows), rows
 
 

@@ -69,7 +69,7 @@ from pricing import (  # noqa: F401  料金の計算（pricing.py）。app.py �
     SUPPORT_COUPON_DAYS, SUPPORT_COUPON_PCT, SUPPORT_MAX, SUPPORT_MIN, TICKET_MAX_DAYS, TICKET_ONCE_DAYS, ticket_period_price,
     COUPON_DAYS, COUPON_MIN, CRASH_ITEMS, DB_OFFSET, EV_PREFIX, EVENT_BY_ID, EVENT_MAPS, EVENT_SELECTABLE, PRICE_LABELS, PRICES,
     PT_KEY, PT_MAX_MINUTES, PT_MIN_MINUTES, RESTART_KEY, _ALL_EVENT_MAPS, _event_ids, _legend_kinds, _load_event_maps,
-    _one_legend_tier, chara_units, compute_amount, compute_boku_amount, compute_puni_amount, compute_tsum_amount,
+    _one_legend_tier, chara_units, compute_amount, compute_boku_amount, compute_proseka_amount, compute_puni_amount, compute_tsum_amount,
 )
 
 APP_VERSION = "1.33"
@@ -4635,7 +4635,7 @@ def _qa_live(shop: str) -> dict:
 
 # ---------------------------------------------------------------- 10. チケット・支援BOX・ソースコード購入（docs/TICKETS.md）
 PRODUCT_LABELS = {"ticket_once": "1回なんでも無料チケット", "ticket_period": "期間無料チケット", "support": "支援BOX",
-                  "source": "ソースコード一式", "ai": "AIチャットの回数", "kuji": "TNくじ", "psp": "プロスピ代行", "psp_acct": "プロスピ初期アカウント", "promo": "有料宣伝", "vend": "自販機", "boku": "ボク殺3代行"}
+                  "source": "ソースコード一式", "ai": "AIチャットの回数", "kuji": "TNくじ", "psp": "プロスピ代行", "psp_acct": "プロスピ初期アカウント", "promo": "有料宣伝", "vend": "自販機", "boku": "ボク殺3代行", "proseka": "プロセカ代行"}
 
 
 def _period_label(days: int) -> str:
@@ -4686,7 +4686,7 @@ def _create_product_order(product: dict, amount: int, summary: str, admin_free: 
         breakdown = [{"label": summary, "count": 1, "unit": amount}]
         base_amount = amount
         # PayPay が使えないあいだの全品割引。支援BOXは金額をお客さんが決める（お礼の気持ち）ので割り引かない
-        off_pct = payments.paypay_off_pct() if product.get("type") not in ("support", "ai", "kuji", "psp", "psp_acct", "promo", "vend", "boku") else 0   # AI は値段を決めて案内している
+        off_pct = payments.paypay_off_pct() if product.get("type") not in ("support", "ai", "kuji", "psp", "psp_acct", "promo", "vend", "boku", "proseka") else 0   # AI は値段を決めて案内している
         if off_pct and amount > 0:
             discounted = amount * (100 - off_pct) // 100
             breakdown.append({"label": f"{payments.PAYPAY_OFF_LABEL}（{off_pct}%引き）", "count": 1, "unit": discounted - amount,
@@ -4746,6 +4746,16 @@ def _deliver_product(order: dict):
         result = {"product": "boku", "ref": p.get("ref"), "kind": p.get("kind"), "menus": list(p.get("menus") or [])}
         with _orders_lock:
             order.update(state="done", result=result, diag=f"ボク殺3受付 {time.strftime('%m/%d %H:%M')}")
+        try:
+            paypay_gateway.mark_used(order.get("link_code"))
+        except Exception:
+            _log_orders.exception("mark_used failed")
+        _persist_orders()
+        return jsonify(order=order_id, state="done", result=result)
+    if p["type"] == "proseka":   # プロセカ代行：発行するクーポンは無い。受け付けて「作業待ち」にするだけ（実行はボット側。引き継ぎ情報は入れない）
+        result = {"product": "proseka", "ref": p.get("ref"), "kind": p.get("kind"), "menus": list(p.get("menus") or [])}
+        with _orders_lock:
+            order.update(state="done", result=result, diag=f"プロセカ受付 {time.strftime('%m/%d %H:%M')}")
         try:
             paypay_gateway.mark_used(order.get("link_code"))
         except Exception:
@@ -5045,6 +5055,30 @@ def boku_order():
         return jsonify(error="ボク殺3の料金がまだ設定されていません。管理者にお問い合わせください。", code="price_unset"), 400
     label = f"{PRODUCT_LABELS['boku']}（{boku.menus_short(menus)}・{boku.KIND_LABELS[kind]}）"
     return _create_product_order({"type": "boku", "ref": ref, "kind": kind, "menus": menus},
+                                 amount, label, admin_free=_bot_admin_free(data))
+
+
+@app.post("/api/proseka/order")
+def proseka_order():
+    """プロセカ代行（Discord のボットから）。引き継ぎ情報は入れない（ref だけ）。金額はサーバー側の計算が正。
+    料金（PRICES の proseka_*）が未設定で合計0円の間は、注文を断る（タダで流れる事故防止）。
+    全曲FCは受付スイッチ（PROSEKA_FC_ON）が入るまで、ここでも断る（ボット側の確認と二重の守り）。"""
+    from discord_free import proseka
+    data = _json_body()
+    ref = str(data.get("ref") or "")
+    kind = str(data.get("kind") or "")
+    menus = [m for m in (data.get("menus") or []) if m in proseka.MENUS]
+    if kind not in proseka.KINDS or not menus or not re.fullmatch(r"[A-Za-z0-9_-]{6,64}", ref):
+        return jsonify(error="注文の内容が正しくありません。", code="bad_product"), 400
+    if "live_fc_all" in menus and not proseka.fc_enabled():
+        return jsonify(error="全曲FCは検証中のため、いまは受け付けていません。", code="fc_disabled"), 400
+    if (kind == "existing" and "new_account" in menus) or (kind == "new" and "new_account" not in menus):
+        return jsonify(error="注文の内容が正しくありません。", code="bad_product"), 400
+    amount, _rows = compute_proseka_amount(menus)
+    if amount <= 0 and not _bot_admin_free(data):
+        return jsonify(error="プロセカの料金がまだ設定されていません。管理者にお問い合わせください。", code="price_unset"), 400
+    label = f"{PRODUCT_LABELS['proseka']}（{proseka.menus_short(menus)}・{proseka.KIND_LABELS[kind]}）"
+    return _create_product_order({"type": "proseka", "ref": ref, "kind": kind, "menus": menus},
                                  amount, label, admin_free=_bot_admin_free(data))
 
 

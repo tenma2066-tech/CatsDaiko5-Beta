@@ -18,7 +18,7 @@ JST = ZoneInfo("Asia/Tokyo")
 SHOP_KEYS = {"にゃんこ代行": "nyanko", "ツムツム代行": "tsum", "ぷにぷに代行": "puni"}
 LABELS = {"nyanko": "🐱 にゃんこ", "tsum": "🟢 ツムツム", "puni": "👻 ぷにぷに", "ai": "🤖 AI相談",
           "psp": "⚾ プロスピ", "vend": "💻 ソスコ",   # psp・vend は 2026-12-06 から（プロスピ代行・リセマラ垢／ソースコード自販機）
-          "boku": "👹 ボク殺3"}                        # boku は 2026-12-08 から（ボク殺3代行）
+          "boku": "👹 ボク殺3", "proseka": "🎵 プロセカ"}                        # boku は 2026-12-08 から（ボク殺3代行）
 
 
 def stars(n: int) -> str:
@@ -138,7 +138,7 @@ def recent(limit: int = 5, shop: str | None = None) -> list[dict]:
 
 # パネルの「最近の感想」は部門ごとに数件ずつ出す。全部門まとめて新しい順だと、件数の多いにゃんこだけで埋まり、
 # ツムツム・ぷにぷにが出てこなかったため（2026-12-01）。感想が無い部門は飛ばす。
-RECENT_PER = {"nyanko": 2, "tsum": 2, "puni": 1, "ai": 1, "psp": 1, "vend": 1, "boku": 1}
+RECENT_PER = {"nyanko": 2, "tsum": 2, "puni": 1, "ai": 1, "psp": 1, "vend": 1, "boku": 1, "proseka": 1}
 
 
 def recent_mixed(per: dict | None = None) -> list[dict]:
