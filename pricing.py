@@ -21,6 +21,9 @@ PRICES = {"chara": 50, "crash": 50, "ban_guarantee": 500, "clone": 100, "other":
           "boku_all_servants": 0, "boku_all_artifacts": 0, "boku_coin": 0, "boku_ruby": 0, "boku_relic": 0,
           "boku_god_ball": 0, "boku_all_materials": 0, "boku_skills": 0, "boku_vip": 0, "boku_player_lv": 0,
           "boku_ad_packs": 0, "boku_monthly": 0,
+          # プロスピA新エンジン（psp2。5つ目の大メニュー。金額は未設定＝0円で追加し、管理パネルの料金変更（price_set）で決める。
+          # 設定されるまでは /api/psp2/order が注文を断る。既存キーの金額は変えていない）
+          "psp2_vroad": 0, "psp2_account": 0, "psp2_stone": 0,
           # チケット（クーポンコード式。全部門で使える）
           "ticket_once": 1000, "ticket_day": 500, "ticket_unlimited": 9800,
           # ソースコード購入（このお店の仕組み一式の zip）
@@ -46,6 +49,8 @@ PRICE_LABELS = {"chara": "キャラ指定（1体・1項目ごと）", "crash": "
                 "boku_god_ball": "ボク殺：神玉", "boku_all_materials": "ボク殺：全素材", "boku_skills": "ボク殺：全スキル",
                 "boku_vip": "ボク殺：VIP", "boku_player_lv": "ボク殺：基本攻撃力", "boku_ad_packs": "ボク殺：広告破壊パック",
                 "boku_monthly": "ボク殺：月額会員",
+                "psp2_vroad": "プロスピ（新）：Vロード周回", "psp2_account": "プロスピ（新）：アカウント作成",
+                "psp2_stone": "プロスピ（新）：石垢作成",
                 "ticket_once": "チケット：1回なんでも無料", "ticket_day": "チケット：期間無料（1日・長いほど割安になる基準）",
                 "ticket_unlimited": "チケット：期間無料（無制限）",
                 "source_code": "ソースコード購入（一式・zip）"}
@@ -178,6 +183,17 @@ def compute_boku_amount(menus) -> tuple[int, list]:
         if key in (menus or []):
             rows.append((f"ボク殺3：{boku.MENUS[key][1]}", 1, int(PRICES.get(boku.price_key(key), 0) or 0)))
     return sum(n * p for _, n, p in rows), rows
+
+
+def compute_psp2_amount(menu) -> tuple[int, list]:
+    """プロスピA新エンジン（psp2）代行の金額を決める（サーバー側の正）。戻り値は (合計, 内訳)。
+    注文は1件につき1メニュー。料金は PRICES の psp2_*（未設定は0円）。
+    合計が0円の間は注文を受け付けない（/api/psp2/order 側で断る）。"""
+    from discord_free import psp2
+    if menu not in psp2.MENUS:
+        return 0, []
+    price = int(PRICES.get(psp2.price_key(menu), 0) or 0)
+    return price, [(f"プロスピ（新）：{psp2.MENUS[menu][1]}", 1, price)]
 
 
 def compute_puni_amount(menus, qty=None) -> tuple[int, list]:

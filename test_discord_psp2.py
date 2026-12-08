@@ -1,0 +1,250 @@
+"""🎌 プロスピA新エンジン版（discord_free/psp2.py・psp2_engine.py・/api/psp2/order）のテスト。
+
+本物のゲームサーバーには接続しない：エンジン実行は psp2_engine を差し替えて確かめる。
+お店の注文まわりは /api/psp/order・/api/boku/order のテストと同じく本物で通す。
+"""
+import asyncio
+import os
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import app as A
+import paypay_gateway as G
+import pricing
+import site_config
+from discord_free import core, psp2
+
+U1, U2, OWNER = 111111111111111111, 222222222222222222, 333333333333333333
+
+
+class MenusAndPrices(unittest.TestCase):
+    def test_menus_are_the_three(self):
+        self.assertEqual(set(psp2.MENUS), {"vroad", "account", "stone"})
+        self.assertEqual(set(psp2.MENU_ORDER), set(psp2.MENUS))
+        self.assertEqual(len(psp2.MENU_ORDER), 3)
+        for m in psp2.MENU_ORDER:   # 料金キー・ラベルが揃っている
+            self.assertEqual(psp2.price_key(m), "psp2_" + m)
+            self.assertIn(psp2.price_key(m), pricing.PRICES)
+            self.assertIn(psp2.price_key(m), pricing.PRICE_LABELS)
+            self.assertEqual(pricing.PRICES[psp2.price_key(m)], 0)   # 統合時点では全て未設定（0円）
+
+    def test_check_order(self):
+        self.assertEqual(psp2.check_order("vroad", "abcd1234", "pw1234"), "")
+        self.assertIn("メニュー", psp2.check_order("xxx"))
+        self.assertIn("引き継ぎコード", psp2.check_order("vroad", "short", "pw1234"))
+        self.assertIn("引き継ぎコード", psp2.check_order("vroad", "abcd123!", "pw1234"))
+        self.assertIn("パスワード", psp2.check_order("vroad", "abcd1234", ""))
+        self.assertIn("パスワード", psp2.check_order("vroad", "abcd1234", "ab"))
+        # 作成系は引き継ぎ情報が要らない
+        self.assertEqual(psp2.check_order("account"), "")
+        self.assertEqual(psp2.check_order("stone"), "")
+
+    def test_amount_unset_is_zero_and_set_price_is_used(self):
+        for m in psp2.MENU_ORDER:
+            amount, rows = pricing.compute_psp2_amount(m)
+            self.assertEqual(amount, 0)
+            self.assertEqual(rows[0][2], 0)
+        self.assertEqual(pricing.compute_psp2_amount("xxx"), (0, []))
+        with patch.dict(pricing.PRICES, {"psp2_vroad": 800}):
+            amount, rows = pricing.compute_psp2_amount("vroad")
+            self.assertEqual(amount, 800)
+            self.assertEqual(rows, [("プロスピ（新）：Vロード周回", 1, 800)])
+
+    def test_price_group_has_psp2(self):
+        from discord_free import admin
+        self.assertEqual(admin.price_group("psp2_vroad"), "psp2")
+        self.assertIn("psp2", admin.PRICE_GROUPS)
+
+    def test_panel_and_options(self):
+        text = psp2.panel_text()
+        for m in psp2.MENU_ORDER:
+            self.assertIn(psp2.MENUS[m][1], text)
+            label, desc = psp2.menu_option(m)
+            self.assertIn("料金未設定", label)          # 未設定の間は値段を出さない
+            self.assertEqual(desc, psp2.MENUS[m][2])
+        with patch.dict(pricing.PRICES, {"psp2_stone": 1500}):
+            self.assertIn("1,500円", psp2.menu_option("stone")[0])
+
+    def test_live_gate_default_off(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PROSPI2_LIVE", None)
+            self.assertFalse(psp2.live_on())
+        with patch.dict(os.environ, {"PROSPI2_LIVE": "1"}):
+            self.assertTrue(psp2.live_on())
+
+
+class CredStoreTest(unittest.TestCase):
+    def test_memory_store_roundtrip_and_outcome(self):
+        st = psp2.CredStore(None)
+        st.put("ref1", U1, "vroad", "abcd1234", "pw1234")
+        c = st.get("ref1")
+        self.assertEqual((c["menu"], c["trans_cd"], c["paid"]), ("vroad", "abcd1234", False))
+        self.assertEqual(st.count(), 0)
+        st.mark_paid("ref1", "ORD1")
+        self.assertEqual(st.count(), 1)
+        self.assertEqual(st.get("ref1")["order"], "ORD1")
+        st.set_outcome("ref1", {"ok": True, "trans_cd": "wxyz9876", "trans_password": "pw9999"})
+        self.assertEqual(st.get("ref1")["outcome"]["trans_cd"], "wxyz9876")
+        st.forget("ref1")
+        self.assertIsNone(st.get("ref1"))
+
+    def test_purges(self):
+        st = psp2.CredStore(None)
+        st.put("old", U1, "account")
+        st._d["old"]["at"] = time.time() - psp2.UNPAID_KEEP - 1
+        self.assertEqual(st.purge_unpaid(), 1)
+        st.put("done", U1, "stone")
+        st.set_outcome("done", {"ok": True})
+        st._d["done"]["outcome_at"] = time.time() - psp2.DONE_KEEP - 1
+        self.assertEqual(st.purge_done(), 1)
+
+    def test_encrypted_roundtrip(self):
+        try:
+            import cryptography  # noqa: F401
+        except ImportError:
+            self.skipTest("cryptography が無い環境では暗号化の往復を飛ばす")
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "psp2.json")
+            st = psp2.CredStore(path)
+            st.put("ref2", U1, "stone")
+            st.set_outcome("ref2", {"ok": True, "trans_cd": "zzzz1111", "trans_password": "secretpw"})
+            with open(path, encoding="utf-8") as f:
+                raw = f.read()
+            self.assertNotIn("secretpw", raw)          # 平文では残らない
+            self.assertEqual(psp2.CredStore(path).get("ref2")["outcome"]["trans_password"], "secretpw")
+            self.assertEqual(os.stat(os.path.join(d, "psp2.key")).st_mode & 0o777, 0o600)
+
+
+class ThroughAppPsp2(unittest.TestCase):
+    """お店の /api/psp2/order を本物で通す（決済オン）。実行（ボット側）はここでは呼ばない。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.p = [patch.object(A, "PAYMENTS_ENABLED", True), patch.dict(A._jobs, {}, clear=True),
+                  patch.dict(A._orders, {}, clear=True), patch.dict(A._hits, {}, clear=True),
+                  patch.object(A, "_persist_orders"),
+                  patch.object(site_config, "REVIEWS_ENABLED", False),
+                  patch.object(G, "_LEDGER_FILE", Path(self.tmp.name) / "ledger.sqlite3"),
+                  patch.dict(os.environ, {"PAYPAY_DATA_DIR": self.tmp.name})]
+        for x in self.p:
+            x.start()
+        self.free = core.Free(A, core.DailyStore(os.path.join(self.tmp.name, "f.json")), {OWNER})
+
+    def tearDown(self):
+        for x in reversed(self.p):
+            x.stop()
+        self.tmp.cleanup()
+
+    def test_order_rejected_while_price_unset(self):
+        r = self.free.shop._call(U1, "post", "/api/psp2/order", {"menu": "vroad", "ref": "psp2test123"})
+        self.assertEqual(r[0], 400, r[1])
+        self.assertEqual(r[1].get("code"), "price_unset")      # 料金が未設定の間はタダで流れない
+        self.assertEqual(A._orders, {})
+
+    def test_order_and_delivery(self):
+        ref = "psp2test123"
+        with patch.dict(pricing.PRICES, {"psp2_vroad": 800}):
+            r = self.free.shop._call(U1, "post", "/api/psp2/order", {"menu": "vroad", "ref": ref})
+        self.assertEqual(r[0], 200, r[1])
+        self.assertEqual(r[1]["amount"], 800)                  # 金額はサーバー側の計算（PRICES）
+        o = A._orders[r[1]["order"]]
+        self.assertEqual(o["product"], {"type": "psp2", "ref": ref, "menu": "vroad"})
+        self.assertNotIn("password", repr(o))                  # 引き継ぎ情報は注文台帳に入れない
+        o["state"] = "paid"
+        with A.app.test_request_context():
+            A._start_paid_order(o)
+        self.assertEqual(o["state"], "done")
+        self.assertEqual(o["result"], {"product": "psp2", "ref": ref, "menu": "vroad"})
+
+    def test_bad_requests(self):
+        with patch.dict(pricing.PRICES, {"psp2_vroad": 800}):
+            base = {"menu": "vroad", "ref": "psp2test123"}
+            self.assertEqual(self.free.shop._call(U1, "post", "/api/psp2/order", {**base, "menu": "xxx"})[0], 400)
+            self.assertEqual(self.free.shop._call(U1, "post", "/api/psp2/order", {**base, "menu": ""})[0], 400)
+            self.assertEqual(self.free.shop._call(U1, "post", "/api/psp2/order", {**base, "ref": "bad ref!"})[0], 400)
+
+    def test_admin_free_even_while_price_unset(self):
+        """管理者タダ：料金が未設定でも、ボットからの admin_free は0円の支払い済み注文になる（psp と同じ）。"""
+        ref = "psp2free123"
+        r = self.free.shop._call(U1, "post", "/api/psp2/order", {"menu": "account", "ref": ref, "admin_free": True})
+        self.assertEqual(r[0], 200, r[1])
+        self.assertEqual((r[1]["amount"], r[1].get("admin_free")), (0, True))
+        o = A._orders[r[1]["order"]]
+        self.assertEqual((o["state"], o["amount"]), ("paid", 0))
+        with A.app.test_request_context():
+            A._start_paid_order(o)
+        self.assertEqual((o["state"], o["result"]["product"]), ("done", "psp2"))
+
+
+class BotWiring(unittest.IsolatedAsyncioTestCase):
+    """psp2_announce の自動実行ゲートと、psp2_run_job の結果の渡し方（エンジンは差し替え）。"""
+
+    def _bot(self):
+        from discord_free import bot as B
+        settings = {}
+        bot = SimpleNamespace(
+            settings=SimpleNamespace(get=lambda k, d=None: settings.get(k, d), set=lambda k, v: settings.__setitem__(k, v)),
+            _psp2_announced=set(), _psp2_tasks={}, dm=AsyncMock(return_value=True), notify=AsyncMock(),
+            cfg=SimpleNamespace(owners={OWNER}), give_customer_role=AsyncMock(),
+            optional_review_view=AsyncMock(return_value=None),
+            psp2_creds=psp2.CredStore(None))
+        bot.psp2_run_job = B.FreeBot.psp2_run_job.__get__(bot)
+        return B, bot
+
+    def setUp(self):
+        from discord_free import bot as B
+        self._note = patch.object(B.records, "note_item", lambda *a: None)   # 実績の台帳には書かない
+        self._note.start()
+
+    def tearDown(self):
+        self._note.stop()
+
+    async def test_announce_manual_when_not_live(self):
+        from discord_free import psp2_engine as E
+        B, bot = self._bot()
+        bot.psp2_creds.put("RF1", U1, "vroad", "abcd1234", "pw1234")
+        bot.psp2_run_job = AsyncMock()
+        with patch.object(E, "available", return_value=True), patch.object(psp2, "live_on", return_value=False):
+            await B.FreeBot.psp2_announce(bot, "ORD1", {"ref": "RF1", "menu": "vroad"}, U1)
+        bot.psp2_run_job.assert_not_called()                       # LIVE でなければ自動実行しない（作業待ち）
+        self.assertTrue(bot.psp2_creds.get("RF1")["paid"])         # 入金済みの印は付く
+        self.assertTrue(any("作業待ち" in str(c.args[0]) for c in bot.notify.await_args_list))
+
+    async def test_announce_autoruns_when_live(self):
+        from discord_free import psp2_engine as E
+        B, bot = self._bot()
+        bot.psp2_creds.put("RF2", U1, "account")
+        with patch.object(E, "available", return_value=True), patch.object(psp2, "live_on", return_value=True):
+            await B.FreeBot.psp2_announce(bot, "ORD2", {"ref": "RF2", "menu": "account"}, U1)
+            await asyncio.gather(*bot._psp2_tasks.values())        # ジョブが走り切るまで待つ（エンジンは未接続なので失敗で終わる）
+        self.assertIn("ORD2", bot._psp2_announced)
+
+    async def test_run_job_vroad_success(self):
+        from discord_free import psp2_engine as E
+        B, bot = self._bot()
+        bot.psp2_creds.put("RF3", U1, "vroad", "abcd1234", "pw1234")
+        bot.psp2_creds.mark_paid("RF3", "ORD3")
+        fake = AsyncMock(return_value={"ok": True, "stats": {"matches": 38, "wins": 30, "gift_energy": 40}})
+        with patch.object(E, "run_vroad", fake):
+            await B.FreeBot.psp2_run_job(bot, "ORD3", "RF3")
+        oc = bot.psp2_creds.get("RF3")["outcome"]
+        self.assertTrue(oc["ok"])
+        self.assertEqual(oc["stats"]["matches"], 38)
+        self.assertTrue(any("完了しました" in str(c.args[1]) for c in bot.dm.await_args_list if len(c.args) > 1))
+
+    async def test_run_job_account_hands_over_codes(self):
+        from discord_free import psp2_engine as E
+        B, bot = self._bot()
+        bot.psp2_creds.put("RF4", U1, "account")
+        fake = AsyncMock(return_value={"ok": True, "trans_cd": "wxyz9876", "trans_password": "pw9999", "energy": None})
+        with patch.object(E, "create_account", fake):
+            await B.FreeBot.psp2_run_job(bot, "ORD4", "RF4")
+        self.assertTrue(any("wxyz9876" in str(c.args[1]) for c in bot.dm.await_args_list if len(c.args) > 1))
+
+
+if __name__ == "__main__":
+    unittest.main()
