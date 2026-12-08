@@ -3,7 +3,9 @@
 旧 psp.py（手作業＋旧エンジン）とは別の、新エンジン（prospi_client）専用の受付。
 実行は discord_free/psp2_engine.py（エンジン本体はリポジトリ外 ~/catsdaiko-host/prospi-v2/）。
 
-- メニューは3つ：Vロード周回（お預かりした垢）／アカウント作成／石垢作成（作成→エナジー5000以上まで育成）。
+- メニューは3つ：Vロード周回（お預かりした垢）／アカウント作成／石垢作成（作成→目標エナジーまで育成）。
+  石垢の目標エナジーは注文時に 1000〜5000 で指定できる（未指定は既定5000）。目標は預かりレコードに保存し、
+  育成・進捗表示・再開のすべてでその値を使う。
 - 料金は pricing.PRICES の psp2_* キー（管理パネルの料金変更＝price_set で設定する）。
   コードには金額を書かない。未設定（0円）の間は /api/psp2/order が注文を断る（price_unset）。
 - 自動実行は PROSPI2_LIVE=1 のときだけ（橋渡し側でも同じゲート）。オフの間は
@@ -30,8 +32,35 @@ MENU_ORDER = ("vroad", "account", "stone")
 MENUS = {
     "vroad": ("🎌 Vロード周回", "Vロード周回", "引き継ぎコードをお預かりして、Vロードを自動で周回します（通常モード・試合間隔あり）"),
     "account": ("🆕 アカウント作成", "アカウント作成", "新しいアカウントを作ります（チュートリアル完了済み）。引き継ぎコード・パスワードをお渡しします"),
-    "stone": ("💎 石垢作成", "石垢作成", "新しいアカウントを作り、エナジー5000以上まで育成してお渡しします（日数がかかる場合があります）"),
+    "stone": ("💎 石垢作成", "石垢作成", "新しいアカウントを作り、目標エナジー（1000〜5000で指定できます）まで育成してお渡しします（日数がかかる場合があります）"),
 }
+
+# 石垢の目標エナジー：注文時にこの範囲で指定できる（未指定は既定＝上限の5000）
+STONE_TARGET_MIN = 1000
+STONE_TARGET_MAX = 5000
+STONE_TARGET_DEFAULT = 5000
+
+
+def parse_stone_target(text: str) -> tuple[int | None, str]:
+    """モーダルの入力（文字列）→ 目標エナジー。空欄は既定（5000）。問題があれば (None, 理由)。"""
+    s = str(text or "").strip()
+    if not s:
+        return STONE_TARGET_DEFAULT, ""
+    if not re.fullmatch(r"[0-9]+", s):
+        return None, f"目標エナジーは数字で入れてください（{STONE_TARGET_MIN}〜{STONE_TARGET_MAX}）。"
+    v = int(s)
+    if not STONE_TARGET_MIN <= v <= STONE_TARGET_MAX:
+        return None, f"目標エナジーは{STONE_TARGET_MIN}〜{STONE_TARGET_MAX}の間で指定してください。"
+    return v, ""
+
+
+def target_energy_of(cred: dict | None) -> int:
+    """預かりレコードから石垢の目標エナジーを出す（未指定・範囲外・旧レコードは既定5000）。"""
+    try:
+        v = int((cred or {}).get("target_energy") or 0)
+    except (TypeError, ValueError):
+        v = 0
+    return v if STONE_TARGET_MIN <= v <= STONE_TARGET_MAX else STONE_TARGET_DEFAULT
 
 
 def price_key(menu: str) -> str:
@@ -60,8 +89,9 @@ def menu_option(menu: str) -> tuple[str, str]:
     return f"{label}（{suffix}）", desc
 
 
-def check_order(menu: str, trans_cd: str = "", password: str = "") -> str:
-    """注文の中身を確かめる。問題があれば理由、なければ ""。料金の未設定は /api/psp2/order 側でも断る。"""
+def check_order(menu: str, trans_cd: str = "", password: str = "", target_energy: int | None = None) -> str:
+    """注文の中身を確かめる。問題があれば理由、なければ ""。料金の未設定は /api/psp2/order 側でも断る。
+    target_energy は石垢の目標（None＝未指定で、既定5000として扱う）。"""
     if menu not in MENUS:
         return "メニューを選んでください。"
     if menu == "vroad":
@@ -69,6 +99,9 @@ def check_order(menu: str, trans_cd: str = "", password: str = "") -> str:
             return "引き継ぎコードは英数字8文字です。ゲーム内で発行したコードを確認してください。"
         if not PASSWORD_RE.match(str(password or "").strip()):
             return "引き継ぎパスワードを確認してください。引き継ぎ設定で決めたパスワードを入れてください。"
+    if menu == "stone" and target_energy is not None:
+        if not isinstance(target_energy, int) or not STONE_TARGET_MIN <= target_energy <= STONE_TARGET_MAX:
+            return f"目標エナジーは{STONE_TARGET_MIN}〜{STONE_TARGET_MAX}の間で指定してください。"
     return ""
 
 
@@ -128,9 +161,11 @@ class CredStore:
             json.dump(self._d, f)
         os.replace(tmp, self.path)
 
-    def put(self, ref: str, uid: int, menu: str, trans_cd: str = "", password: str = "") -> None:
+    def put(self, ref: str, uid: int, menu: str, trans_cd: str = "", password: str = "",
+            target_energy: int | None = None) -> None:
         with self._lock:
             obj = {"uid": int(uid), "menu": menu, "trans_cd": str(trans_cd or ""), "password": str(password or ""),
+                   "target_energy": int(target_energy) if target_energy else 0,
                    "at": time.time(), "paid": False, "order": "", "outcome": None, "progress": None}
             self._d[ref] = self._enc(obj) if self._aes else obj
             self._save()
@@ -247,9 +282,9 @@ def panel_text() -> str:
             "**メニュー**\n"
             "・**🎌 Vロード周回**：引き継ぎコードをお預かりして、Vロードを自動で周回します\n"
             "・**🆕 アカウント作成**：チュートリアル完了済みの新しいアカウントを作ってお渡しします\n"
-            "・**💎 石垢作成**：新しいアカウントをエナジー5000以上まで育成してお渡しします（日数がかかる場合があります）\n"
+            "・**💎 石垢作成**：新しいアカウントを目標エナジー（1000〜5000の間で指定できます）まで育成してお渡しします（日数がかかる場合があります）\n"
             "\n"
-            "**買い方**：メニューを選ぶ → （周回は引き継ぎコード＋パスワードを入れる）→ お支払い。"
+            "**買い方**：メニューを選ぶ → （周回は引き継ぎコード＋パスワード、石垢は目標エナジーを入れる）→ お支払い。"
             "引き継ぎ情報は暗号化して預かり、管理者だけが扱います。\n"
             "-# ⚠️ 代行中は、ご本人はログインしないでください（引き継ぎが外れます）。サブ垢推奨。\n"
             "-# ⚠️ KONAMI規約の都合でBANの可能性があり、その場合の責任は負えません。")
@@ -263,21 +298,22 @@ def queued_text(menu: str) -> str:
 
 def progress_text(menu: str, progress: dict | None = None) -> str:
     """周回中の進捗（DM用・短く）。progress は橋渡しからの payload（matches/wins/losses/draws/gift_energy）。
-    石垢は energy/target が入ってくるので「エナジー 現在/5000」も出す。"""
+    石垢は energy/target が入ってくるので「エナジー 現在/目標」も出す。"""
     p = progress or {}
     text = (f"🔄 **プロスピ代行（新）：{menu_label(menu)}** を代行中です。"
             f"いま {p.get('matches', 0)}試合（勝ち {p.get('wins', 0)}・負け {p.get('losses', 0)}・引き分け {p.get('draws', 0)}）"
             f"・ギフトのエナジー +{p.get('gift_energy', 0)}。")
     if menu == "stone" and p.get("energy") is not None:
-        text += f"エナジー {p.get('energy')}/{p.get('target', 5000)}。"
+        text += f"エナジー {p.get('energy')}/{p.get('target') or STONE_TARGET_DEFAULT}。"
     return text + "終わったらまた連絡します。"
 
 
 def growing_text(res: dict | None = None) -> str:
     """石垢がまだ目標に届いていないとき（育成は保存済みで、再開される）。"""
     r = res or {}
+    target = r.get("target") or STONE_TARGET_DEFAULT
     cur = f"（現在エナジー {r.get('energy')}）" if r.get("energy") is not None else ""
-    return (f"💎 **石垢を育成中です**{cur}。エナジー5000以上になったらお渡しします。\n"
+    return (f"💎 **石垢を育成中です**{cur}。エナジー{target}以上になったらお渡しします。\n"
             "日数がかかる場合があります。進み具合はDMでお知らせします。")
 
 

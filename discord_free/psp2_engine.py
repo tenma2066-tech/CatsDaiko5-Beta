@@ -32,8 +32,10 @@ _jobs: dict[str, "_Job"] = {}   # ref → _Job（走っているもの。止め�
 FARM_MODE = "auto"
 FARM_WAIT_RANGE = (22, 70)
 
-# 石垢のお渡し条件：エナジーがこれ以上になるまで育成してから渡す
+# 石垢のお渡し条件：エナジーが目標以上になるまで育成してから渡す。
+# 目標は注文ごとに 1000〜5000 で指定できる（psp2.py の STONE_TARGET_*）。これは未指定のときの既定。
 STONE_TARGET_ENERGY = 5000
+STONE_TARGET_MIN = 1000
 
 # 進捗イベントの間隔（試合数）。farm のログ（"match N: result=R score=…"／"gifts: count=C energy=+E"）から拾う
 PROGRESS_EVERY = 5
@@ -232,13 +234,14 @@ def _save_progress(cb, payload: dict) -> None:
         log.exception("psp2 stone progress save failed")
 
 
-def _stone_sync(mod, job: _Job, saved: dict | None, save_cb, loop=None) -> dict:
-    """石垢（同期・スレッドで実行）。作成→ farm_until_energy（目標 STONE_TARGET_ENERGY）。
+def _stone_sync(mod, job: _Job, saved: dict | None, save_cb, loop=None, target: int = STONE_TARGET_ENERGY) -> dict:
+    """石垢（同期・スレッドで実行）。作成→ farm_until_energy（目標 target）。
 
     saved に資格情報があれば、アカウントは作り直さずログインして続きから育てる（再開）。
     作った直後とセッションごとに経過（資格情報・現在エナジー・集計）を save_cb へ渡す。
     目標に届いたときだけ ok=True。未達は pending=True（結果にせず、再開できる形で返す）。
-    進捗イベント（"progress"）の payload には energy と target を必ず含める。"""
+    進捗イベント（"progress"）の payload には energy と target を必ず含める。
+    戻り値にも target を入れる（DMの文言で使う）。"""
     saved = saved or {}
     creds = {k: saved.get(k) for k in
              ("login_id", "token", "device_unique_id", "trans_cd", "trans_password")}
@@ -261,7 +264,7 @@ def _stone_sync(mod, job: _Job, saved: dict | None, save_cb, loop=None) -> dict:
     emitted = 0   # 進捗を出した試合数
 
     def _emit_progress():
-        payload = {**stats, "energy": state["energy"], "target": STONE_TARGET_ENERGY}
+        payload = {**stats, "energy": state["energy"], "target": target}
         job.progress = dict(payload)
         if loop is not None:
             try:
@@ -300,20 +303,20 @@ def _stone_sync(mod, job: _Job, saved: dict | None, save_cb, loop=None) -> dict:
         _emit_progress()
 
     try:
-        out = mod.farm_until_energy(client, target_energy=STONE_TARGET_ENERGY,
+        out = mod.farm_until_energy(client, target_energy=target,
                                     on_progress=_session, log=_log)
     except _StopRequested:
         return {"ok": False, "stopped": True, "reason": job.stop_reason or "manual",
-                "energy": state["energy"],
+                "energy": state["energy"], "target": target,
                 "error": "止めました（試合の区切りで停止）。育成の経過は保存済みです。"}
     final = {k: int(out.get(k) or 0) for k in ("matches", "wins", "losses", "draws", "gift_energy")}
-    job.progress = {**final, "energy": out.get("energy"), "target": STONE_TARGET_ENERGY}
+    job.progress = {**final, "energy": out.get("energy"), "target": target}
     if out.get("reached"):
         return {"ok": True, "trans_cd": creds["trans_cd"], "trans_password": creds["trans_password"],
-                "energy": out.get("energy"), "stats": final, "sessions": out.get("sessions")}
-    return {"ok": False, "pending": True, "energy": out.get("energy"), "stats": final,
+                "energy": out.get("energy"), "target": target, "stats": final, "sessions": out.get("sessions")}
+    return {"ok": False, "pending": True, "energy": out.get("energy"), "target": target, "stats": final,
             "stopped_reason": out.get("stopped_reason") or "",
-            "error": f"エナジー{STONE_TARGET_ENERGY}にはまだ届きませんでした（現在 {out.get('energy')}）。育成の経過は保存済みです。"}
+            "error": f"エナジー{target}にはまだ届きませんでした（現在 {out.get('energy')}）。育成の経過は保存済みです。"}
 
 
 async def create_account(ref: str, on_event=None) -> dict:
@@ -336,13 +339,17 @@ async def create_account(ref: str, on_event=None) -> dict:
         job.running = False
 
 
-async def create_stone(ref: str, on_event=None, *, saved: dict | None = None, on_progress_save=None) -> dict:
-    """石垢作成（新規作成→エナジー5000以上まで育成→達成したら初めて完了）。
+async def create_stone(ref: str, on_event=None, *, saved: dict | None = None, on_progress_save=None,
+                       target_energy: int | None = None) -> dict:
+    """石垢作成（新規作成→目標エナジーまで育成→達成したら初めて完了）。
 
+    target_energy は注文で指定された目標（1000〜5000）。未指定・範囲外は既定5000。
     saved（預かりに保存済みの育成経過）に資格情報があれば、アカウントは作り直さず
     ログインして続きから育てる。on_progress_save は経過保存用の同期コールバック
     （エンジンのスレッドから呼ばれる）。目標未達の間は ok=False / pending=True で
     返し、結果（お渡し）にはしない。"""
+    target = target_energy if isinstance(target_energy, int) and STONE_TARGET_MIN <= target_energy <= STONE_TARGET_ENERGY \
+        else STONE_TARGET_ENERGY
     job, err = _gate(ref, "stone", on_event)
     if err is not None:
         return err
@@ -354,7 +361,7 @@ async def create_stone(ref: str, on_event=None, *, saved: dict | None = None, on
     await _emit(job, "started", {"kind": "stone"})
     try:
         loop = asyncio.get_running_loop()   # スレッド側から進捗イベントを戻すために渡す
-        return await asyncio.to_thread(_stone_sync, mod, job, saved, on_progress_save, loop)
+        return await asyncio.to_thread(_stone_sync, mod, job, saved, on_progress_save, loop, target)
     except Exception as exc:  # noqa: BLE001
         log.exception("psp2 create stone failed")
         return {"ok": False, "error": f"作成中にエラー（{type(exc).__name__}）。"}

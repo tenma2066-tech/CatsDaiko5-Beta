@@ -452,6 +452,8 @@ def psp2_cred_button(ref: str) -> discord.ui.Button:
             return await ia.response.send_message("情報が見つかりません（代行が終わって消したか、期限切れ）。", ephemeral=True)
         lines = [f"🔑 **引き継ぎ情報**（あなたにしか見えません）",
                  f"メニュー：{psp2_mod.menu_label(c.get('menu', ''))}"]
+        if c.get("menu") == "stone":
+            lines.append(f"目標エナジー：{psp2_mod.target_energy_of(c)}")
         if c.get("trans_cd"):
             lines.append(f"引き継ぎコード：`{c.get('trans_cd', '')}`\nパスワード：`{c.get('password', '')}`")
         oc = c.get("outcome") or {}
@@ -477,7 +479,8 @@ class Psp2MenuSelect(discord.ui.Select):
 
 
 class Psp2Panel(discord.ui.View):
-    """🎌 プロスピ代行（新エンジン版）のパネル。メニュー（プルダウン）→ 周回は引き継ぎ情報のモーダル、作成系はそのまま注文へ。"""
+    """🎌 プロスピ代行（新エンジン版）のパネル。メニュー（プルダウン）→ 周回は引き継ぎ情報のモーダル、
+    石垢は目標エナジーのモーダル、アカウント作成はそのまま注文へ。"""
 
     def __init__(self):
         super().__init__(timeout=None)
@@ -506,6 +509,31 @@ class Psp2Modal(discord.ui.Modal):
             await bot.psp2_create(ia, "vroad", code, pw)
         await check_inputs(interaction, "psp", rows, go,
                            lambda: Psp2Modal(bot, {"trans_cd": code, "password": pw}))
+
+
+class Psp2StoneModal(discord.ui.Modal):
+    """石垢作成の目標エナジー（1000〜5000・空欄なら既定5000）。目標は預かりレコードに保存する。"""
+
+    def __init__(self, bot: "FreeBot", prefill: dict | None = None):
+        super().__init__(title="プロスピ代行（新）：石垢作成")
+        self.bot = bot
+        pre = prefill or {}
+        self.target = discord.ui.TextInput(label="目標エナジー（1000〜5000・空欄なら5000）", required=False,
+                                           max_length=5, placeholder="5000",
+                                           default=pre.get("target") or None)
+        self.add_item(self.target)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        raw, bot = str(self.target.value or ""), self.bot
+        value, err = psp2_mod.parse_stone_target(raw)
+        if err:   # 範囲外・数字でないものは、注文を作らずに理由を返す
+            return await interaction.response.send_message(f"⚠️ {err}", ephemeral=True)
+        rows = [("目標エナジー", f"{value:,}", False)]
+
+        async def go(ia):
+            await bot.psp2_create(ia, "stone", "", "", value)
+        await check_inputs(interaction, "psp", rows, go,
+                           lambda: Psp2StoneModal(bot, {"target": raw}))
 
 
 # ================================================================ 👹 ボク殺3代行（くわしくは boku.py）
@@ -2744,16 +2772,8 @@ class FreeBot(discord.Client):
         if not self.settings.get("muse_on"):
             return
         t = getattr(self, "_muse_task", None)
-        if t is not None and not t.done():
+        if (t is not None and not t.done()) or time.time() - getattr(self, "_muse_at", 0.0) < self.MUSE_EVERY:
             return
-        if time.time() - getattr(self, "_muse_at", 0.0) < self.MUSE_EVERY:
-            # 2026-12-08：1分を待たずに、新しいお願いが push されていたらすぐ取り込む（見張りは20秒ごと）
-            from discord_free import musebridge as M
-            try:
-                if not (await asyncio.to_thread(M.ready) and await asyncio.to_thread(M.remote_changed)):
-                    return
-            except Exception:  # noqa: BLE001  確かめられなければ、いつもの1分ごとに任せる
-                return
         self._muse_at = time.time()
         self._muse_task = asyncio.create_task(self.muse_cycle())
 
@@ -3543,7 +3563,8 @@ class FreeBot(discord.Client):
     async def psp2_tidy(self) -> None:
         """起動時：払われなかった注文の引き継ぎ情報と、渡し終わった結果を消す（預かりっぱなしにしない）。
         あわせて、支払い済み・結果なしの石垢（育成途中・未着手）を拾って実行を再開する
-        （石垢はエナジー5000到達まで日をまたぐ育成になるため、再起動で止めっぱなしにしない）。"""
+        （石垢は目標エナジー到達まで日をまたぐ育成になるため、再起動で止めっぱなしにしない。
+        目標は預かりレコードに保存してあり、再開時もその値を使う）。"""
         n = await asyncio.to_thread(self.psp2_creds.purge_unpaid)
         m = await asyncio.to_thread(self.psp2_creds.purge_done)
         if n or m:
@@ -4680,12 +4701,15 @@ class FreeBot(discord.Client):
             return await interaction.response.send_message("メニューが見つかりません。", ephemeral=True)
         if menu == "vroad":   # 周回だけ引き継ぎ情報が要る
             return await interaction.response.send_modal(Psp2Modal(self))
+        if menu == "stone":   # 石垢は目標エナジーを入れる（1000〜5000・空欄は既定5000）
+            return await interaction.response.send_modal(Psp2StoneModal(self))
         await self.psp2_create(interaction, menu, "", "")
 
-    async def psp2_create(self, interaction: discord.Interaction, menu: str, trans_cd: str, password: str):
+    async def psp2_create(self, interaction: discord.Interaction, menu: str, trans_cd: str, password: str,
+                          target_energy: int | None = None):
         if not interaction.response.is_done():
             await interaction.response.defer(ephemeral=True, thinking=True)
-        err = psp2_mod.check_order(menu, trans_cd, password)
+        err = psp2_mod.check_order(menu, trans_cd, password, target_energy)
         if err:
             return await interaction.followup.send(f"⚠️ {err}", ephemeral=True)
         uid = interaction.user.id
@@ -4693,7 +4717,7 @@ class FreeBot(discord.Client):
             return await interaction.followup.send("いまはお支払いを受け付けていません。少し時間をおいてお試しください。", ephemeral=True)
         self.free.remember(uid)
         ref = "psp2" + secrets.token_urlsafe(12)
-        await asyncio.to_thread(self.psp2_creds.put, ref, uid, menu, trans_cd, password)
+        await asyncio.to_thread(self.psp2_creds.put, ref, uid, menu, trans_cd, password, target_energy)
         free = self.free.unlimited(uid)   # 管理者（オーナー）はタダ
         s, d, _r = await asyncio.to_thread(self.free.shop._call, uid, "post", "/api/psp2/order",
                                            {"menu": menu, "ref": ref, "admin_free": free})
@@ -4778,21 +4802,23 @@ class FreeBot(discord.Client):
                 r = await psp2_engine.run_vroad(ref, str(cred.get("trans_cd") or ""), str(cred.get("password") or ""), on_event)
             elif menu == "stone":
                 saved = await asyncio.to_thread(self.psp2_creds.get_progress, ref)
+                target = psp2_mod.target_energy_of(cred)   # 注文時に指定された目標（再開時も預かりから復元）
 
                 def _save_progress(p: dict):   # エンジンのスレッドから呼ばれる（CredStore はスレッド安全）
                     self.psp2_creds.set_progress(ref, p)
 
-                r = await psp2_engine.create_stone(ref, on_event, saved=saved, on_progress_save=_save_progress)
+                r = await psp2_engine.create_stone(ref, on_event, saved=saved, on_progress_save=_save_progress,
+                                                   target_energy=target)
             else:
                 r = await psp2_engine.create_account(ref, on_event)
             if r.get("code") == "not_live":   # ゲートで止まった（手作業に回す。結果は入れない）
                 return
             if menu == "stone" and not r.get("ok") and (r.get("pending") or r.get("stopped")):
-                # 石垢はエナジー5000以上になるまでお渡ししない。結果は入れず、育成経過から再開できる形で置く
+                # 石垢は目標エナジー以上になるまでお渡ししない。結果は入れず、育成経過から再開できる形で置く
                 if uid:
                     await self.dm(uid, psp2_mod.growing_text(r))
                 await self.notify(f"🎌 **プロスピ代行（新） 石垢は育成中**：{psp2_mod.menu_label(menu)}{who}\n"
-                                  f"現在エナジー {r.get('energy')}／5000。再起動時に自動で再開します。")
+                                  f"現在エナジー {r.get('energy')}／{r.get('target') or psp2_mod.target_energy_of(cred)}。再起動時に自動で再開します。")
                 return
             if r.get("ok"):
                 outcome = {"ok": True, "stats": r.get("stats") or {},
