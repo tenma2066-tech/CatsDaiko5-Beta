@@ -361,6 +361,9 @@ def _mask_email(value: str) -> str:
 FATAL_CODES = (202, 30)   # これが出たら打ち切る（データ異常など）
 VERSION_CODES = (20,)     # アプリのバージョンが古い（ゲーム更新後・APPVER更新待ち）
 TOKEN_CODES = (32,)       # token ズレ。再ログインで復帰を試みる
+# 何度やっても同じ結果になるステージの拒否。再試行せず、理由を添えてすぐ止める（2026-12-08）
+STAGE_CODES = {100: "このステージIDはゲームにありません（番号の打ち間違い・古いイベントの番号など）",
+               1303: "このステージのイベントは終了しています"}
 BATTLE_RETRY = 3          # 連続エラー時の再試行回数
 RETRY_WAIT = 4.0          # 再試行の間隔（秒）
 
@@ -608,6 +611,23 @@ def _create_level5_id(c_mod, player_name: str, log) -> dict:
             "client": client, "userId": uid}
 
 
+def login_error_text(exc: Exception) -> str:
+    """ログイン失敗を、お客さんが直せる形の文にする（2026-12-08。それまでは「RuntimeError」としか出なかった）。"""
+    t = str(exc)
+    name = type(exc).__name__
+    if "consent" in t or "メール/パス" in t:
+        return ("ログインできませんでした：メールアドレスかパスワードが違うようです。"
+                "レベルファイブIDのメールアドレス・パスワードを確かめて、注文し直してください。")
+    if "ログイン画面が出ない" in t:
+        return ("ログインできませんでした：メールアドレスの形が違うか、連携の画面を開けませんでした。"
+                "レベルファイブIDのメールアドレスか確かめて、少し時間をおいて注文し直してください。")
+    if isinstance(exc, (OSError, TimeoutError)) or any(k in name for k in ("Timeout", "Connection", "Proxy", "SSL")):
+        return ("ログインできませんでした：ゲームのサーバーにつながりませんでした（こちら側の通信の問題）。"
+                "少し時間をおいて注文し直してください。続くときは管理者にお問い合わせください。")
+    return (f"ログインできませんでした（{name}）。"
+            "メールアドレスとパスワードをご確認ください。")
+
+
 def _login(c_mod, email: str, password: str, log):
     """メールアドレスでログインして、ログイン済みの Client を返す。失敗は RuntimeError。
     ログインはログイン用プロキシ（秘匿）、以後のゲームAPIは _game_api_proxy() の出口へ移す。"""
@@ -654,6 +674,10 @@ def _battle_once(c_mod, client, stage_id: int, log) -> None:
         text = ""
         if isinstance(js, dict):
             text = f"{js.get('dialogTitle') or ''} {js.get('dialogMsg') or ''}"
+        if code in STAGE_CODES:
+            msg = " ".join(text.split()) or STAGE_CODES[code]
+            raise RuntimeError(f"ステージ {stage_id} は遊べません：{msg}（rc={code}）。"
+                               "いま開催中のイベントか、通常マップのステージIDを入れて、注文し直してください。")
         if "ひとだま" in text:
             log("ひとだまが不足したので補充します…")
             try:
@@ -951,8 +975,8 @@ def run_order(mode: str, login_id: str, password: str,
     try:
         client = _login(c_mod, login_id, password, log)
     except Exception as exc:  # noqa: BLE001
-        out["error"] = (f"ログインできませんでした（{type(exc).__name__}）。"
-                        "メールアドレスとパスワードをご確認ください。")
+        log(f"ログイン失敗：{type(exc).__name__}: {str(exc)[:160]}")
+        out["error"] = login_error_text(exc)
         return out
 
     _note_coin_gacha(client, log)   # ログインの外で（ここで何が起きても、ログイン失敗にはしない）

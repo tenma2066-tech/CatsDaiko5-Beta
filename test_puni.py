@@ -367,6 +367,30 @@ class BattleCodes(unittest.TestCase):
         client.buy_hitodama.assert_called_once()
 
 
+    def test_stage_codes_stop_at_once_with_game_message(self):
+        """rc=1303（イベント終了）・rc=100（無いステージ）は再試行せず、ゲームの案内を添えて止める（2026-12-08）。"""
+        c = mock.MagicMock()
+        client = mock.MagicMock()
+        client.battle.return_value = (1303, {"dialogMsg": "イベントは終了しました。\nつうじょうマップに移動します。"})
+        with self.assertRaises(RuntimeError) as cm:
+            puni_service._battle_once(c, client, 29704006, lambda _t: None)
+        self.assertIn("イベントは終了しました", str(cm.exception))
+        self.assertEqual(client.battle.call_count, 1)
+        client.battle.reset_mock()
+        client.battle.return_value = (100, {})
+        with self.assertRaises(RuntimeError) as cm:
+            puni_service._battle_once(c, client, 11111111, lambda _t: None)
+        self.assertIn("ゲームにありません", str(cm.exception))
+        self.assertEqual(client.battle.call_count, 1)
+
+    def test_login_error_text(self):
+        t = puni_service.login_error_text
+        self.assertIn("パスワードが違う", t(RuntimeError("consent画面が出ない(メール/パスが違う?)")))
+        self.assertIn("つながりませんでした", t(ConnectionError("x")))
+        self.assertIn("つながりませんでした", t(TimeoutError()))
+        self.assertIn("ValueError", t(ValueError("x")))
+
+
 class NewMenus(unittest.TestCase):
     """追加メニュー（通常ガチャ・ミッション・プレゼント・最強編成・レベル解放）の実行分岐。"""
 
