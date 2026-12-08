@@ -46,8 +46,45 @@ def _keep(path: Path) -> bool:
     return True
 
 
-def build_archive(root: Path | None = None, env_file: Path | None = None) -> bytes:
+XBOT_SNAP_MAX = 1_500_000   # 圧縮前の上限（圧縮すると1/5ほど）。大きすぎるときは入れない（ほかのデータのバックアップを止めないため）
+
+
+def _xbot_db() -> Path:
+    return Path(os.environ.get("XBOT_MAC_DATA") or (Path.home() / "catsdaiko-host" / "xbot" / "data")) / "xbot.sqlite3"
+
+
+def _xbot_snapshot(db: Path | None = None) -> bytes | None:
+    """X自動化のデータベースを、動いている最中でも壊れない形で写す（sqlite の backup）。
+    写したあと、たまる一方の記録（events・スクショの記録）は消して小さくする。失敗したら入れない（None）。"""
+    import sqlite3
+    import tempfile
+    db = db or _xbot_db()
+    if not db.is_file():
+        return None
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "x.sqlite3"
+            src = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+            dst = sqlite3.connect(out)
+            try:
+                src.backup(dst)
+                if dst.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'").fetchone():
+                    dst.execute("DELETE FROM events")
+                dst.commit()
+                dst.execute("VACUUM")
+            finally:
+                src.close()
+                dst.close()
+            raw = out.read_bytes()
+        return raw if len(raw) <= XBOT_SNAP_MAX else None
+    except Exception:
+        return None
+
+
+def build_archive(root: Path | None = None, env_file: Path | None = None, xbot_db: Path | None = None) -> bytes:
     """データ（作り直せないもの）と設定ファイルを tar.gz にまとめる。"""
+    if xbot_db is None and root is None:   # 本番の呼び出しだけ X のデータも入れる（テストで場所を渡したときは渡したものだけ）
+        xbot_db = _xbot_db()
     root = root or _data_root()
     env_file = env_file or ENV_FILE
     buf = io.BytesIO()
@@ -59,6 +96,11 @@ def build_archive(root: Path | None = None, env_file: Path | None = None) -> byt
             for p in sorted(base.rglob("*")):
                 if p.is_file() and _keep(p.relative_to(root)):
                     tar.add(p, arcname=f"data/{p.relative_to(root)}")
+        snap = _xbot_snapshot(xbot_db) if xbot_db else None   # X自動化の予約・ルール・返信済みの記録（2026-12-08。それまでバックアップに入っていなかった）
+        if snap:
+            info = tarfile.TarInfo("xbot/xbot.sqlite3")
+            info.size, info.mtime = len(snap), int(time.time())
+            tar.addfile(info, io.BytesIO(snap))
         if env_file.exists():
             tar.add(env_file, arcname="catsdaiko5.env")
         meta = json.dumps({"made_at": time.time(), "host": os.uname().nodename}).encode()

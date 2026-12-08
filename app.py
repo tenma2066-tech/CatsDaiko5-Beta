@@ -5040,7 +5040,8 @@ def boku_order():
     if kind not in boku.KINDS or not menus or not re.fullmatch(r"[A-Za-z0-9_-]{6,64}", ref):
         return jsonify(error="注文の内容が正しくありません。", code="bad_product"), 400
     amount, _rows = compute_boku_amount(menus)
-    if amount <= 0 and not _bot_admin_free(data):
+    # 1つでも0円（未設定）のメニューが混ざっていたら断る（ほかのメニューの料金だけで0円のメニューが通らないように）
+    if (amount <= 0 or any(p <= 0 for _, _, p in _rows)) and not _bot_admin_free(data):
         return jsonify(error="ボク殺3の料金がまだ設定されていません。管理者にお問い合わせください。", code="price_unset"), 400
     label = f"{PRODUCT_LABELS['boku']}（{boku.menus_short(menus)}・{boku.KIND_LABELS[kind]}）"
     return _create_product_order({"type": "boku", "ref": ref, "kind": kind, "menus": menus},

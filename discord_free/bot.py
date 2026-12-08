@@ -1278,7 +1278,7 @@ class LoginModal(discord.ui.Modal):
         if lap:   # ぷにぷにの周回：ステージIDと回数
             low, high = puni_service.value_limits(lap)
             unit = puni_service.MENUS[lap]["unit"]
-            self.stage = discord.ui.TextInput(label="ステージID（7〜8桁の数字。例 29704006）", max_length=12)
+            self.stage = discord.ui.TextInput(label="ステージID（7〜8桁の数字。ゲーム内・攻略サイトで調べた番号）", max_length=12)
             self.count = discord.ui.TextInput(
                 label=f"{'周回する回数' if lap == 'puni_farm' else '回す時間'}（{low}〜{high}{unit}）"
                       + ("・10周ごとの料金" if lap == "puni_farm" else "・1時間ごとの料金"), max_length=4)

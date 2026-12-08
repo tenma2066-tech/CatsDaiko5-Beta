@@ -365,7 +365,10 @@ def puni_lap_menu(menus) -> tuple[str | None, str]:
 def parse_stage(raw: str) -> tuple[int | None, str]:
     """ステージID（7〜8桁の数字。全角・空白はよい）。"""
     import puni_service
-    return parse_value(raw, puni_service.STAGE_ID_MIN, puni_service.STAGE_ID_MAX)
+    v, err = parse_value(raw, puni_service.STAGE_ID_MIN, puni_service.STAGE_ID_MAX)
+    if v is not None and len(set(str(v))) == 1:   # 11111111 など同じ数字だけ＝ためしに入れた値（2026-12-08 に失敗が続いた）
+        return None, "同じ数字が並んでいます。ゲーム内や攻略サイトで、遊びたいステージのIDを調べて入れてください。"
+    return v, err
 
 
 def puni_needs_login(menus) -> bool:

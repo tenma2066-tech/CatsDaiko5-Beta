@@ -6,7 +6,8 @@
 
 - いちばん新しいバックアップを VPS から取り出し、MAC_BACKUP_KEY で復号して --to のフォルダに展開する。
   そこに data/（paypay・tsum・puni）と catsdaiko5.env ができる。中身を確かめてから、元の場所に移す
-  （data/ → ~/catsdaiko-host/data、catsdaiko5.env → ~/.catsdaiko5.env・権限600）。
+  （data/ → ~/catsdaiko-host/data、catsdaiko5.env → ~/.catsdaiko5.env・権限600、
+  xbot/xbot.sqlite3 → ~/catsdaiko-host/xbot/data/（X自動化。常駐を止めてから置きかえる））。
 - 既にあるフォルダには書かない（上書き事故を防ぐ）。鍵が違うと復号できずに止まる（何も書かない）。
 """
 from __future__ import annotations

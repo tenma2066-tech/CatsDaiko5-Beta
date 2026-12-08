@@ -398,3 +398,67 @@ class BokuInstallAndBackup(unittest.TestCase):
         e = guide.embed(lambda k: SimpleNamespace(id=5, mention="<#5>") if k == "boku" else None)
         flow = next(f.value for f in e.fields if f.name.startswith("②"))
         self.assertIn("👹 <#5>", flow)
+
+
+class Improvements20261208(unittest.TestCase):
+    """2026-12-08 の手直し：0円のメニュー混じりを断る・古い控えを消す・X のデータをバックアップ・ステージIDの見本値。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_partial_unset_price_rejected(self):
+        A._orders.clear()
+        with patch.dict(os.environ, {"PAYPAY_DATA_DIR": self.tmp.name}), \
+                patch.dict(pricing.PRICES, {"boku_coin": 300, "boku_vip": 0}):
+            free = core.Free(A, core.DailyStore(os.path.join(self.tmp.name, "f.json")), {333})
+            r = free.shop._call(111, "post", "/api/boku/order",
+                                {"menus": ["coin", "vip"], "kind": "existing", "ref": "bokutest123456"})
+        self.assertEqual(r[0], 400, r[1])
+        self.assertEqual(r[1].get("code"), "price_unset")   # 300円のコインに0円のVIPをタダで付けられない
+        self.assertEqual(A._orders, {})
+
+    def test_prune_old_jobs(self):
+        from discord_free import boku_engine as E
+        st = E.JobStore(self.tmp.name)
+        old = st.create("daiko", 1, "coin")
+        os.utime(old, (time.time() - 40 * 86400,) * 2)
+        new = st.create("daiko", 2, "coin")          # 作るときに古いものを片づける
+        self.assertFalse(os.path.exists(old))
+        self.assertTrue(os.path.exists(new))
+        os.makedirs(os.path.join(self.tmp.name, "other"))
+        os.utime(os.path.join(self.tmp.name, "other"), (0, 0))
+        self.assertEqual(st.prune(), 0)               # job_ 以外は触らない
+        self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "other")))
+
+    def test_xbot_db_in_backup(self):
+        import io
+        import sqlite3
+        import tarfile
+
+        from discord_free import maclink as M
+        db = Path(self.tmp.name) / "xbot.sqlite3"
+        c = sqlite3.connect(db)
+        c.execute("CREATE TABLE posts (id INTEGER, text TEXT)")
+        c.execute("CREATE TABLE events (id INTEGER, msg TEXT)")
+        c.execute("INSERT INTO posts VALUES (1, 'よやく')")
+        c.execute("INSERT INTO events VALUES (1, 'log')")
+        c.commit()
+        c.close()
+        root = Path(self.tmp.name) / "data"
+        (root / "paypay").mkdir(parents=True)
+        raw = M.build_archive(root, Path(self.tmp.name) / "none.env", xbot_db=db)
+        tar = tarfile.open(fileobj=io.BytesIO(raw))
+        snap = Path(self.tmp.name) / "snap.sqlite3"
+        snap.write_bytes(tar.extractfile("xbot/xbot.sqlite3").read())
+        s = sqlite3.connect(snap)
+        self.assertEqual(s.execute("SELECT text FROM posts").fetchall(), [("よやく",)])   # 予約は残る
+        self.assertEqual(s.execute("SELECT COUNT(*) FROM events").fetchone()[0], 0)         # 記録は入れない（小さく）
+        s.close()
+        self.assertNotIn("xbot/xbot.sqlite3", tarfile.open(fileobj=io.BytesIO(M.build_archive(root, Path(self.tmp.name) / "none.env"))).getnames())
+
+    def test_stage_id_same_digits_rejected(self):
+        self.assertIsNone(core.parse_stage("11111111")[0])
+        self.assertEqual(core.parse_stage("29704006")[0], 29704006)

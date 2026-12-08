@@ -1057,7 +1057,30 @@ class JobStore:
     def __init__(self, base_dir: str):
         self.base_dir = base_dir
 
+    KEEP_DAYS = 30   # 元のセーブの控えを残す日数（2026-12-08。たまる一方にならないように）
+
+    def prune(self, now: float | None = None) -> int:
+        """KEEP_DAYS より古いジョブフォルダ（job_…）を消す。消した数を返す。失敗しても注文は止めない。"""
+        import shutil
+        import time as _t
+        limit = (now or _t.time()) - self.KEEP_DAYS * 86400
+        n = 0
+        try:
+            names = os.listdir(self.base_dir)
+        except OSError:
+            return 0
+        for name in names:
+            path = os.path.join(self.base_dir, name)
+            try:
+                if name.startswith("job_") and os.path.isdir(path) and os.path.getmtime(path) < limit:
+                    shutil.rmtree(path)
+                    n += 1
+            except OSError:
+                continue
+        return n
+
     def create(self, kind: str, user_id: int, menu: str = "") -> str:
+        self.prune()
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         path = os.path.join(self.base_dir, f"job_{stamp}_{user_id}")
         os.makedirs(path, exist_ok=True)
