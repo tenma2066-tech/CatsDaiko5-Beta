@@ -111,7 +111,7 @@ class DailyStore:
 
 ADMIN_KINDS = ("admin_orders", "admin_users", "admin_server", "admin_info", "admin_prices", "admin_paypay", "admin_psp",
                "admin_vend", "admin_emergency")   # 管理パネル（同じチャンネルにまとめて置く。足した種類は次の更新で自動で置かれる）
-PANEL_KINDS = GAMES + ("ticket", "admin", "status", "shop", "record", "verify", "qa", "news", "console", "ai", "kuji", "psp", "boku", "recruit", "invite",
+PANEL_KINDS = GAMES + ("ticket", "admin", "status", "shop", "record", "verify", "qa", "news", "console", "ai", "kuji", "psp", "boku", "proseka", "recruit", "invite",
                          "promo_mutual", "promo_paid", "promo_ticket", "intro", "market", "wanted", "vend", "xbot", "guide", "files", "muse") + ADMIN_KINDS   # "admin" は前の1枚（起動時に4枚へ置き換える）
 
 
@@ -646,6 +646,9 @@ def result_text(st: dict) -> str:
     if isinstance(res, dict) and res.get("product") == "boku":
         from . import boku as _boku
         parts.append(_boku.result_line(res))
+    if isinstance(res, dict) and res.get("product") == "proseka":
+        from . import proseka as _proseka
+        parts.append(_proseka.result_line(res))
     if isinstance(res, dict) and res.get("product") == "source":
         parts.append("📦 **ソースコード**：下の「📦 ダウンロード」から受け取れます（あなたにしか見えません）。")
     if isinstance(res, dict):

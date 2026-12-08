@@ -27,7 +27,7 @@ from discord import app_commands
 import puni_service
 import tsum_service
 import admin_ops
-from discord_free import admin, adminai, aichat, community, core, guide, invite, xpromo, kuji, mypage, ops, psp as psp_mod, boku as boku_mod, machealth, maclink, promo, qa, records, recruit, shell, subadmin, support, terms, vend, vpslink, watch
+from discord_free import admin, adminai, aichat, community, core, guide, invite, xpromo, kuji, mypage, ops, psp as psp_mod, boku as boku_mod, proseka as proseka_mod, machealth, maclink, promo, qa, records, recruit, shell, subadmin, support, terms, vend, vpslink, watch
 from discord_shop.bot import load_config
 
 log = logging.getLogger("discord_free")
@@ -211,11 +211,11 @@ class ReviewModal(discord.ui.Modal, title="感想を書く"):
                                                self.reveal, lookup=self.lookup)
 
 
-_SHOP_CODE = {"nyanko": "n", "tsum": "t", "puni": "p", "ai": "a", "psp": "b", "vend": "v", "boku": "k"}
+_SHOP_CODE = {"nyanko": "n", "tsum": "t", "puni": "p", "ai": "a", "psp": "b", "vend": "v", "boku": "k", "proseka": "s"}
 _CODE_SHOP = {v: k for k, v in _SHOP_CODE.items()}
 
 
-class ReviewButton(discord.ui.DynamicItem[discord.ui.Button], template=r"rv:(?P<m>[mn]):(?P<s>[ntpabvk]):(?P<id>[^:]{1,80})"):
+class ReviewButton(discord.ui.DynamicItem[discord.ui.Button], template=r"rv:(?P<m>[mn]):(?P<s>[ntpabvks]):(?P<id>[^:]{1,80})"):
     """感想ボタン。注文の番号をボタン自体に持たせるので、Bot の再起動や時間がたった後でも押せる
     （以前は1時間・再起動で無効になり「感想の欄が出ない」と言われた）。結果の文は持たせず、送信のときに注文から探す。"""
 
@@ -592,6 +592,198 @@ class BokuResultModal(discord.ui.Modal, title="ボク殺3：新規アカウン�
         if not boku_mod.USER_ID_RE.match(uid_s) or not boku_mod.PASSWORD_RE.match(pw):
             return await interaction.response.send_message("⚠️ ユーザーIDは9桁の数字、パスワードは8文字で入れてください。", ephemeral=True)
         await self.bot.boku_register_result(interaction, self.ref, uid_s, pw)
+
+
+# ================================================================ 🎵 プロセカ代行（くわしくは proseka.py）
+class ProsekaMenuSelect(discord.ui.Select):
+    """代行メニューのプルダウン（複数選択）。値段は料金の設定から出す。"""
+
+    def __init__(self):
+        options = [discord.SelectOption(label=proseka_mod.menu_option(key)[0][:100],
+                                        description=proseka_mod.menu_option(key)[1][:100], value=key)
+                   for key in proseka_mod.MENU_ORDER]
+        super().__init__(placeholder="▶️ メニューを選ぶ（複数OK）…", min_values=1, max_values=len(proseka_mod.MENU_ORDER),
+                         options=options, custom_id="proseka:menu")
+
+    async def callback(self, interaction: discord.Interaction):
+        await interaction.client.proseka_kind(interaction, list(self.values))
+
+
+class ProsekaPanel(discord.ui.View):
+    """🎵 プロセカ代行のパネル（置く用・常駐用で共通）。「🎮 注文する」→ メニュー選択へ。"""
+
+    def __init__(self):
+        super().__init__(timeout=None)
+        start = discord.ui.Button(label="🎮 注文する", style=discord.ButtonStyle.success, custom_id="proseka:start", row=0)
+        start.callback = self._start
+        self.add_item(start)
+        self.add_item(mypage_button(row=1))
+
+    @staticmethod
+    async def _start(interaction: discord.Interaction):
+        await interaction.client.proseka_begin(interaction)
+
+
+class ProsekaMenuView(discord.ui.View):
+    """メニュー選択（本人だけ・押して引き出す形）。"""
+
+    def __init__(self):
+        super().__init__(timeout=VIEW_TIMEOUT)
+        self.add_item(ProsekaMenuSelect())
+
+
+class ProsekaKindView(discord.ui.View):
+    """アカウントの種類（既存＝引き継ぎID・パスワードを入れる／新規作成）。"""
+
+    def __init__(self, bot: "FreeBot", menus: list):
+        super().__init__(timeout=VIEW_TIMEOUT)
+        self.bot, self.menus = bot, menus
+        b1 = discord.ui.Button(label="🔑 既存アカウントで", style=discord.ButtonStyle.primary)
+        b1.callback = self._existing
+        self.add_item(b1)
+        b2 = discord.ui.Button(label="🆕 新規アカウントで", style=discord.ButtonStyle.success)
+        b2.callback = self._new
+        self.add_item(b2)
+
+    async def _existing(self, interaction: discord.Interaction):
+        await interaction.response.send_modal(ProsekaModal(self.bot, self.menus))
+
+    async def _new(self, interaction: discord.Interaction):
+        await self.bot.proseka_create(interaction, self.menus, "new", "", "")
+
+
+class ProsekaModal(discord.ui.Modal):
+    """既存アカウントの引き継ぎID・パスワード。中身は暗号化して預かる。
+    引き継ぎIDは発行後24時間で失効するので、注文直前の発行を案内する。"""
+
+    def __init__(self, bot: "FreeBot", menus: list, prefill: dict | None = None):
+        super().__init__(title="プロセカ：引き継ぎ情報")
+        self.bot, self.menus = bot, menus
+        pre = prefill or {}
+        self.inherit_id = discord.ui.TextInput(label="引き継ぎID（注文直前に発行したもの）", min_length=4, max_length=32,
+                                               default=pre.get("inherit_id") or None)
+        self.password = discord.ui.TextInput(label="引き継ぎパスワード", min_length=4, max_length=32,
+                                             default=pre.get("password") or None)
+        self.add_item(self.inherit_id)
+        self.add_item(self.password)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        iid, pw, bot, menus = str(self.inherit_id.value).strip(), str(self.password.value).strip(), self.bot, self.menus
+        rows = [("引き継ぎID", iid, False), ("引き継ぎパスワード", pw, True)]
+
+        async def go(ia):
+            await bot.proseka_create(ia, menus, "existing", iid, pw)
+        await check_inputs(interaction, "proseka", rows, go,
+                           lambda: ProsekaModal(bot, menus, {"inherit_id": iid, "password": pw}))
+
+
+def proseka_cred_text(c: dict) -> str:
+    """管理者だけ：預かった引き継ぎ情報・結果の文。"""
+    lines = [f"種類：{proseka_mod.KIND_LABELS.get(c.get('kind'), '')}／メニュー：{proseka_mod.menus_label(c.get('menus') or [])}"]
+    if c.get("kind") == "existing":
+        lines.append(f"引き継ぎID：`{c.get('inherit_id', '')}`\nパスワード：`{c.get('password', '')}`")
+        lines.append(proseka_mod.inherit_remaining_text(c))
+    o = c.get("outcome")
+    if o:
+        lines.append("結果：" + ("完了" if o.get("ok") else f"失敗（{o.get('status', '')}）")
+                     + (f"\n新しいユーザーID：`{o.get('user_id', '')}`"
+                        if o.get("ok") and c.get("kind") == "new" else ""))
+    return "🔑 **プロセカの引き継ぎ情報**（あなたにしか見えません）\n" + "\n".join(lines)
+
+
+def proseka_cred_button(ref: str) -> discord.ui.Button:
+    """管理者だけ：預かった引き継ぎ情報を、本人にしか見えない形で出す。"""
+    b = discord.ui.Button(label="🔑 引き継ぎ情報を見る", style=discord.ButtonStyle.danger, custom_id=f"proseka:cred:{ref}")
+
+    async def cb(ia: discord.Interaction):
+        if ia.user.id not in ia.client.cfg.owners:
+            return await ia.response.send_message(DENIED, ephemeral=True)
+        c = await asyncio.to_thread(ia.client.proseka_creds.get, ref)
+        if not c:
+            return await ia.response.send_message("情報が見つかりません（終わって消したか、期限切れ）。", ephemeral=True)
+        await ia.response.send_message(proseka_cred_text(c), ephemeral=True)
+    b.callback = cb
+    return b
+
+
+def proseka_owner_view(bot: "FreeBot", ref: str, cred: dict) -> discord.ui.View:
+    """管理者への作業待ちの見せ方：引き継ぎ情報ボタン＋状態に応じた操作ボタン
+    （手作業の完了/結果登録、CAPTCHA時のWAFトークン入力と再開）。"""
+    v = discord.ui.View(timeout=None)
+    v.add_item(proseka_cred_button(ref))
+    outcome = cred.get("outcome") or {}
+    if outcome.get("status") == "needs_human":   # CAPTCHA で停止中：トークン入力→再開
+        waf = discord.ui.Button(label="🔑 WAFトークンを入れる", style=discord.ButtonStyle.primary)
+
+        async def waf_cb(ia: discord.Interaction):
+            if ia.user.id not in ia.client.cfg.owners:
+                return await ia.response.send_message(DENIED, ephemeral=True)
+            await ia.response.send_modal(ProsekaWafModal(bot, ref))
+        waf.callback = waf_cb
+        v.add_item(waf)
+        resume = discord.ui.Button(label="▶️ 再開する", style=discord.ButtonStyle.success)
+
+        async def resume_cb(ia: discord.Interaction):
+            if ia.user.id not in ia.client.cfg.owners:
+                return await ia.response.send_message(DENIED, ephemeral=True)
+            await bot.proseka_resume(ia, ref)
+        resume.callback = resume_cb
+        v.add_item(resume)
+    elif not cred.get("outcome"):
+        if cred.get("kind") == "new":
+            reg = discord.ui.Button(label="📝 結果を登録（新規のユーザーID）", style=discord.ButtonStyle.success)
+
+            async def reg_cb(ia: discord.Interaction):
+                if ia.user.id not in ia.client.cfg.owners:
+                    return await ia.response.send_message(DENIED, ephemeral=True)
+                await ia.response.send_modal(ProsekaResultModal(bot, ref))
+            reg.callback = reg_cb
+            v.add_item(reg)
+        else:
+            done = discord.ui.Button(label="✅ 完了にする（お客さんへDM）", style=discord.ButtonStyle.success)
+
+            async def done_cb(ia: discord.Interaction):
+                if ia.user.id not in ia.client.cfg.owners:
+                    return await ia.response.send_message(DENIED, ephemeral=True)
+                await bot.proseka_manual_done(ia, ref)
+            done.callback = done_cb
+            v.add_item(done)
+    return v
+
+
+class ProsekaWafModal(discord.ui.Modal, title="プロセカ：WAFトークンの入力"):
+    """人間がブラウザで解いた aws-waf-token を受け取る（管理者だけ）。
+    トークンはジョブ記録に保存せず、受け渡しファイル（権限600）にだけ置く。"""
+    token = discord.ui.TextInput(label="aws-waf-token（ブラウザで画像認証を解いたもの）",
+                                 style=discord.TextStyle.paragraph, max_length=4000)
+
+    def __init__(self, bot: "FreeBot", ref: str):
+        super().__init__()
+        self.bot, self.ref = bot, ref
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if interaction.user.id not in self.bot.cfg.owners:
+            return await interaction.response.send_message(DENIED, ephemeral=True)
+        await self.bot.proseka_waf_token(interaction, self.ref, str(self.token.value))
+
+
+class ProsekaResultModal(discord.ui.Modal, title="プロセカ：新規アカウントの結果を登録"):
+    """手作業で作った新規アカウントのユーザーIDを登録する（管理者だけ）。登録するとお客さんへ、感想ゲート経由で渡る。"""
+    new_id = discord.ui.TextInput(label="新しいユーザーID", min_length=4, max_length=32)
+    new_pw = discord.ui.TextInput(label="引き継ぎパスワード（設定した場合だけ）", required=False, max_length=32)
+
+    def __init__(self, bot: "FreeBot", ref: str):
+        super().__init__()
+        self.bot, self.ref = bot, ref
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if interaction.user.id not in self.bot.cfg.owners:
+            return await interaction.response.send_message(DENIED, ephemeral=True)
+        uid_s, pw = str(self.new_id.value).strip(), str(self.new_pw.value or "").strip()
+        if not proseka_mod.INHERIT_ID_RE.match(uid_s):
+            return await interaction.response.send_message("⚠️ ユーザーIDの形が正しくありません。", ephemeral=True)
+        await self.bot.proseka_register_result(interaction, self.ref, uid_s, pw)
+
 
 
 class KujiPanel(discord.ui.View):
@@ -2006,6 +2198,9 @@ class FreeBot(discord.Client):
         self.boku_creds = boku_mod.CredStore(os.path.join(base, "discord_free_boku.json") if base else None)   # ボク殺3の引き継ぎ情報・結果（暗号化）
         self._boku_announced: set[str] = set(self.settings.get("boku_announced") or [])   # ボク殺3の受付を二重に知らせない
         self._boku_tasks: dict[str, object] = {}   # ボク殺3の実行中ジョブ（ref → Task。二重起動しない）
+        self.proseka_creds = proseka_mod.CredStore(os.path.join(base, "discord_free_proseka.json") if base else None)   # プロセカの引き継ぎ情報・結果（暗号化）
+        self._proseka_announced: set[str] = set(self.settings.get("proseka_announced") or [])   # プロセカの受付を二重に知らせない
+        self._proseka_tasks: dict[str, object] = {}   # プロセカの実行中ジョブ（ref → Task。二重起動しない）
         self._ai_busy: set[int] = set()               # 返事を作っているスレッド
         self.wallet = mypage.Wallet(os.path.join(base, "discord_free_wallet.json") if base else None)   # 見つけたクーポン（👤 マイページ）
         self.invites = invite.Store(os.path.join(base, "discord_free_invite.json") if base else None)   # 🤝 招待キャンペーン
@@ -2056,6 +2251,7 @@ class FreeBot(discord.Client):
         self.add_view(KujiPanel())
         self.add_view(PspPanel())   # 周回メニュー（プルダウン）を再起動後も押せるように
         self.add_view(BokuPanel())   # ボク殺3の「🎮 注文する」を再起動後も押せるように
+        self.add_view(ProsekaPanel())   # プロセカの「🎮 注文する」を再起動後も押せるように
         self.add_view(recruit.RecruitPanel())
         self.add_view(invite.InvitePanel())
         for v in (promo.MutualPanel(), promo.PaidPanel(), promo.PromoTicketPanel(),   # 📣 相互宣伝の3つのパネル
@@ -2071,7 +2267,8 @@ class FreeBot(discord.Client):
         @self.tree.command(name="free-setup", description="無料代行パネルを、いまのチャンネルに置く（管理者だけ）")
         @app_commands.describe(game="このチャンネルで受け付けるゲーム")
         @app_commands.choices(game=[app_commands.Choice(name=core.GAME_LABELS[g], value=g) for g in core.GAMES]
-                              + [app_commands.Choice(name="👹 ボク殺3", value="boku")])
+                              + [app_commands.Choice(name="👹 ボク殺3", value="boku"),
+                                 app_commands.Choice(name="🎵 プロセカ", value="proseka")])
         async def free_setup(interaction: discord.Interaction, game: app_commands.Choice[str]):
             if interaction.user.id not in self.cfg.owners:
                 return await interaction.response.send_message(DENIED, ephemeral=True)
@@ -2079,6 +2276,8 @@ class FreeBot(discord.Client):
                 return await interaction.response.send_message("テキストチャンネルで実行してください。", ephemeral=True)
             if game.value == "boku":   # ボク殺3は /run 型ではない（product 注文）ので、専用パネルを置く
                 return await self.place_panel(interaction, "boku", "ボク殺3代行 のパネル")
+            if game.value == "proseka":   # プロセカは /run 型ではない（product 注文）ので、専用パネルを置く
+                return await self.place_panel(interaction, "proseka", "プロセカ代行 のパネル")
             await self.place_panel(interaction, game.value, core.GAME_LABELS[game.value] + " のパネル")
 
         @self.tree.command(name="ticket-setup", description="お問い合わせ（チケット作成）パネルを、いまのチャンネルに置く（管理者だけ）")
@@ -2193,6 +2392,13 @@ class FreeBot(discord.Client):
             if interaction.user.id not in self.cfg.owners:
                 return await interaction.response.send_message(DENIED, ephemeral=True)
             await self.place_panel(interaction, "boku", "ボク殺3代行パネル")
+        # プロセカは /setup の統合選択肢には入れない：選択肢が Discord の上限25に既に達しているため、
+        # 設置はこの専用コマンドだけ（2026-12-08 統合時。枠が空いたら SETUP_LABELS と setup_table へ足す）。
+        @self.tree.command(name="proseka-setup", description="プロセカ代行パネルを、いまのチャンネルに置く（管理者だけ）")
+        async def proseka_setup(interaction: discord.Interaction):
+            if interaction.user.id not in self.cfg.owners:
+                return await interaction.response.send_message(DENIED, ephemeral=True)
+            await self.place_panel(interaction, "proseka", "プロセカ代行パネル")
 
         @self.tree.command(name="recruit-setup", description="管理者募集のパネルを、いまのチャンネルに置く（管理者だけ）")
         async def recruit_setup(interaction: discord.Interaction):
@@ -2288,7 +2494,7 @@ class FreeBot(discord.Client):
         log.warning("discord free bot ready as %s（管理者 %d人）", self.user, len(self.cfg.owners))
         if not self._refreshed:
             self._refreshed = True
-            for step in (self.refresh_panels, self.news_split, self.after_restart, self.resume_watches, self.psp_tidy, self.boku_tidy, self.console_resume,
+            for step in (self.refresh_panels, self.news_split, self.after_restart, self.resume_watches, self.psp_tidy, self.boku_tidy, self.proseka_tidy, self.console_resume,
                          self.run_boot_ops,
                          self.open_bots_on_boot):   # ここで失敗しても、見張り・VPS との連絡は必ず始める
                 try:
@@ -3274,6 +3480,8 @@ class FreeBot(discord.Client):
                 await self.psp_announce(r["order"], res, int(r["user"]) if r.get("user") else None)
             if r.get("product") == "boku" and isinstance(res, dict):
                 await self.boku_deliver(r["order"], res, int(r["user"]) if r.get("user") else None)
+            if r.get("product") == "proseka" and isinstance(res, dict):
+                await self.proseka_deliver(r["order"], res, int(r["user"]) if r.get("user") else None)
             if r.get("product") == "psp_acct" and isinstance(res, dict):
                 await self.psp_acct_deliver(r["order"], res, int(r["user"]) if r.get("user") else None)
             if r.get("product") == "promo" and isinstance(res, dict):   # 有料宣伝：あとから入金が分かった
@@ -3810,6 +4018,8 @@ class FreeBot(discord.Client):
             return psp_mod.panel_text(), PspPanel()
         if kind == "boku":
             return boku_mod.panel_text(), BokuPanel()
+        if kind == "proseka":
+            return proseka_mod.panel_text(), ProsekaPanel()
         if kind == "recruit":
             return "", recruit.RecruitPanel()   # 中身は埋め込み（panel_embed）
         if kind == "invite":
@@ -4083,6 +4293,8 @@ class FreeBot(discord.Client):
             return await self.psp_announce(order_id, result, interaction.user.id, interaction)
         if result.get("product") == "boku":
             return await self.boku_deliver(order_id, result, interaction.user.id, interaction)
+        if result.get("product") == "proseka":
+            return await self.proseka_deliver(order_id, result, interaction.user.id, interaction)
         if result.get("product") == "psp_acct":
             return await self.psp_acct_deliver(order_id, result, interaction.user.id, interaction)
         if result.get("product") == "promo":
@@ -4626,6 +4838,265 @@ class FreeBot(discord.Client):
         n += await asyncio.to_thread(self.boku_creds.purge_done)
         if n:
             log.warning("free: ボク殺3の預かりを %d 件片づけました", n)
+
+    # ---- 📣 相互宣伝・有料宣伝（くわしくは promo.py）
+    PROMO_PENDING_MAX = 2   # 1人が同時に出せる「確認待ち」の申し込みの数（いたずらの連投よけ）
+
+    # ---- 🎵 プロセカ代行（くわしくは proseka.py。受付・支払い・引き継ぎ情報の預かり・ボット側実行）
+    def proseka_pending_review(self, uid: int) -> tuple[str, str] | None:
+        """プロセカの「2回目以降ゲート」：いちばん新しい完了済みプロセカ注文の感想がまだなら (key, 要約)。
+        プロセカは代行しても引き継ぎID・パスワードが変わらない前提（顧客が設定したものを使う）ため、
+        ボク殺3と同じく、既存垢に結果ゲートは付けず、前回の感想が無いと次の注文を受け付けない形にする
+        （DESIGN.md §4：実績ゲートは既存ゲームの records の扱いに合わせる。判断根拠は INTEGRATION_NOTES.md）。
+        管理者・REVIEW_GATE_DAYS より前の注文は対象外。全体ゲート（pending_review）は /run 型専用なので混ぜない。"""
+        if self.free.unlimited(uid):
+            return None
+        since = time.time() - REVIEW_GATE_DAYS * 86400
+        for r in self.free.recent_orders(uid, 20):
+            if r.get("product") != "proseka":
+                continue
+            if r.get("state") != "done":
+                continue   # いちばん新しい完了済みの1件だけを見る
+            if float(r.get("created") or 0) < since:
+                return None
+            key = "dc:" + r["order"]
+            return None if self.reviewed(key) else (key, str(r.get("summary") or ""))
+        return None
+
+    async def proseka_begin(self, interaction: discord.Interaction):
+        """パネルの「🎮 注文する」：ブロック確認→2回目ゲート→メニュー選択。"""
+        uid = interaction.user.id
+        if self.is_blocked(uid):
+            return await interaction.response.send_message(BLOCKED_MSG, ephemeral=True)
+        pend = await asyncio.to_thread(self.proseka_pending_review, uid)
+        if pend:
+            key, summary = pend
+            v = discord.ui.View(timeout=None)
+            v.add_item(review_button(key, "proseka", label="⭐ 前回の感想を書く"))
+            return await interaction.response.send_message(
+                f"⭐ **前回のプロセカのご注文の感想がまだです**（{summary[:50]}）\n"
+                "プロセカは、代行しても引き継ぎID・パスワードが変わらないため、結果ではなく次のご利用のときに確認しています。\n"
+                "感想を書いていただくと、次のご注文に進めます（星1〜5・20文字以上）。\n"
+                "書き終わったら、もう一度「🎮 注文する」を押してください。", view=v, ephemeral=True)
+        await interaction.response.send_message("🎵 **プロセカ代行** のメニューを選んでください（複数選べます）。\n"
+                                                "-# メニューの値段は1件分です。合計は確認の画面で出ます。\n"
+                                                "-# 💎 クリスタル回収は「報酬回収型」です（直接追加ではありません）。",
+                                                view=ProsekaMenuView(), ephemeral=True)
+
+    async def proseka_kind(self, interaction: discord.Interaction, menus: list):
+        """メニューを選んだあと：アカウントの種類を選ぶ。"""
+        if self.is_blocked(interaction.user.id):
+            return await interaction.response.send_message(BLOCKED_MSG, ephemeral=True)
+        picked = [m for m in proseka_mod.MENU_ORDER if m in menus]
+        if not picked:
+            return await interaction.response.send_message("メニューを選んでください。", ephemeral=True)
+        if "live_fc_all" in picked and not proseka_mod.fc_enabled():
+            return await interaction.response.send_message("⚠️ 全曲FCは検証中のため、いまは受け付けていません。他のメニューを選んでください。", ephemeral=True)
+        await interaction.response.send_message(
+            f"🎵 **{proseka_mod.menus_label(picked)}**\nアカウントの種類を選んでください。\n"
+            "・🔑 既存アカウント：ゲーム内の「引き継ぎ」設定の引き継ぎID・パスワードを預けて代行します\n"
+            "・🆕 新規アカウント：新しいアカウントを作って、メニューを適用した状態でお渡しします\n"
+            "-# ⚠️ 引き継ぎIDは発行後24時間で失効します。既存アカウントの場合は、注文の直前に発行してください。",
+            view=ProsekaKindView(self, picked), ephemeral=True)
+
+    async def proseka_create(self, interaction: discord.Interaction, menus: list, kind: str, inherit_id: str, password: str):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        err = proseka_mod.check_order(menus, kind, inherit_id, password)
+        if err:
+            return await interaction.followup.send(f"⚠️ {err}", ephemeral=True)
+        uid = interaction.user.id
+        if not self.free.unlimited(uid) and not await asyncio.to_thread(self.free.pay_ready):   # 管理者タダは受付オフでも通す
+            return await interaction.followup.send("いまはお支払いを受け付けていません。少し時間をおいてお試しください。", ephemeral=True)
+        self.free.remember(uid)
+        ref = "proseka" + secrets.token_urlsafe(12)
+        await asyncio.to_thread(self.proseka_creds.put, ref, uid, kind, menus, inherit_id, password)
+        free = self.free.unlimited(uid)   # 管理者（オーナー）はタダ
+        s, d, _r = await asyncio.to_thread(self.free.shop._call, uid, "post", "/api/proseka/order",
+                                           {"menus": list(menus), "kind": kind, "ref": ref, "admin_free": free})
+        if s != 200 or not d.get("order"):
+            await asyncio.to_thread(self.proseka_creds.forget, ref)
+            return await interaction.followup.send(f"⚠️ {d.get('error') or '注文を作れませんでした。'}", ephemeral=True)
+        order = str(d["order"])
+        if d.get("admin_free"):   # 管理者タダ：支払いを飛ばして、入金時と同じ受け渡しをその場で走らせる
+            await interaction.followup.send("👑 管理者なので **無料** で受け付けます。", ephemeral=True)
+            kind2, job, msg, data = await asyncio.to_thread(self.free.retry, uid, order)
+            return await after_pay(self, interaction, order, 0, None, kind2, job, msg, data, "")
+        amount = int(d.get("amount") or 0)
+        await interaction.followup.send(
+            f"🎵 **プロセカ代行：{proseka_mod.menus_label(menus)}（{proseka_mod.KIND_LABELS[kind]}）**：**{amount:,}円**\n"
+            + pay_steps(self.free, amount, "引き継ぎ情報は暗号化して預かりました（管理者だけが扱います）。入金を確認でき次第、受け付けます。"),
+            ephemeral=True, view=PayView(self, order, amount))
+
+    async def proseka_deliver(self, order_id: str, res: dict, uid: int | None, interaction=None) -> None:
+        """プロセカの入金を確認したとき（同期の支払い・あとからの入金・状況の見直しの各経路から呼ぶ）。"""
+        ref = str(res.get("ref") or "")
+        kind = str(res.get("kind") or "existing")
+        menus = list(res.get("menus") or [])
+        cred = await asyncio.to_thread(self.proseka_creds.get, ref) if ref else None
+        outcome = (cred or {}).get("outcome")
+        if interaction is not None:   # 本人がその場で開いた：いまの状態を見せる（知らせはしない）
+            if kind == "new" and outcome and outcome.get("ok"):
+                head, v = await self.result_view(interaction.user.id, "dc:" + order_id, "proseka",
+                                                 proseka_mod.new_secret_text(outcome))
+                return await self._reply(interaction, head, ephemeral=True, view=v)
+            if outcome:
+                text = (proseka_mod.done_text(menus, outcome) if outcome.get("ok")
+                        else proseka_mod.failed_text(str(outcome.get("status") or "")) if kind == "existing"
+                        else proseka_mod.new_failed_text())
+                return await self._reply(interaction, text, ephemeral=True)
+            rv = await self.optional_review_view(interaction.user.id, "dc:" + order_id, "proseka") if kind == "existing" else None
+            return await self._reply(interaction, proseka_mod.queued_text(kind, menus), ephemeral=True,
+                                     **({"view": rv} if rv else {}))
+        if order_id in self._proseka_announced:
+            return
+        self._proseka_announced.add(order_id)
+        log_ = [x for x in (self.settings.get("proseka_announced") or []) if x != order_id] + [order_id]
+        self.settings.set("proseka_announced", log_[-1000:])
+        if ref:
+            await asyncio.to_thread(self.proseka_creds.mark_paid, ref, order_id)
+        await asyncio.to_thread(records.note_item, "dc:" + order_id,
+                                f"プロセカ代行（{proseka_mod.menus_short(menus)}・{proseka_mod.KIND_LABELS.get(kind, '')}）")
+        if uid:   # あとから入金が分かった → DM で受付を知らせる
+            await self.dm(uid, proseka_mod.queued_text(kind, menus))
+        auto = proseka_mod.engine_on()
+        extra = ("🤖 エンジン有効：自動で代行します。" if auto and proseka_mod.live_on()
+                 else "🧪 エンジン有効（ドライラン）：モックで実行して結果を返します。" if auto
+                 else "✋ オーナー作業待ち：手作業で代行してください。")
+        who = f"・<@{uid}>" if uid else ""
+        await self.notify(f"🎵 **プロセカ代行の入金**：{proseka_mod.menus_label(menus)}（{proseka_mod.KIND_LABELS.get(kind, '')}）{who}\n{extra}")
+        if cred:
+            v = proseka_owner_view(self, ref, cred)
+            for o in self.cfg.owners:
+                await self.dm(int(o), f"🎵 **プロセカ代行 作業待ち**：{proseka_mod.menus_label(menus)}（{proseka_mod.KIND_LABELS.get(kind, '')}）{who}\n{extra}",
+                              v)
+        if auto and ref and not outcome and ref not in self._proseka_tasks:
+            self._proseka_tasks[ref] = asyncio.create_task(self.proseka_run_job(order_id, ref))
+
+    async def proseka_run_job(self, order_id: str, ref: str) -> None:
+        """🎵 プロセカの実行（エンジン有効のとき・入金確認で自動で回す）。進み具合はお客さんに DM。
+        ゲームのサーバーと通信するのは proseka_engine の中だけ（PROSEKA_LIVE=1 のときだけ・テストでは差し替える）。"""
+        from discord_free import proseka_engine
+        try:
+            cred = await asyncio.to_thread(self.proseka_creds.get, ref)
+            if not cred or cred.get("outcome"):
+                return
+            uid = int(cred.get("uid") or 0)
+            kind = str(cred.get("kind") or "existing")
+            menus = list(cred.get("menus") or [])
+            who = f"・<@{uid}>" if uid else ""
+            if kind == "new":
+                r = await asyncio.to_thread(proseka_engine.run_new_job, menus)
+                if r.get("ok"):
+                    outcome = {"ok": True, "user_id": r.get("user_id"), "password": str(r.get("password") or ""),
+                               "inherit_setup_pending": bool(r.get("inherit_setup_pending")),
+                               "dry_run": bool(r.get("dry_run")), "menus": r.get("menus") or {}}
+                    await asyncio.to_thread(self.proseka_creds.set_outcome, ref, outcome)
+                    if uid:
+                        head, v = await self.result_view(uid, "dc:" + order_id, "proseka", proseka_mod.new_secret_text(outcome))
+                        await self.dm(uid, head, v)
+                    await self.notify(f"🎵 **プロセカ 新規作成が完了**：{proseka_mod.menus_label(menus)}{who}")
+                else:
+                    status = str(r.get("status") or "")
+                    await asyncio.to_thread(self.proseka_creds.set_outcome, ref,
+                                            {"ok": False, "status": status, "detail": str(r.get("detail") or ""),
+                                             "dry_run": bool(r.get("dry_run"))})
+                    if uid:
+                        await self.dm(uid, proseka_mod.failed_text(status) if status == proseka_engine.STATUS_NEEDS_HUMAN
+                                      else proseka_mod.new_failed_text(),
+                                      proseka_owner_view(self, ref, {**(cred or {}), "outcome": {"ok": False, "status": status}})
+                                      if status == proseka_engine.STATUS_NEEDS_HUMAN else None)
+                    await self.notify(f"⚠️ **プロセカ 新規作成に失敗/停止**：{proseka_mod.menus_label(menus)}{who}\n状態：{status}／{str(r.get('detail') or '')[:200]}")
+                return
+            r = await asyncio.to_thread(proseka_engine.run_existing_job,
+                                        str(cred.get("inherit_id") or ""), str(cred.get("password") or ""), menus)
+            status = str(r.get("status") or "")
+            if status == proseka_engine.STATUS_DONE:
+                outcome = {"ok": True, "status": status, "dry_run": bool(r.get("dry_run")),
+                           "menus": r.get("menus") or {}}
+                await asyncio.to_thread(self.proseka_creds.set_outcome, ref, outcome)
+                if uid:
+                    rv = await self.optional_review_view(uid, "dc:" + order_id, "proseka")
+                    await self.dm(uid, proseka_mod.done_text(menus, outcome), rv)
+                await self.notify(f"🎵 **プロセカ代行が完了**：{proseka_mod.menus_label(menus)}{who}")
+            else:
+                outcome = {"ok": False, "status": status, "detail": str(r.get("detail") or ""),
+                           "dry_run": bool(r.get("dry_run"))}
+                await asyncio.to_thread(self.proseka_creds.set_outcome, ref, outcome)
+                if uid:
+                    v = (proseka_owner_view(self, ref, {**(cred or {}), "outcome": outcome})
+                         if status == proseka_engine.STATUS_NEEDS_HUMAN else None)
+                    await self.dm(uid, proseka_mod.failed_text(status), v)
+                await self.notify(f"⚠️ **プロセカ代行に失敗/停止**：{proseka_mod.menus_label(menus)}{who}"
+                                  f"\n状態：{status}／{str(r.get('detail') or '')[:200]}")
+        except Exception:  # noqa: BLE001  エンジンの失敗でお店は落とさない
+            log.exception("free: proseka job failed (%s)", ref)
+        finally:
+            self._proseka_tasks.pop(ref, None)
+
+    async def proseka_waf_token(self, interaction: discord.Interaction, ref: str, token: str) -> None:
+        """人間が解いた aws-waf-token を受け渡しファイルに保存する（管理者だけ・値は記録に残さない）。"""
+        from discord_free import proseka_engine
+        await asyncio.to_thread(proseka_engine.save_waf_token, token)
+        await interaction.response.send_message(
+            "✅ WAFトークンを受け取りました（値は保存先ファイルにだけ置きました）。「▶️ 再開する」から続きを実行できます。",
+            ephemeral=True)
+        await self.notify("🎵 **プロセカ：WAFトークンが提出されました**（CAPTCHAで停止中のジョブを再開できます）")
+
+    async def proseka_resume(self, interaction: discord.Interaction, ref: str) -> None:
+        """CAPTCHA 停止中のジョブを再開する（管理者だけ）。結果を取り消して、実行を回し直す。"""
+        cred = await asyncio.to_thread(self.proseka_creds.get, ref)
+        if not cred:
+            return await interaction.response.send_message("情報が見つかりません。", ephemeral=True)
+        outcome = cred.get("outcome") or {}
+        if outcome.get("status") != "needs_human":
+            return await interaction.response.send_message("このジョブはCAPTCHA停止中ではありません。", ephemeral=True)
+        if not proseka_mod.engine_on():
+            return await interaction.response.send_message("エンジンがオフのため自動では再開できません（PROSEKA_ENGINE_ON=1 が必要）。", ephemeral=True)
+        await asyncio.to_thread(self.proseka_creds.clear_outcome, ref)
+        order = str(cred.get("order") or "")
+        await interaction.response.send_message("▶️ 再開しました。終わったらお客さんへDMします。", ephemeral=True)
+        if ref not in self._proseka_tasks:
+            self._proseka_tasks[ref] = asyncio.create_task(self.proseka_run_job(order, ref))
+
+    async def proseka_manual_done(self, interaction: discord.Interaction, ref: str) -> None:
+        """手作業で代行した既存アカウントを「完了」にする（管理者だけ・お客さんへ完了DM＋感想ボタン）。"""
+        cred = await asyncio.to_thread(self.proseka_creds.get, ref)
+        if not cred or cred.get("outcome"):
+            return await interaction.response.send_message("すでに結果が入っています。", ephemeral=True)
+        await asyncio.to_thread(self.proseka_creds.set_outcome, ref, {"ok": True, "status": "done", "manual": True})
+        uid = int(cred.get("uid") or 0)
+        order = str(cred.get("order") or "")
+        if uid and order:
+            rv = await self.optional_review_view(uid, "dc:" + order, "proseka")
+            await self.dm(uid, proseka_mod.done_text(list(cred.get("menus") or [])), rv)
+        await interaction.response.send_message("✅ 完了にしました（お客さんへDMしました）。", ephemeral=True)
+        await self.notify(f"🎵 **プロセカ代行が完了（手作業）**：{proseka_mod.menus_label(cred.get('menus') or [])}"
+                          + (f"・<@{uid}>" if uid else ""))
+
+    async def proseka_register_result(self, interaction: discord.Interaction, ref: str, user_id: str, password: str) -> None:
+        """手作業で作った新規アカウントの情報を登録する（管理者だけ）。お客さんへは感想ゲート経由で渡る。"""
+        cred = await asyncio.to_thread(self.proseka_creds.get, ref)
+        if not cred or cred.get("outcome"):
+            return await interaction.response.send_message("その受付は見つからないか、すでに結果が入っています。", ephemeral=True)
+        outcome = {"ok": True, "user_id": user_id, "password": password, "manual": True,
+                   "inherit_setup_pending": not password}
+        await asyncio.to_thread(self.proseka_creds.set_outcome, ref, outcome)
+        uid = int(cred.get("uid") or 0)
+        order = str(cred.get("order") or "")
+        if uid and order:
+            head, v = await self.result_view(uid, "dc:" + order, "proseka", proseka_mod.new_secret_text(outcome))
+            await self.dm(uid, head, v)
+        await interaction.response.send_message("✅ 結果を登録しました（お客さんへ、感想を書くと見られる形でDMしました）。", ephemeral=True)
+        await self.notify(f"🎵 **プロセカ 新規作成が完了（手作業）**：{proseka_mod.menus_label(cred.get('menus') or [])}"
+                          + (f"・<@{uid}>" if uid else ""))
+
+    async def proseka_tidy(self) -> None:
+        """起動時：払われなかった注文の引き継ぎ情報と、渡し終わって古い結果を消す（預かりっぱなしにしない）。"""
+        n = await asyncio.to_thread(self.proseka_creds.purge_unpaid)
+        n += await asyncio.to_thread(self.proseka_creds.purge_done)
+        if n:
+            log.warning("free: プロセカの預かりを %d 件片づけました", n)
+
 
     # ---- 📣 相互宣伝・有料宣伝（くわしくは promo.py）
     PROMO_PENDING_MAX = 2   # 1人が同時に出せる「確認待ち」の申し込みの数（いたずらの連投よけ）
@@ -5815,6 +6286,12 @@ class FreeBot(discord.Client):
             outcome = (cred or {}).get("outcome") or {}
             if outcome.get("ok") and outcome.get("user_id"):
                 return boku_mod.new_secret_text(outcome) + core.coupon_line(mo)
+            return None
+        if res.get("product") == "proseka":   # プロセカの新規作成：結果（新しいアカウント情報）は暗号化ストアから出す（台帳には無い）
+            cred = self.proseka_creds.get(str(res.get("ref") or ""))
+            outcome = (cred or {}).get("outcome") or {}
+            if outcome.get("ok") and outcome.get("user_id"):
+                return proseka_mod.new_secret_text(outcome) + core.coupon_line(mo)
             return None
         return core.result_text({"result": res}) + core.coupon_line(mo)
 
