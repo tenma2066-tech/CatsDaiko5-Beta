@@ -80,6 +80,15 @@ def pull() -> str:
     return out
 
 
+def remote_changed() -> bool:
+    """GitHub の muse-bridge に、まだ取り込んでいない新しいコミットがあるか（軽い確かめ：ls-remote だけ）。"""
+    code, out = _git("ls-remote", "origin", "HEAD", timeout=20)
+    if code or not out.strip():
+        return False
+    remote = out.split()[0]
+    return remote != _git("rev-parse", "HEAD")[1].strip()
+
+
 def commit_push(message: str) -> bool:
     """変わったものがあればコミットして push（ぶつかったら取り込み直して1回だけやり直す）。"""
     _git("add", "-A")

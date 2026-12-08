@@ -2743,8 +2743,16 @@ class FreeBot(discord.Client):
         if not self.settings.get("muse_on"):
             return
         t = getattr(self, "_muse_task", None)
-        if (t is not None and not t.done()) or time.time() - getattr(self, "_muse_at", 0.0) < self.MUSE_EVERY:
+        if t is not None and not t.done():
             return
+        if time.time() - getattr(self, "_muse_at", 0.0) < self.MUSE_EVERY:
+            # 2026-12-08：1分を待たずに、新しいお願いが push されていたらすぐ取り込む（見張りは20秒ごと）
+            from discord_free import musebridge as M
+            try:
+                if not (await asyncio.to_thread(M.ready) and await asyncio.to_thread(M.remote_changed)):
+                    return
+            except Exception:  # noqa: BLE001  確かめられなければ、いつもの1分ごとに任せる
+                return
         self._muse_at = time.time()
         self._muse_task = asyncio.create_task(self.muse_cycle())
 

@@ -302,6 +302,16 @@ class Ssh(Base):
         self.assertIn("register_ssh_key", M.APPROVE_EXEC)                               # ✅＋暗証番号
 
 
+class Fast(Base):
+    def test_remote_changed(self):
+        M.clone()
+        self.assertFalse(M.remote_changed())
+        self.put("n1", "bot_status", {})                                           # Muse が新しいお願いを push
+        self.assertTrue(M.remote_changed())
+        M.pull()
+        self.assertFalse(M.remote_changed())
+
+
 class Panel(unittest.TestCase):
     def test_registered(self):
         from discord_free import admin, core
