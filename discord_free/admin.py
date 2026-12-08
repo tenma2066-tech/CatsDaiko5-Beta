@@ -450,7 +450,7 @@ ACTIONS = {"jobs": _jobs, "recent": _recent, "sales": _sales, "pause": _pause, "
 # ================================================================ 💴 料金・割引（5枚目）
 import payments  # noqa: E402
 
-PRICE_GROUPS = {"nyanko": "🐱 にゃんこ", "tsum": "🟢 ツムツム", "puni": "👻 ぷにぷに", "boku": "👹 ボク殺3", "other": "🎫 チケット・ソース"}
+PRICE_GROUPS = {"nyanko": "🐱 にゃんこ", "tsum": "🟢 ツムツム", "puni": "👻 ぷにぷに", "boku": "👹 ボク殺3", "psp2": "🎌 プロスピ（新）", "other": "🎫 チケット・ソース"}
 DEFAULT_KYASH_OFF = 20
 
 
@@ -461,6 +461,8 @@ def price_group(key: str) -> str:
         return "puni"
     if key.startswith("boku_"):
         return "boku"
+    if key.startswith("psp2_"):
+        return "psp2"
     if key.startswith(("ticket_", "source_")):
         return "other"
     return "nyanko"

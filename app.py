@@ -69,7 +69,7 @@ from pricing import (  # noqa: F401  料金の計算（pricing.py）。app.py �
     SUPPORT_COUPON_DAYS, SUPPORT_COUPON_PCT, SUPPORT_MAX, SUPPORT_MIN, TICKET_MAX_DAYS, TICKET_ONCE_DAYS, ticket_period_price,
     COUPON_DAYS, COUPON_MIN, CRASH_ITEMS, DB_OFFSET, EV_PREFIX, EVENT_BY_ID, EVENT_MAPS, EVENT_SELECTABLE, PRICE_LABELS, PRICES,
     PT_KEY, PT_MAX_MINUTES, PT_MIN_MINUTES, RESTART_KEY, _ALL_EVENT_MAPS, _event_ids, _legend_kinds, _load_event_maps,
-    _one_legend_tier, chara_units, compute_amount, compute_boku_amount, compute_puni_amount, compute_tsum_amount,
+    _one_legend_tier, chara_units, compute_amount, compute_boku_amount, compute_psp2_amount, compute_puni_amount, compute_tsum_amount,
 )
 
 APP_VERSION = "1.33"
@@ -4635,7 +4635,7 @@ def _qa_live(shop: str) -> dict:
 
 # ---------------------------------------------------------------- 10. チケット・支援BOX・ソースコード購入（docs/TICKETS.md）
 PRODUCT_LABELS = {"ticket_once": "1回なんでも無料チケット", "ticket_period": "期間無料チケット", "support": "支援BOX",
-                  "source": "ソースコード一式", "ai": "AIチャットの回数", "kuji": "TNくじ", "psp": "プロスピ代行", "psp_acct": "プロスピ初期アカウント", "promo": "有料宣伝", "vend": "自販機", "boku": "ボク殺3代行"}
+                  "source": "ソースコード一式", "ai": "AIチャットの回数", "kuji": "TNくじ", "psp": "プロスピ代行", "psp_acct": "プロスピ初期アカウント", "promo": "有料宣伝", "vend": "自販機", "boku": "ボク殺3代行", "psp2": "プロスピ代行（新）"}
 
 
 def _period_label(days: int) -> str:
@@ -4686,7 +4686,7 @@ def _create_product_order(product: dict, amount: int, summary: str, admin_free: 
         breakdown = [{"label": summary, "count": 1, "unit": amount}]
         base_amount = amount
         # PayPay が使えないあいだの全品割引。支援BOXは金額をお客さんが決める（お礼の気持ち）ので割り引かない
-        off_pct = payments.paypay_off_pct() if product.get("type") not in ("support", "ai", "kuji", "psp", "psp_acct", "promo", "vend", "boku") else 0   # AI は値段を決めて案内している
+        off_pct = payments.paypay_off_pct() if product.get("type") not in ("support", "ai", "kuji", "psp", "psp_acct", "promo", "vend", "boku", "psp2") else 0   # AI は値段を決めて案内している
         if off_pct and amount > 0:
             discounted = amount * (100 - off_pct) // 100
             breakdown.append({"label": f"{payments.PAYPAY_OFF_LABEL}（{off_pct}%引き）", "count": 1, "unit": discounted - amount,
@@ -4746,6 +4746,16 @@ def _deliver_product(order: dict):
         result = {"product": "boku", "ref": p.get("ref"), "kind": p.get("kind"), "menus": list(p.get("menus") or [])}
         with _orders_lock:
             order.update(state="done", result=result, diag=f"ボク殺3受付 {time.strftime('%m/%d %H:%M')}")
+        try:
+            paypay_gateway.mark_used(order.get("link_code"))
+        except Exception:
+            _log_orders.exception("mark_used failed")
+        _persist_orders()
+        return jsonify(order=order_id, state="done", result=result)
+    if p["type"] == "psp2":   # プロスピ代行（新エンジン）：発行するクーポンは無い。受け付けて「作業待ち」にするだけ（実行はボット側。引き継ぎ情報は入れない）
+        result = {"product": "psp2", "ref": p.get("ref"), "menu": p.get("menu")}
+        with _orders_lock:
+            order.update(state="done", result=result, diag=f"プロスピ（新）受付 {time.strftime('%m/%d %H:%M')}")
         try:
             paypay_gateway.mark_used(order.get("link_code"))
         except Exception:
@@ -5045,6 +5055,24 @@ def boku_order():
         return jsonify(error="ボク殺3の料金がまだ設定されていません。管理者にお問い合わせください。", code="price_unset"), 400
     label = f"{PRODUCT_LABELS['boku']}（{boku.menus_short(menus)}・{boku.KIND_LABELS[kind]}）"
     return _create_product_order({"type": "boku", "ref": ref, "kind": kind, "menus": menus},
+                                 amount, label, admin_free=_bot_admin_free(data))
+
+
+@app.post("/api/psp2/order")
+def psp2_order():
+    """プロスピA新エンジン（psp2）代行（Discord のボットから）。引き継ぎ情報は入れない（ref だけ）。金額はサーバー側の計算が正。
+    料金（PRICES の psp2_*）が未設定で0円の間は、注文を断る（タダで流れる事故防止）。"""
+    from discord_free import psp2
+    data = _json_body()
+    ref = str(data.get("ref") or "")
+    menu = str(data.get("menu") or "")
+    if menu not in psp2.MENUS or not re.fullmatch(r"[A-Za-z0-9_-]{6,64}", ref):
+        return jsonify(error="注文の内容が正しくありません。", code="bad_product"), 400
+    amount, _rows = compute_psp2_amount(menu)
+    if amount <= 0 and not _bot_admin_free(data):
+        return jsonify(error="プロスピ（新）の料金がまだ設定されていません。管理者にお問い合わせください。", code="price_unset"), 400
+    label = f"{PRODUCT_LABELS['psp2']}（{psp2.MENUS[menu][1]}）"
+    return _create_product_order({"type": "psp2", "ref": ref, "menu": menu},
                                  amount, label, admin_free=_bot_admin_free(data))
 
 

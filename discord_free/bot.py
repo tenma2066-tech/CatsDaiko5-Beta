@@ -27,7 +27,7 @@ from discord import app_commands
 import puni_service
 import tsum_service
 import admin_ops
-from discord_free import admin, adminai, aichat, community, core, guide, invite, xpromo, kuji, mypage, ops, psp as psp_mod, boku as boku_mod, machealth, maclink, promo, qa, records, recruit, shell, subadmin, support, terms, vend, vpslink, watch
+from discord_free import admin, adminai, aichat, community, core, guide, invite, xpromo, kuji, mypage, ops, psp as psp_mod, psp2 as psp2_mod, boku as boku_mod, machealth, maclink, promo, qa, records, recruit, shell, subadmin, support, terms, vend, vpslink, watch
 from discord_shop.bot import load_config
 
 log = logging.getLogger("discord_free")
@@ -438,6 +438,74 @@ class PspModal(discord.ui.Modal):
             await bot.psp_create(ia, product, code, pw, laps)
         await check_inputs(interaction, "psp", rows, go,
                            lambda: PspModal(bot, product, {"trans_cd": code, "password": pw, "laps": str(laps) if laps else ""}))
+
+
+def psp2_cred_button(ref: str) -> discord.ui.Button:
+    """管理者だけ：預かった引き継ぎ情報（プロスピ新エンジン版）を、本人にしか見えない形で出す。"""
+    b = discord.ui.Button(label="🔑 引き継ぎ情報を見る", style=discord.ButtonStyle.danger, custom_id=f"psp2:cred:{ref}")
+
+    async def cb(ia: discord.Interaction):
+        if ia.user.id not in ia.client.cfg.owners:
+            return await ia.response.send_message(DENIED, ephemeral=True)
+        c = await asyncio.to_thread(ia.client.psp2_creds.get, ref)
+        if not c:
+            return await ia.response.send_message("情報が見つかりません（代行が終わって消したか、期限切れ）。", ephemeral=True)
+        lines = [f"🔑 **引き継ぎ情報**（あなたにしか見えません）",
+                 f"メニュー：{psp2_mod.menu_label(c.get('menu', ''))}"]
+        if c.get("trans_cd"):
+            lines.append(f"引き継ぎコード：`{c.get('trans_cd', '')}`\nパスワード：`{c.get('password', '')}`")
+        oc = c.get("outcome") or {}
+        if oc.get("trans_cd"):
+            lines.append(f"作成した垢の引き継ぎコード：`{oc.get('trans_cd', '')}`\nパスワード：`{oc.get('trans_password', '')}`")
+        await ia.response.send_message("\n".join(lines), ephemeral=True)
+    b.callback = cb
+    return b
+
+
+class Psp2MenuSelect(discord.ui.Select):
+    """プロスピ（新）のメニューのプルダウン（1件につき1メニュー）。"""
+
+    def __init__(self):
+        options = [discord.SelectOption(label=psp2_mod.menu_option(key)[0][:100],
+                                        description=psp2_mod.menu_option(key)[1][:100], value=key)
+                   for key in psp2_mod.MENU_ORDER]
+        super().__init__(placeholder="▶️ メニューを選ぶ…", min_values=1, max_values=1,
+                         options=options, custom_id="psp2:menu")
+
+    async def callback(self, interaction: discord.Interaction):
+        await interaction.client.psp2_buy(interaction, self.values[0])
+
+
+class Psp2Panel(discord.ui.View):
+    """🎌 プロスピ代行（新エンジン版）のパネル。メニュー（プルダウン）→ 周回は引き継ぎ情報のモーダル、作成系はそのまま注文へ。"""
+
+    def __init__(self):
+        super().__init__(timeout=None)
+        self.add_item(Psp2MenuSelect())
+        self.add_item(mypage_button(row=1))
+
+
+class Psp2Modal(discord.ui.Modal):
+    """Vロード周回の引き継ぎコード・パスワード。中身は暗号化して預かる。"""
+
+    def __init__(self, bot: "FreeBot", prefill: dict | None = None):
+        super().__init__(title="プロスピ代行（新）：Vロード周回")
+        self.bot = bot
+        pre = prefill or {}
+        self.trans_cd = discord.ui.TextInput(label="引き継ぎコード（英数字8文字）", min_length=8, max_length=8,
+                                             default=pre.get("trans_cd") or None)
+        self.password = discord.ui.TextInput(label="引き継ぎパスワード", max_length=64, default=pre.get("password") or None)
+        self.add_item(self.trans_cd)
+        self.add_item(self.password)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        code, pw, bot = str(self.trans_cd.value).strip(), str(self.password.value), self.bot
+        rows = [("引き継ぎコード", code, False), ("引き継ぎパスワード", pw, True)]
+
+        async def go(ia):
+            await bot.psp2_create(ia, "vroad", code, pw)
+        await check_inputs(interaction, "psp", rows, go,
+                           lambda: Psp2Modal(bot, {"trans_cd": code, "password": pw}))
 
 
 # ================================================================ 👹 ボク殺3代行（くわしくは boku.py）
@@ -2004,6 +2072,9 @@ class FreeBot(discord.Client):
         self.psp_creds = psp_mod.CredStore(os.path.join(base, "discord_free_psp.json") if base else None)   # プロスピの引き継ぎ情報（暗号化）
         self.psp_stock = psp_mod.StockStore(os.path.join(base, "discord_free_psp_stock.json") if base else None)   # リセマラ垢の在庫（暗号化）
         self.boku_creds = boku_mod.CredStore(os.path.join(base, "discord_free_boku.json") if base else None)   # ボク殺3の引き継ぎ情報・結果（暗号化）
+        self.psp2_creds = psp2_mod.CredStore(os.path.join(base, "discord_free_psp2.json") if base else None)   # プロスピ（新）の引き継ぎ情報・結果（暗号化）
+        self._psp2_announced: set[str] = set(self.settings.get("psp2_announced") or [])   # プロスピ（新）の受付を二重に知らせない
+        self._psp2_tasks: dict[str, object] = {}   # プロスピ（新）の実行中ジョブ（ref → Task。二重起動しない）
         self._boku_announced: set[str] = set(self.settings.get("boku_announced") or [])   # ボク殺3の受付を二重に知らせない
         self._boku_tasks: dict[str, object] = {}   # ボク殺3の実行中ジョブ（ref → Task。二重起動しない）
         self._ai_busy: set[int] = set()               # 返事を作っているスレッド
@@ -2194,6 +2265,12 @@ class FreeBot(discord.Client):
                 return await interaction.response.send_message(DENIED, ephemeral=True)
             await self.place_panel(interaction, "boku", "ボク殺3代行パネル")
 
+        @self.tree.command(name="prospi2-setup", description="プロスピ代行（新エンジン版）パネルを、いまのチャンネルに置く（管理者だけ）")
+        async def prospi2_setup(interaction: discord.Interaction):
+            if interaction.user.id not in self.cfg.owners:
+                return await interaction.response.send_message(DENIED, ephemeral=True)
+            await self.place_panel(interaction, "psp2", "プロスピ代行（新）パネル")
+
         @self.tree.command(name="recruit-setup", description="管理者募集のパネルを、いまのチャンネルに置く（管理者だけ）")
         async def recruit_setup(interaction: discord.Interaction):
             if interaction.user.id not in self.cfg.owners:
@@ -2295,7 +2372,7 @@ class FreeBot(discord.Client):
         log.warning("discord free bot ready as %s（管理者 %d人）", self.user, len(self.cfg.owners))
         if not self._refreshed:
             self._refreshed = True
-            for step in (self.refresh_panels, self.news_split, self.after_restart, self.resume_watches, self.psp_tidy, self.boku_tidy, self.console_resume,
+            for step in (self.refresh_panels, self.news_split, self.after_restart, self.resume_watches, self.psp_tidy, self.psp2_tidy, self.boku_tidy, self.console_resume,
                          self.run_boot_ops,
                          self.open_bots_on_boot):   # ここで失敗しても、見張り・VPS との連絡は必ず始める
                 try:
@@ -3279,6 +3356,8 @@ class FreeBot(discord.Client):
             res = r.get("result") or {}
             if r.get("product") == "psp" and isinstance(res, dict):
                 await self.psp_announce(r["order"], res, int(r["user"]) if r.get("user") else None)
+            if r.get("product") == "psp2" and isinstance(res, dict):
+                await self.psp2_announce(r["order"], res, int(r["user"]) if r.get("user") else None)
             if r.get("product") == "boku" and isinstance(res, dict):
                 await self.boku_deliver(r["order"], res, int(r["user"]) if r.get("user") else None)
             if r.get("product") == "psp_acct" and isinstance(res, dict):
@@ -3451,6 +3530,13 @@ class FreeBot(discord.Client):
         n = await asyncio.to_thread(self.psp_creds.purge_unpaid)
         if n:
             log.warning("free: 払われなかったプロスピ注文の引き継ぎ情報を %d 件消しました", n)
+
+    async def psp2_tidy(self) -> None:
+        """起動時：払われなかった注文の引き継ぎ情報と、渡し終わった結果を消す（預かりっぱなしにしない）。"""
+        n = await asyncio.to_thread(self.psp2_creds.purge_unpaid)
+        m = await asyncio.to_thread(self.psp2_creds.purge_done)
+        if n or m:
+            log.warning("free: プロスピ（新）の預かりを整理しました（未払い %d 件・結果 %d 件）", n, m)
 
     async def resume_watches(self) -> None:
         """起動時：すでに実行中のジョブ（再起動前から走っているもの・後から入金が分かったもの）にも
@@ -3934,6 +4020,8 @@ class FreeBot(discord.Client):
             return kuji.panel_text(), KujiPanel()
         if kind == "psp":
             return psp_mod.panel_text(), PspPanel()
+        if kind == "psp2":
+            return psp2_mod.panel_text(), Psp2Panel()
         if kind == "boku":
             return boku_mod.panel_text(), BokuPanel()
         if kind == "recruit":
@@ -4222,6 +4310,8 @@ class FreeBot(discord.Client):
             return await self._reply(interaction, AI_REVIEW_FIRST, ephemeral=True, view=ai_review_view([order_id]))
         if result.get("product") == "psp":
             return await self.psp_announce(order_id, result, interaction.user.id, interaction)
+        if result.get("product") == "psp2":
+            return await self.psp2_announce(order_id, result, interaction.user.id, interaction)
         if result.get("product") == "boku":
             return await self.boku_deliver(order_id, result, interaction.user.id, interaction)
         if result.get("product") == "psp_acct":
@@ -4557,6 +4647,130 @@ class FreeBot(discord.Client):
             await self.notify("🤖 プロスピ：自動で回します。" + start[:150])
             if uid:
                 await self.dm(uid, "🤖 自動で代行を開始しました。進み具合はこの DM にお知らせします。")
+
+    # ---- 🎌 プロスピ代行（新エンジン版。くわしくは psp2.py／psp2_engine.py）
+    async def psp2_buy(self, interaction: discord.Interaction, menu: str):
+        if self.is_blocked(interaction.user.id):
+            return await interaction.response.send_message(BLOCKED_MSG, ephemeral=True)
+        if menu not in psp2_mod.MENUS:
+            return await interaction.response.send_message("メニューが見つかりません。", ephemeral=True)
+        if menu == "vroad":   # 周回だけ引き継ぎ情報が要る
+            return await interaction.response.send_modal(Psp2Modal(self))
+        await self.psp2_create(interaction, menu, "", "")
+
+    async def psp2_create(self, interaction: discord.Interaction, menu: str, trans_cd: str, password: str):
+        if not interaction.response.is_done():
+            await interaction.response.defer(ephemeral=True, thinking=True)
+        err = psp2_mod.check_order(menu, trans_cd, password)
+        if err:
+            return await interaction.followup.send(f"⚠️ {err}", ephemeral=True)
+        uid = interaction.user.id
+        if not self.free.unlimited(uid) and not await asyncio.to_thread(self.free.pay_ready):   # 管理者タダは受付オフでも通す
+            return await interaction.followup.send("いまはお支払いを受け付けていません。少し時間をおいてお試しください。", ephemeral=True)
+        self.free.remember(uid)
+        ref = "psp2" + secrets.token_urlsafe(12)
+        await asyncio.to_thread(self.psp2_creds.put, ref, uid, menu, trans_cd, password)
+        free = self.free.unlimited(uid)   # 管理者（オーナー）はタダ
+        s, d, _r = await asyncio.to_thread(self.free.shop._call, uid, "post", "/api/psp2/order",
+                                           {"menu": menu, "ref": ref, "admin_free": free})
+        if s != 200 or not d.get("order"):
+            await asyncio.to_thread(self.psp2_creds.forget, ref)
+            return await interaction.followup.send(f"⚠️ {d.get('error') or '注文を作れませんでした。'}", ephemeral=True)
+        order = str(d["order"])
+        if d.get("admin_free"):   # 管理者タダ：支払いを飛ばして、入金時と同じ受け渡しをその場で走らせる
+            await interaction.followup.send("👑 管理者なので **無料** で受け付けます。", ephemeral=True)
+            kind, job, msg, data = await asyncio.to_thread(self.free.retry, uid, order)
+            return await after_pay(self, interaction, order, 0, None, kind, job, msg, data, "")
+        amount = int(d.get("amount") or 0)
+        await interaction.followup.send(
+            f"🎌 **プロスピ代行（新）：{psp2_mod.menu_label(menu)}**：**{amount:,}円**\n"
+            + pay_steps(self.free, amount, "引き継ぎ情報は暗号化して預かりました（管理者だけが扱います）。入金を確認でき次第、受け付けます。"),
+            ephemeral=True, view=PayView(self, order, amount))
+
+    async def psp2_announce(self, order_id: str, res: dict, uid: int | None, interaction=None) -> None:
+        """プロスピ（新）の入金を確認したとき（同期の支払い・あとからの入金の両方から呼ぶ。同じ注文は1回だけ）。"""
+        from discord_free import psp2_engine
+        ref = str(res.get("ref") or "")
+        menu = str(res.get("menu") or "")
+        cred = await asyncio.to_thread(self.psp2_creds.get, ref) if ref else None
+        outcome = (cred or {}).get("outcome")
+        if interaction is not None:   # 本人がその場で開いた：いまの状態を見せる（知らせはしない）
+            if outcome and outcome.get("ok") and menu in ("account", "stone"):
+                return await self._reply(interaction, psp2_mod.account_result_text(outcome), ephemeral=True)
+            if outcome:
+                text = psp2_mod.done_text(menu, outcome) if outcome.get("ok") else psp2_mod.failed_text(outcome)
+                return await self._reply(interaction, text, ephemeral=True)
+            return await self._reply(interaction, psp2_mod.queued_text(menu), ephemeral=True)
+        if order_id in self._psp2_announced:
+            return
+        self._psp2_announced.add(order_id)
+        log_ = [x for x in (self.settings.get("psp2_announced") or []) if x != order_id] + [order_id]
+        self.settings.set("psp2_announced", log_[-1000:])
+        if ref:
+            await asyncio.to_thread(self.psp2_creds.mark_paid, ref, order_id)
+        await asyncio.to_thread(records.note_item, "dc:" + order_id, f"プロスピ代行（新）（{psp2_mod.MENUS.get(menu, ('', menu))[1]}）")
+        if uid:   # あとから入金が分かった → DM で受付を知らせる
+            await self.dm(uid, psp2_mod.queued_text(menu))
+        auto = psp2_engine.available() and psp2_mod.live_on()
+        extra = "🤖 新エンジン有効（PROSPI2_LIVE）：自動で代行します。" if auto else "✋ オーナー作業待ち：手作業で代行してください（自動実行は PROSPI2_LIVE=1 で有効）。"
+        who = f"・<@{uid}>" if uid else ""
+        await self.notify(f"🎌 **プロスピ代行（新）の入金**：{psp2_mod.menu_label(menu)}{who}\n{extra}")
+        if cred:
+            v = discord.ui.View(timeout=None)
+            v.add_item(psp2_cred_button(ref))
+            for o in self.cfg.owners:
+                await self.dm(int(o), f"🎌 **プロスピ代行（新） 作業待ち**：{psp2_mod.menu_label(menu)}{who}\n{extra}", v)
+        if auto and ref and not outcome and ref not in self._psp2_tasks:
+            self._psp2_tasks[ref] = asyncio.create_task(self.psp2_run_job(order_id, ref))
+
+    async def psp2_run_job(self, order_id: str, ref: str) -> None:
+        """🎌 プロスピ（新）の実行（PROSPI2_LIVE のとき・入金確認で自動で回す）。進み具合はお客さんに DM。
+        ゲームのサーバーと通信するのは psp2_engine の中だけ（テストでは差し替える）。"""
+        from discord_free import psp2_engine
+        try:
+            cred = await asyncio.to_thread(self.psp2_creds.get, ref)
+            if not cred or cred.get("outcome"):
+                return
+            uid = int(cred.get("uid") or 0)
+            menu = str(cred.get("menu") or "")
+            who = f"・<@{uid}>" if uid else ""
+
+            async def on_event(kind: str, payload: dict):
+                if kind == "started" and uid:
+                    await self.dm(uid, f"▶️ プロスピ代行（新）を開始しました（{psp2_mod.menu_label(menu)}）。終わったらまた連絡します。")
+
+            if menu == "vroad":
+                r = await psp2_engine.run_vroad(ref, str(cred.get("trans_cd") or ""), str(cred.get("password") or ""), on_event)
+            elif menu == "stone":
+                r = await psp2_engine.create_stone(ref, on_event)
+            else:
+                r = await psp2_engine.create_account(ref, on_event)
+            if r.get("code") == "not_live":   # ゲートで止まった（手作業に回す。結果は入れない）
+                return
+            if r.get("ok"):
+                outcome = {"ok": True, "stats": r.get("stats") or {},
+                           "trans_cd": r.get("trans_cd") or "", "trans_password": r.get("trans_password") or "",
+                           "energy": r.get("energy")}
+                await asyncio.to_thread(self.psp2_creds.set_outcome, ref, outcome)
+                if uid:
+                    if menu in ("account", "stone"):
+                        await self.dm(uid, psp2_mod.account_result_text(outcome))
+                    else:
+                        rv = await self.optional_review_view(uid, "dc:" + order_id, "psp2")
+                        await self.dm(uid, psp2_mod.done_text(menu, outcome), rv)
+                await self.notify(f"🎌 **プロスピ代行（新）が完了**：{psp2_mod.menu_label(menu)}{who}")
+                if uid:
+                    await self.give_customer_role(uid)
+            else:
+                outcome = {"ok": False, "error": str(r.get("error") or "")}
+                await asyncio.to_thread(self.psp2_creds.set_outcome, ref, outcome)
+                if uid:
+                    await self.dm(uid, psp2_mod.failed_text(outcome))
+                await self.notify(f"⚠️ **プロスピ代行（新）に失敗**：{psp2_mod.menu_label(menu)}{who}\n理由：{str(r.get('error') or '')[:200]}")
+        except Exception:  # noqa: BLE001  エンジンの失敗でお店は落とさない
+            log.exception("free: psp2 job failed (%s)", ref)
+        finally:
+            self._psp2_tasks.pop(ref, None)
 
     # ---- 👹 ボク殺3代行（くわしくは boku.py。受付・支払い・引き継ぎ情報の預かり・ボット側実行）
     def boku_pending_review(self, uid: int) -> tuple[str, str] | None:

@@ -286,6 +286,16 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+- **2026-12-08 プロスピA新エンジン（psp2）を TN SHOP に統合（受付・料金・自動実行の橋渡し）**
+  - 依頼：ゼロから作った新エンジン（prospi_client）をお店に繋ぐ。エンジン本体はリポジトリに入れず、Mac の ~/catsdaiko-host/prospi-v2/ に置く前提で、psp_engine.py と同じ「うすい橋渡し」だけを足した（旧 psp.py／psp_engine.py はそのまま）。
+  - 橋渡し `discord_free/psp2_engine.py`：ジョブ3種（Vロード周回＝引き継ぎ→周回＋ギフト回収／アカウント作成／石垢作成＝作成→ギフト回収）。**PROSPI2_LIVE=1 でない限り実行しない**（既定オフ・その旨のエラーを返す）。周回は安全既定に固定（mode="auto"・試合間隔22〜70秒。即時完了の連打で検証垢が止まった実例があるため、橋渡しからは選べない）。ref 単位で多重起動防止、stop は試合の区切りで止まる協調停止。
+  - 受付 `discord_free/psp2.py`＋パネル（/prospi2-setup・プルダウン3メニュー）＋ /api/psp2/order。引き継ぎ情報と作成結果は暗号化して別ファイル（鍵は psp2.key・権限600）に預かり、注文台帳には入れない。入金確認で、エンジンが入っていて PROSPI2_LIVE のときだけ自動実行し、それ以外はオーナー作業待ち。
+  - 料金：PRICES に psp2_vroad／psp2_account／psp2_stone を**0円（未設定）で追加**（既存キーの金額は変更なし）。0円の間は /api/psp2/order が price_unset で注文を断る（管理者タダは psp と同じく通る）。料金グループ「🎌 プロスピ（新）」も追加。お金への影響：新規メニューの追加のみ。
+  - テスト：test_discord_psp2_engine.py（橋渡し・LIVEゲート・多重起動・停止ほか8件）と test_discord_psp2.py（メニュー・料金・預かり・注文API・ボットの自動実行ゲート）を追加。**この作業環境（VM）には依存（flask・discord・pytest・cryptography 等）が無く、tools/codex_setup.sh もネット不通で入れられなかったため、全部のテストは回せていない**。標準ライブラリだけで動く橋渡しテスト8件は全パス、compileall は全ファイル成功、既存テスト69ファイルの結果は統合前（baab13a）と比べて差分は追加した2ファイルのみ＝新規の失敗ゼロ。残りは GitHub の CI で確認。
+  - 実機で確かめること：Mac の ~/catsdaiko-host/prospi-v2/ に prospi_client を配置 → PROSPI2_LIVE は切ったまま /prospi2-setup でパネル設置と料金設定（price_set）→ 管理者タダのテスト注文で受付の流れ → LIVE を入れて使い捨て垢で周回・作成・石垢を1件ずつ。
+  - 追記（同日）：引き継ぎログインの形を実機で確定した。GetTransitionData はプロフィール情報のみでログイン情報を含まない。**trans.TransitionData（trans_cd＋パスワード＋新しい端末ID）が unique_cd と new_token を返し、その2つで Authorize する**のが正しい形（使い捨て垢で実証済み・引き継ぎ回数には上限あり）。橋渡しの `_takeover` とエンジン側 `transition_to_device` をこの形に合わせてある。
+  - 主なファイル：discord_free/psp2_engine.py・discord_free/psp2.py・discord_free/bot.py・app.py・pricing.py・discord_free/admin.py・test_discord_psp2_engine.py・test_discord_psp2.py
+
 - **2026-12-08 ぷにぷにの失敗の原因と修正・ボク殺3の自動実行を開始**
   - ぷにの失敗（12/06〜12/08・同じ注文1件で計105回）を調べた。①rc=1303 はゲームの返事が「イベントは終了しました」（29704006＝【裏】ステージ51・終わったイベント。入力欄の見本の番号でもあった）②rc=100 はマスタに無いID（11111111）③ログイン失敗70回は理由が「RuntimeError」としか出ず、お客さんが直せなかった。
   - 修正：rc=100・1303 は何度やっても同じなので再試行せずすぐ止め、ゲームの案内（dialogMsg）を添えて「開催中のイベントか通常マップのIDで注文し直して」と出す（`STAGE_CODES`）。ログイン失敗はパスワード違い／メールの形／通信の問題を分けて案内し、エンジンのログに実際の理由を残す（`login_error_text`）。`puni_service.py`・`test_puni.py`（2件）。
