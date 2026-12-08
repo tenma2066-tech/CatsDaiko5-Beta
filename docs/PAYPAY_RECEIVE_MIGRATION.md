@@ -286,6 +286,11 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+- **2026-12-08 プロスピ（新）パネルが起動時に消える不具合の修正**
+  - 原因：パネルの種類一覧（`discord_free/core.py` の `PANEL_KINDS`）に `psp2` が無く、置いたパネルが起動時の片付けで「使わなくなったパネル」として消されていた（統合 PR #15 の入れ忘れ）。
+  - 修正：`PANEL_KINDS` に `psp2` を追加。回帰テスト（`test_discord_psp2.py` に `PANEL_KINDS` の検査）を追加。
+  - 主なファイル：discord_free/core.py・test_discord_psp2.py
+
 - **2026-12-08 プロスピA新エンジン（psp2）を TN SHOP に統合（受付・料金・自動実行の橋渡し）**
   - 依頼：ゼロから作った新エンジン（prospi_client）をお店に繋ぐ。エンジン本体はリポジトリに入れず、Mac の ~/catsdaiko-host/prospi-v2/ に置く前提で、psp_engine.py と同じ「うすい橋渡し」だけを足した（旧 psp.py／psp_engine.py はそのまま）。
   - 橋渡し `discord_free/psp2_engine.py`：ジョブ3種（Vロード周回＝引き継ぎ→周回＋ギフト回収／アカウント作成／石垢作成＝作成→ギフト回収）。**PROSPI2_LIVE=1 でない限り実行しない**（既定オフ・その旨のエラーを返す）。周回は安全既定に固定（mode="auto"・試合間隔22〜70秒。即時完了の連打で検証垢が止まった実例があるため、橋渡しからは選べない）。ref 単位で多重起動防止、stop は試合の区切りで止まる協調停止。

@@ -22,6 +22,10 @@ U1, U2, OWNER = 111111111111111111, 222222222222222222, 333333333333333333
 
 
 class MenusAndPrices(unittest.TestCase):
+    def test_psp2_is_a_panel_kind(self):
+        # PANEL_KINDS に無いと、置いたパネルが起動時の片付けで「使わなくなったパネル」として消される
+        self.assertIn("psp2", core.PANEL_KINDS)
+
     def test_menus_are_the_three(self):
         self.assertEqual(set(psp2.MENUS), {"vroad", "account", "stone"})
         self.assertEqual(set(psp2.MENU_ORDER), set(psp2.MENUS))
