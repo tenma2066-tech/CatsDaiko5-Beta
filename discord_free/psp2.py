@@ -3,7 +3,7 @@
 旧 psp.py（手作業＋旧エンジン）とは別の、新エンジン（prospi_client）専用の受付。
 実行は discord_free/psp2_engine.py（エンジン本体はリポジトリ外 ~/catsdaiko-host/prospi-v2/）。
 
-- メニューは3つ：Vロード周回（お預かりした垢）／アカウント作成／石垢作成（作成＋ギフト回収）。
+- メニューは3つ：Vロード周回（お預かりした垢）／アカウント作成／石垢作成（作成→エナジー5000以上まで育成）。
 - 料金は pricing.PRICES の psp2_* キー（管理パネルの料金変更＝price_set で設定する）。
   コードには金額を書かない。未設定（0円）の間は /api/psp2/order が注文を断る（price_unset）。
 - 自動実行は PROSPI2_LIVE=1 のときだけ（橋渡し側でも同じゲート）。オフの間は
@@ -30,7 +30,7 @@ MENU_ORDER = ("vroad", "account", "stone")
 MENUS = {
     "vroad": ("🎌 Vロード周回", "Vロード周回", "引き継ぎコードをお預かりして、Vロードを自動で周回します（通常モード・試合間隔あり）"),
     "account": ("🆕 アカウント作成", "アカウント作成", "新しいアカウントを作ります（チュートリアル完了済み）。引き継ぎコード・パスワードをお渡しします"),
-    "stone": ("💎 石垢作成", "石垢作成", "新しいアカウントを作り、初期ギフトを受け取った状態（エナジー付き）でお渡しします"),
+    "stone": ("💎 石垢作成", "石垢作成", "新しいアカウントを作り、エナジー5000以上まで育成してお渡しします（日数がかかる場合があります）"),
 }
 
 
@@ -131,7 +131,7 @@ class CredStore:
     def put(self, ref: str, uid: int, menu: str, trans_cd: str = "", password: str = "") -> None:
         with self._lock:
             obj = {"uid": int(uid), "menu": menu, "trans_cd": str(trans_cd or ""), "password": str(password or ""),
-                   "at": time.time(), "paid": False, "order": "", "outcome": None}
+                   "at": time.time(), "paid": False, "order": "", "outcome": None, "progress": None}
             self._d[ref] = self._enc(obj) if self._aes else obj
             self._save()
 
@@ -171,6 +171,35 @@ class CredStore:
                 c["outcome_at"] = time.time()
                 self._d[ref] = self._enc(c) if self._aes else c
                 self._save()
+
+    def set_progress(self, ref: str, progress: dict) -> None:
+        """育成途中の経過を控える（石垢の資格情報・現在エナジー・集計）。
+        outcome とは別に持つ：ボットが再起動しても、ここから育成を再開できる。"""
+        with self._lock:
+            c = self.get(ref)
+            if c is not None:
+                c["progress"] = dict(progress)
+                c["progress_at"] = time.time()
+                self._d[ref] = self._enc(c) if self._aes else c
+                self._save()
+
+    def get_progress(self, ref: str) -> dict | None:
+        """保存済みの育成経過（無ければ None）。"""
+        c = self.get(ref)
+        p = (c or {}).get("progress")
+        return dict(p) if p else None
+
+    def resumable_stone(self) -> list:
+        """再開できる石垢を (ref, 預かり) で返す：支払い済み・結果（outcome）なし。
+        育成途中（progress あり）はもちろん、着手前に落ちた分（progress なし）も拾う。"""
+        out = []
+        with self._lock:
+            refs = list(self._d)
+        for ref in refs:
+            c = self.get(ref)
+            if c is not None and c.get("paid") and c.get("menu") == "stone" and not c.get("outcome"):
+                out.append((ref, c))
+        return out
 
     def purge_unpaid(self, now: float | None = None) -> int:
         """払われなかった注文の引き継ぎ情報を消す。入金を確認していないまま UNPAID_KEEP を過ぎたものだけ。"""
@@ -218,7 +247,7 @@ def panel_text() -> str:
             "**メニュー**\n"
             "・**🎌 Vロード周回**：引き継ぎコードをお預かりして、Vロードを自動で周回します\n"
             "・**🆕 アカウント作成**：チュートリアル完了済みの新しいアカウントを作ってお渡しします\n"
-            "・**💎 石垢作成**：新しいアカウントに初期ギフトを受け取った状態（エナジー付き）でお渡しします\n"
+            "・**💎 石垢作成**：新しいアカウントをエナジー5000以上まで育成してお渡しします（日数がかかる場合があります）\n"
             "\n"
             "**買い方**：メニューを選ぶ → （周回は引き継ぎコード＋パスワードを入れる）→ お支払い。"
             "引き継ぎ情報は暗号化して預かり、管理者だけが扱います。\n"
@@ -233,11 +262,23 @@ def queued_text(menu: str) -> str:
 
 
 def progress_text(menu: str, progress: dict | None = None) -> str:
-    """周回中の進捗（DM用・短く）。progress は橋渡しからの payload（matches/wins/losses/draws/gift_energy）。"""
+    """周回中の進捗（DM用・短く）。progress は橋渡しからの payload（matches/wins/losses/draws/gift_energy）。
+    石垢は energy/target が入ってくるので「エナジー 現在/5000」も出す。"""
     p = progress or {}
-    return (f"🔄 **プロスピ代行（新）：{menu_label(menu)}** を代行中です。"
+    text = (f"🔄 **プロスピ代行（新）：{menu_label(menu)}** を代行中です。"
             f"いま {p.get('matches', 0)}試合（勝ち {p.get('wins', 0)}・負け {p.get('losses', 0)}・引き分け {p.get('draws', 0)}）"
-            f"・ギフトのエナジー +{p.get('gift_energy', 0)}。終わったらまた連絡します。")
+            f"・ギフトのエナジー +{p.get('gift_energy', 0)}。")
+    if menu == "stone" and p.get("energy") is not None:
+        text += f"エナジー {p.get('energy')}/{p.get('target', 5000)}。"
+    return text + "終わったらまた連絡します。"
+
+
+def growing_text(res: dict | None = None) -> str:
+    """石垢がまだ目標に届いていないとき（育成は保存済みで、再開される）。"""
+    r = res or {}
+    cur = f"（現在エナジー {r.get('energy')}）" if r.get("energy") is not None else ""
+    return (f"💎 **石垢を育成中です**{cur}。エナジー5000以上になったらお渡しします。\n"
+            "日数がかかる場合があります。進み具合はDMでお知らせします。")
 
 
 def done_text(menu: str, outcome: dict | None = None) -> str:
@@ -265,7 +306,7 @@ def account_result_text(outcome: dict) -> str:
              f"引き継ぎコード：`{outcome.get('trans_cd', '')}`",
              f"パスワード：`{outcome.get('trans_password', '')}`"]
     if outcome.get("energy") is not None:
-        lines.append(f"エナジー：{outcome.get('energy')}（初期ギフト回収済み）")
+        lines.append(f"エナジー：{outcome.get('energy')}")
     lines.append("受け取ったら、ご自分のプロスピAで「引き継ぎ」からログインしてください。")
     lines.append("-# ⚠️ できるだけ早くパスワードを変更してください。KONAMI規約の都合でBANの可能性があり、その場合の責任は負えません。")
     return "\n".join(lines)
