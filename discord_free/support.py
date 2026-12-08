@@ -417,15 +417,33 @@ def answer_ok(typed: str, code: str) -> bool:
     return unicodedata.normalize("NFKC", str(typed or "")).strip() == code
 
 
+def verify_role_id(guild, settings) -> int:
+    """そのサーバーの「認証済み」ロールのID（2026-12-08〜サーバーごと。本店は前からの verify_role も見る）。"""
+    rid = (settings.get("verify_roles") or {}).get(str(getattr(guild, "id", 0)))
+    if rid:
+        return int(rid)
+    legacy = int(settings.get("verify_role") or 0)
+    return legacy if (legacy and guild is not None and guild.get_role(legacy) is not None) else 0
+
+
+def set_verify_role(guild, settings, role_id: int) -> None:
+    m = dict(settings.get("verify_roles") or {})
+    m[str(guild.id)] = int(role_id)
+    settings.set("verify_roles", m)
+    legacy = int(settings.get("verify_role") or 0)
+    if not legacy or guild.get_role(legacy) is not None:   # 本店（前からの記録）のときだけ、前の記録も合わせる
+        settings.set("verify_role", int(role_id))
+
+
 async def ensure_role(guild, settings):
     """「認証済み」ロール（無ければ作る。権限は何も付けない＝見えるかどうかだけをチャンネルで決める）。"""
-    role = guild.get_role(int(settings.get("verify_role") or 0))
+    role = guild.get_role(verify_role_id(guild, settings))
     if role is None:
         role = discord.utils.get(guild.roles, name=VERIFY_ROLE_NAME)
     if role is None:
         role = await guild.create_role(name=VERIFY_ROLE_NAME, permissions=discord.Permissions.none(),
                                        reason="TN SHOP: 認証済みの人に付けるロール")
-    settings.set("verify_role", role.id)
+    set_verify_role(guild, settings, role.id)
     return role
 
 

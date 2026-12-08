@@ -2281,6 +2281,13 @@ class FreeBot(discord.Client):
             guild = discord.Object(id=self.cfg.guild_id)
             self.tree.copy_global_to(guild=guild)
             await self.tree.sync(guild=guild)
+            for gid in self.sub_guild_ids():   # 🏬 サブ店舗（2026-12-08）にも同じコマンド
+                try:
+                    sub = discord.Object(id=gid)
+                    self.tree.copy_global_to(guild=sub)
+                    await self.tree.sync(guild=sub)
+                except discord.HTTPException:
+                    log.exception("free: sub guild command sync failed (%s)", gid)
         else:
             await self.tree.sync()
 
@@ -3769,20 +3776,94 @@ class FreeBot(discord.Client):
     CUSTOMER_ROLE = "お客さん"
 
     async def give_customer_role(self, uid: int) -> None:
-        """代行を1回でも完了した人に「お客さん」ロールを付ける（無ければ作る。権限は何も付けない）。"""
+        """代行を1回でも完了した人に「お客さん」ロールを付ける（無ければ作る。権限は何も付けない）。
+        本店とサブ店舗（2026-12-08）の、その人がいるサーバーすべてで。"""
         if not self.cfg.guild_id or self.free.unlimited(uid):
             return
+        for gid in [int(self.cfg.guild_id), *self.sub_guild_ids()]:
+            try:
+                guild = self.get_guild(gid) or await self.fetch_guild(gid)
+                try:
+                    member = guild.get_member(uid) or await guild.fetch_member(uid)
+                except discord.NotFound:
+                    continue   # このサーバーにはいない
+                role = discord.utils.get(guild.roles, name=self.CUSTOMER_ROLE)
+                if role is None:
+                    role = await guild.create_role(name=self.CUSTOMER_ROLE, permissions=discord.Permissions.none(),
+                                                   colour=discord.Colour.gold(), reason="TN SHOP: 代行を利用した人")
+                if role not in member.roles:
+                    await member.add_roles(role, reason="TN SHOP: 代行が完了した")
+            except discord.HTTPException:
+                log.exception("free: customer role failed (%s)", gid)
+
+    # ---- 🏬 サブ店舗（2026-12-08）：同じボット・同じ注文台帳で、2つ目のサーバーにもお店の入口を置く
+    def sub_guild_ids(self) -> list[int]:
+        main = int(self.cfg.guild_id or 0)
+        out = []
+        for x in self.settings.get("sub_guilds") or []:
+            if str(x).isdigit() and int(x) != main and int(x) not in out:
+                out.append(int(x))
+        return out
+
+    @staticmethod
+    def _norm_name(name: str) -> str:
+        import unicodedata
+        return unicodedata.normalize("NFKC", str(name or "")).strip().lower()
+
+    async def clone_panels(self, dst_gid: int) -> str:
+        """本店のお客さん向けパネルを、サブ店舗の同じ名前のチャンネルに置く（管理者だけのパネルは置かない）。
+        同じ名前が複数あれば、カテゴリの名前も同じものを選ぶ。見つからないものは一覧で返す。"""
+        main = int(self.cfg.guild_id or 0)
+        src = self.get_guild(main)
+        dst = self.get_guild(int(dst_gid))
+        if src is None:
+            raise ValueError("本店のサーバーが見つかりません。")
+        if dst is None:
+            raise ValueError("サブ店舗のサーバーにボットが入っていません（招待してから、もう一度）。")
+        if dst.id == main:
+            raise ValueError("本店そのものは指定できません。")
+        subs = self.sub_guild_ids()
+        if dst.id not in subs:
+            self.settings.set("sub_guilds", [*subs, dst.id])
+        ready = await asyncio.to_thread(self.free.pay_ready)
+        placed, missing, skipped = [], [], []
+        seen: set[tuple[int, str]] = set()
+        for _key, cid, _mid, kind in list(self.panels.entries()):
+            if kind in PRIVATE_KINDS or kind == "admin":
+                continue
+            ch = src.get_channel(cid)
+            if ch is None:
+                continue   # 本店以外（＝もうサブにある）のパネル
+            name, cat = self._norm_name(ch.name), self._norm_name(getattr(ch.category, "name", ""))
+            cands = [c for c in dst.text_channels if self._norm_name(c.name) == name]
+            if len(cands) > 1:
+                cands = [c for c in cands if self._norm_name(getattr(c.category, "name", "")) == cat] or cands[:1]
+            if not cands:
+                missing.append(f"#{ch.name}（{kind}）")
+                continue
+            target = cands[0]
+            if (target.id, kind) in seen:
+                skipped.append(f"#{ch.name}（{kind}）")
+                continue
+            seen.add((target.id, kind))
+            try:
+                await self._place(target, kind, ready)
+                placed.append(f"<#{target.id}>（{kind}）")
+            except PanelNotPrivate:
+                skipped.append(f"#{ch.name}（{kind}・非公開でない）")
+            except discord.HTTPException as exc:
+                missing.append(f"#{ch.name}（{kind}・置けない {type(exc).__name__}）")
         try:
-            guild = self.get_guild(int(self.cfg.guild_id)) or await self.fetch_guild(int(self.cfg.guild_id))
-            role = discord.utils.get(guild.roles, name=self.CUSTOMER_ROLE)
-            if role is None:
-                role = await guild.create_role(name=self.CUSTOMER_ROLE, permissions=discord.Permissions.none(),
-                                               colour=discord.Colour.gold(), reason="TN SHOP: 代行を利用した人")
-            member = guild.get_member(uid) or await guild.fetch_member(uid)
-            if role not in member.roles:
-                await member.add_roles(role, reason="TN SHOP: 代行が完了した")
+            self.tree.copy_global_to(guild=dst)
+            await self.tree.sync(guild=dst)
         except discord.HTTPException:
-            log.exception("free: customer role failed")
+            log.exception("free: sub guild command sync failed")
+        out = f"🏬 サブ店舗「{dst.name}」にパネルを {len(placed)}枚 置きました。\n" + "\n".join(placed)
+        if missing:
+            out += "\n\n⚠️ 同じ名前のチャンネルが見つからなかった：" + "、".join(missing)
+        if skipped:
+            out += "\n⏭ 置かなかった：" + "、".join(skipped)
+        return out
 
     # ---- パネル（ゲーム・お問い合わせ・管理・対応状況）。置く・書き換えるの中身はここ1か所
     def support_status(self) -> tuple[str, float | None]:
@@ -5628,7 +5709,7 @@ class FreeBot(discord.Client):
 
     # ---- 書き込み禁止（一度オンにしたら、あとから作られた公開チャンネルにも効かせる）
     def verified_role(self, guild):
-        rid = int(self.settings.get("verify_role") or 0)
+        rid = support.verify_role_id(guild, self.settings)
         return guild.get_role(rid) if (rid and self.settings.get("verify_gate")) else None
 
     def verify_channels(self) -> set[int]:
@@ -5675,7 +5756,7 @@ class FreeBot(discord.Client):
         """書き込み禁止・認証の隠しをかけたチャンネルに、ボットのロールの例外だけを足す（もう足してあれば何もしない）。
         ※ ここでは lock_all・gate_all を呼ばない（だれかから隠す・止める変更は、管理パネルのボタンを押したときだけ）。"""
         try:
-            role = guild.get_role(int(self.settings.get("verify_role") or 0))
+            role = guild.get_role(support.verify_role_id(guild, self.settings))
             n = await support.allow_bots(guild, role, self.tickets.ids())
             log.warning("free: 締めたチャンネルでボットを通す例外を確かめました（%s・%d件を変更）", why or "起動時", n)
         except discord.HTTPException:
@@ -5684,7 +5765,7 @@ class FreeBot(discord.Client):
     # ---- 認証
     async def verify_begin(self, interaction: discord.Interaction):
         import random
-        role = interaction.guild.get_role(int(self.settings.get("verify_role") or 0)) if interaction.guild else None
+        role = interaction.guild.get_role(support.verify_role_id(interaction.guild, self.settings)) if interaction.guild else None
         if role is not None and role in getattr(interaction.user, "roles", []):
             return await interaction.response.send_message("✅ もう認証済みです。", ephemeral=True)
         code = "".join(random.choice("123456789") for _ in range(4))
@@ -5716,7 +5797,7 @@ class FreeBot(discord.Client):
         return msg
 
     async def ungate(self, guild) -> str:
-        role = guild.get_role(int(self.settings.get("verify_role") or 0))
+        role = guild.get_role(support.verify_role_id(guild, self.settings))
         self.settings.set("verify_gate", False)
         if role is None:
             return "隠していたチャンネルはありません。"
