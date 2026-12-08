@@ -232,6 +232,14 @@ def queued_text(menu: str) -> str:
             "⚠️ 代行が終わるまで、ご本人はログインしないでください（引き継ぎが外れます）。")
 
 
+def progress_text(menu: str, progress: dict | None = None) -> str:
+    """周回中の進捗（DM用・短く）。progress は橋渡しからの payload（matches/wins/losses/draws/gift_energy）。"""
+    p = progress or {}
+    return (f"🔄 **プロスピ代行（新）：{menu_label(menu)}** を代行中です。"
+            f"いま {p.get('matches', 0)}試合（勝ち {p.get('wins', 0)}・負け {p.get('losses', 0)}・引き分け {p.get('draws', 0)}）"
+            f"・ギフトのエナジー +{p.get('gift_energy', 0)}。終わったらまた連絡します。")
+
+
 def done_text(menu: str, outcome: dict | None = None) -> str:
     head = f"✅ **プロスピ代行（新）：{menu_label(menu)}** が完了しました。ありがとうございました！\n"
     if menu == "vroad" and outcome:

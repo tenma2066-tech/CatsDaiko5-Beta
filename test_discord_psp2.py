@@ -227,6 +227,46 @@ class BotWiring(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(*bot._psp2_tasks.values())        # ジョブが走り切るまで待つ（エンジンは未接続なので失敗で終わる）
         self.assertIn("ORD2", bot._psp2_announced)
 
+    async def test_announce_with_interaction_starts_job(self):
+        """本人がその場で受け取る経路（send_product・interaction 付き）でも、受付だけで終わらずジョブが始まること。"""
+        from discord_free import psp2_engine as E
+        B, bot = self._bot()
+        bot._reply = AsyncMock()
+        bot.psp2_creds.put("RF5", U1, "account")
+        bot.psp2_run_job = AsyncMock()
+        with patch.object(E, "available", return_value=True), patch.object(psp2, "live_on", return_value=True):
+            await B.FreeBot.psp2_announce(bot, "ORD5", {"ref": "RF5", "menu": "account"}, U1, SimpleNamespace())
+            await asyncio.gather(*bot._psp2_tasks.values())
+            await B.FreeBot.psp2_announce(bot, "ORD5", {"ref": "RF5", "menu": "account"}, U1, SimpleNamespace())   # 2回目（受け取り直し）
+        bot._reply.assert_awaited()                                    # その場の状態表示は維持される
+        bot.psp2_run_job.assert_awaited_once_with("ORD5", "RF5")       # ジョブは1回だけ始まる（二重起動しない）
+        self.assertIn("ORD5", bot._psp2_announced)
+        self.assertTrue(bot.psp2_creds.get("RF5")["paid"])             # 入金済みの印も付く
+
+    async def test_run_job_progress_dms_throttled(self):
+        """進捗イベントは、前回から120秒以上空いた時だけ進捗DMになる（開始・完了のDMは必ず来る）。"""
+        from discord_free import psp2_engine as E
+        B, bot = self._bot()
+        bot.psp2_creds.put("RF6", U1, "vroad", "abcd1234", "pw1234")
+        bot.psp2_creds.mark_paid("RF6", "ORD6")
+        clock = [1000.0]
+
+        async def fake_vroad(ref, cd, pw, on_event=None):
+            await on_event("started", {"kind": "vroad"})
+            p = {"matches": 5, "wins": 3, "losses": 1, "draws": 1, "gift_energy": 10}
+            await on_event("progress", p)          # 送る
+            await on_event("progress", p)          # 120秒空いていない → 間引く
+            clock[0] += 121
+            await on_event("progress", p)          # 120秒空いた → 送る
+            return {"ok": True, "stats": {"matches": 38, "wins": 30, "gift_energy": 40}}
+
+        with patch.object(E, "run_vroad", fake_vroad), patch("time.monotonic", lambda: clock[0]):
+            await B.FreeBot.psp2_run_job(bot, "ORD6", "RF6")
+        texts = [str(c.args[1]) for c in bot.dm.await_args_list if len(c.args) > 1]
+        self.assertTrue(any("開始しました" in t for t in texts))
+        self.assertEqual(sum("代行中です" in t for t in texts), 2)     # 進捗DMは間引かれて2回だけ
+        self.assertTrue(any("完了しました" in t for t in texts))
+
     async def test_run_job_vroad_success(self):
         from discord_free import psp2_engine as E
         B, bot = self._bot()

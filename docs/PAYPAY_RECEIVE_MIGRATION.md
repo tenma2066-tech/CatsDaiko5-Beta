@@ -286,6 +286,13 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+- **2026-12-08 プロスピ（新）：結果DMが来ない・進捗が見えない問題の修正**
+  - 原因：①本人がその場で受け取り操作をした経路（send_product 経由・interaction 付き）では、`psp2_announce` が状態表示だけ返して早期 return し、ジョブを開始しなかった（管理者のタダ注文などはこの経路になりやすく、「受付のまま永遠に動かない・DMも来ない」状態だった）。②橋渡し（psp2_engine）は "started" イベントしか送らず、周回中（最長40分超）の進捗が無かった。
+  - 修正：`psp2_announce` は interaction の有無にかかわらず、受付（同じ注文は1回だけ・二重起動／二重通知の防止は維持）＋自動実行の開始まで進める（旧 `psp_announce` と同じ形。その場の状態返信は維持し、受付DMは「あとから入金」のときだけ）。周回は farm のログから5試合ごとに "progress" イベントを出し（matches／wins／losses／draws／gift_energy）、bot 側は前回から120秒以上空いた時だけお客さんへ進捗DMを送る。開始・完了・失敗のDMは今までどおり必ず送る。
+  - お金への影響：なし（入金確認後の実行開始と通知だけの変更。料金・入金の扱いは変えていない）。
+  - テスト：test_discord_psp2.py に「interaction 付き announce でもジョブが1回だけ始まる」「進捗DMの間引き（120秒）」を追加、test_discord_psp2_engine.py に「5試合ごとの progress イベント」を追加。psp2 系は 29 件全パス・ruff 通過。test_discord_free.py の3件の失敗は変更前からあるもの（ベースでも同じ3件）で、今回の変更による新規失敗はなし。
+  - 主なファイル：discord_free/bot.py・discord_free/psp2_engine.py・discord_free/psp2.py・test_discord_psp2.py・test_discord_psp2_engine.py
+
 - **2026-12-08 プロスピ（新）パネルが起動時に消える不具合の修正**
   - 原因：パネルの種類一覧（`discord_free/core.py` の `PANEL_KINDS`）に `psp2` が無く、置いたパネルが起動時の片付けで「使わなくなったパネル」として消されていた（統合 PR #15 の入れ忘れ）。
   - 修正：`PANEL_KINDS` に `psp2` を追加。回帰テスト（`test_discord_psp2.py` に `PANEL_KINDS` の検査）を追加。

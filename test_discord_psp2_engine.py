@@ -7,8 +7,9 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 
-def _fake_engine(takeover_ok=True, farm_kwargs=None, stop_after=None):
-    """prospi_client の偽物。farm_pennant の呼ばれ方（安全既定）と引き継ぎの形を確かめる。"""
+def _fake_engine(takeover_ok=True, farm_kwargs=None, stop_after=None, realistic_log=False, farm_matches=3):
+    """prospi_client の偽物。farm_pennant の呼ばれ方（安全既定）と引き継ぎの形を確かめる。
+    realistic_log=True なら本物の farm と同じ形のログ（match N: result=R …）を farm_matches 試合分出す。"""
     mod = types.ModuleType("prospi_client")
 
     class Client:
@@ -56,10 +57,16 @@ def _fake_engine(takeover_ok=True, farm_kwargs=None, stop_after=None):
             if farm_kwargs is not None:
                 farm_kwargs.update(kw)
             log = kw.get("log") or (lambda *a: None)
-            for i in range(3):
-                log(f"match {i}")
+            for i in range(farm_matches):
+                if realistic_log:
+                    log(f"match {i + 1}: result=1 score=3-0")
+                else:
+                    log(f"match {i}")
                 if stop_after is not None and i == 0:
                     stop_after()   # テスト側のフック（E.stop を呼ぶ）→ 次の区切りで止まる
+            if realistic_log:
+                return {"matches": farm_matches, "wins": farm_matches, "losses": 0, "draws": 0,
+                        "energy_start": 0, "energy_end": 25, "gift_energy": 0, "stopped_reason": ""}
             return {"matches": 3, "wins": 2, "losses": 1, "draws": 0,
                     "energy_start": 0, "energy_end": 25, "gift_energy": 25, "stopped_reason": ""}
 
@@ -113,6 +120,22 @@ class Bridge(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r["stats"]["matches"], 3)
         self.assertIn("started", got)
         self.assertFalse(self.E.active("R1"))                   # 終わったら running は下りる
+
+    async def test_vroad_progress_events(self):
+        self.load.stop()
+        with patch.object(self.E, "_load", return_value=_fake_engine(realistic_log=True, farm_matches=12)):
+            got = []
+
+            async def on_event(kind, payload):
+                got.append((kind, payload))
+
+            r = await self.E.run_vroad("R9", "abcd1234", "pw", on_event)
+        self.load.start()
+        self.assertTrue(r["ok"], r)
+        prog = [p for k, p in got if k == "progress"]
+        self.assertEqual([p["matches"] for p in prog], [5, 10])   # 5試合ごとに進捗が出る
+        self.assertEqual((prog[0]["wins"], prog[1]["wins"]), (5, 10))
+        self.assertEqual(prog[0]["gift_energy"], 0)
 
     async def test_takeover_failure(self):
         self.load.stop()
