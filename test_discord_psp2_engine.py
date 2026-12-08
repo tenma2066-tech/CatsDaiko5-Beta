@@ -216,6 +216,44 @@ class Bridge(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved[0]["login_id"], "L9")            # 作った直後に資格情報を控える
         self.assertTrue(any(p.get("energy") == 3000 for p in saved))
 
+    async def test_stone_custom_target(self):
+        kw = {}
+        self.load.stop()
+        with patch.object(self.E, "_load", return_value=_fake_engine(until_kwargs=kw)):
+            got = []
+
+            async def on_event(kind, payload):
+                got.append((kind, payload))
+
+            r = await self.E.create_stone("R13", on_event, target_energy=3000)
+        self.load.start()
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(kw["target_energy"], 3000)            # 指定した目標が farm_until_energy に渡る
+        self.assertEqual(r["target"], 3000)
+        prog = [p for k, p in got if k == "progress"]
+        self.assertTrue(prog)
+        for p in prog:                                          # 進捗の target も指定値
+            self.assertEqual(p["target"], 3000)
+
+    async def test_stone_pending_reports_custom_target(self):
+        self.load.stop()
+        with patch.object(self.E, "_load", return_value=_fake_engine(stone_reached=False)):
+            r = await self.E.create_stone("R14", target_energy=2000)
+        self.load.start()
+        self.assertFalse(r["ok"])
+        self.assertTrue(r["pending"])
+        self.assertEqual(r["target"], 2000)                     # 未達の戻り値にも目標が入る（DMの文言用）
+        self.assertIn("2000", r["error"])
+
+    async def test_stone_out_of_range_target_falls_back_to_default(self):
+        kw = {}
+        self.load.stop()
+        with patch.object(self.E, "_load", return_value=_fake_engine(until_kwargs=kw)):
+            r = await self.E.create_stone("R15", target_energy=999)
+        self.load.start()
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(kw["target_energy"], 5000)            # 範囲外は既定5000に丸める
+
     async def test_stone_pending_when_not_reached(self):
         self.load.stop()
         with patch.object(self.E, "_load", return_value=_fake_engine(stone_reached=False)):

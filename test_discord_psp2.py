@@ -73,15 +73,44 @@ class MenusAndPrices(unittest.TestCase):
         with patch.dict(pricing.PRICES, {"psp2_stone": 1500}):
             self.assertIn("1,500円", psp2.menu_option("stone")[0])
 
-    def test_stone_menu_says_5000(self):
-        self.assertIn("5000", psp2.MENUS["stone"][2])          # 説明に育成目標（エナジー5000以上）が出る
+    def test_stone_menu_says_target_range(self):
+        self.assertIn("1000", psp2.MENUS["stone"][2])          # 説明に目標の指定範囲（1000〜5000）が出る
+        self.assertIn("5000", psp2.MENUS["stone"][2])
+        self.assertIn("1000", psp2.panel_text())
         self.assertIn("5000", psp2.panel_text())
+
+    def test_check_order_stone_target(self):
+        self.assertEqual(psp2.check_order("stone"), "")                       # 未指定はOK（既定5000）
+        self.assertEqual(psp2.check_order("stone", target_energy=1000), "")   # 下限
+        self.assertEqual(psp2.check_order("stone", target_energy=3000), "")
+        self.assertEqual(psp2.check_order("stone", target_energy=5000), "")   # 上限
+        self.assertIn("目標エナジー", psp2.check_order("stone", target_energy=999))
+        self.assertIn("目標エナジー", psp2.check_order("stone", target_energy=5001))
+
+    def test_parse_stone_target(self):
+        self.assertEqual(psp2.parse_stone_target(""), (5000, ""))             # 空欄は既定5000
+        self.assertEqual(psp2.parse_stone_target(" 3000 "), (3000, ""))
+        self.assertEqual(psp2.parse_stone_target("1000"), (1000, ""))
+        self.assertEqual(psp2.parse_stone_target("5000"), (5000, ""))
+        for bad in ("999", "5001", "abc", "30a0", "-100", "3.5", "３０００"):
+            v, err = psp2.parse_stone_target(bad)
+            self.assertIsNone(v, bad)
+            self.assertIn("目標エナジー", err)
 
     def test_progress_text_stone_shows_energy(self):
         p = {"matches": 10, "wins": 5, "losses": 4, "draws": 1, "gift_energy": 30,
              "energy": 1234, "target": 5000}
         self.assertIn("1234/5000", psp2.progress_text("stone", p))
         self.assertNotIn("1234/5000", psp2.progress_text("vroad", p))   # 周回には出さない
+
+    def test_stone_texts_use_specified_target(self):
+        p = {"matches": 10, "wins": 5, "losses": 4, "draws": 1, "gift_energy": 30,
+             "energy": 1234, "target": 3000}
+        self.assertIn("1234/3000", psp2.progress_text("stone", p))     # 進捗は指定した目標で出す
+        g = psp2.growing_text({"energy": 1200, "target": 3000})
+        self.assertIn("3000", g)                                       # 育成中DMも指定した目標
+        self.assertIn("1200", g)
+        self.assertIn("5000", psp2.growing_text({"energy": 1200}))     # 目標が無ければ既定5000
 
     def test_live_gate_default_off(self):
         with patch.dict(os.environ, {}, clear=False):
@@ -105,6 +134,17 @@ class CredStoreTest(unittest.TestCase):
         self.assertEqual(st.get("ref1")["outcome"]["trans_cd"], "wxyz9876")
         st.forget("ref1")
         self.assertIsNone(st.get("ref1"))
+
+    def test_target_energy_saved_and_resolved(self):
+        st = psp2.CredStore(None)
+        st.put("t1", U1, "stone", target_energy=3000)
+        self.assertEqual(st.get("t1")["target_energy"], 3000)          # 注文時の目標がレコードに残る
+        self.assertEqual(psp2.target_energy_of(st.get("t1")), 3000)
+        st.put("t2", U1, "stone")                                      # 未指定 → 既定5000
+        self.assertEqual(psp2.target_energy_of(st.get("t2")), 5000)
+        self.assertEqual(psp2.target_energy_of({"menu": "stone"}), 5000)        # 旧レコード（キーなし）
+        self.assertEqual(psp2.target_energy_of({"target_energy": 99999}), 5000)  # 範囲外は既定に丸める
+        self.assertEqual(psp2.target_energy_of(None), 5000)
 
     def test_progress_and_resumable_stone(self):
         st = psp2.CredStore(None)
@@ -353,6 +393,53 @@ class BotWiring(unittest.IsolatedAsyncioTestCase):
         _args, kwargs = fake.await_args
         self.assertIn("saved", kwargs)
         self.assertIn("on_progress_save", kwargs)
+
+    async def test_run_job_stone_uses_saved_target(self):
+        """石垢の目標は預かりレコードの保存値が create_stone に渡り、育成中DMもその目標で出る（再開時も同じ経路）。"""
+        from discord_free import psp2_engine as E
+        B, bot = self._bot()
+        bot.psp2_creds.put("RF9", U1, "stone", target_energy=3000)
+        bot.psp2_creds.mark_paid("RF9", "ORD9")
+        fake = AsyncMock(return_value={"ok": False, "pending": True, "energy": 1200, "target": 3000,
+                                       "error": "エナジー3000にはまだ届きませんでした（現在 1200）。"})
+        with patch.object(E, "create_stone", fake):
+            await B.FreeBot.psp2_run_job(bot, "ORD9", "RF9")
+        _args, kwargs = fake.await_args
+        self.assertEqual(kwargs["target_energy"], 3000)                # 保存済みの目標で farm を呼ぶ
+        texts = [str(c.args[1]) for c in bot.dm.await_args_list if len(c.args) > 1]
+        self.assertTrue(any("育成中" in t and "3000" in t for t in texts))
+        self.assertIsNone(bot.psp2_creds.get("RF9")["outcome"])        # 未達なので結果にはならない
+
+    async def test_buy_stone_opens_target_modal(self):
+        """石垢を選んだら、目標エナジーの入力モーダルが出る。"""
+        from discord_free import bot as B
+        bot = SimpleNamespace(is_blocked=lambda uid: False)
+        bot.psp2_buy = B.FreeBot.psp2_buy.__get__(bot)
+        ia = SimpleNamespace(user=SimpleNamespace(id=U1),
+                             response=SimpleNamespace(send_modal=AsyncMock(), send_message=AsyncMock()))
+        await bot.psp2_buy(ia, "stone")
+        modal = ia.response.send_modal.await_args.args[0]
+        self.assertIsInstance(modal, B.Psp2StoneModal)
+
+    async def test_stone_modal_rejects_bad_target(self):
+        """モーダルで範囲外・数字でない目標を入れたら、理由を返して注文は作らない。空欄は既定5000で確認画面へ。"""
+        from discord_free import bot as B
+        fake_bot = SimpleNamespace(psp2_create=AsyncMock())
+        for bad in ("999", "5001", "abc"):
+            modal = B.Psp2StoneModal(fake_bot)
+            modal.target._value = bad
+            ia = SimpleNamespace(response=SimpleNamespace(send_message=AsyncMock()))
+            await modal.on_submit(ia)
+            msg = str(ia.response.send_message.await_args.args[0])
+            self.assertIn("目標エナジー", msg, bad)
+        fake_bot.psp2_create.assert_not_called()                       # 注文は作られていない
+        modal = B.Psp2StoneModal(fake_bot)
+        modal.target._value = ""                                       # 空欄 → 既定5000で確認画面（エラーにしない）
+        ia = SimpleNamespace(response=SimpleNamespace(send_message=AsyncMock()))
+        await modal.on_submit(ia)
+        msg = str(ia.response.send_message.await_args.args[0])
+        self.assertIn("5,000", msg)
+        fake_bot.psp2_create.assert_not_called()                       # 確認画面の「次へ」で初めて作る
 
     async def test_tidy_resumes_unfinished_stone_only(self):
         """起動時：支払い済み・結果なしの石垢だけを拾って再開する。"""
