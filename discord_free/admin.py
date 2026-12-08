@@ -350,7 +350,7 @@ def pause_text() -> str:
 
 # ---------------------------------------------------------------- ボタンの動き
 async def _run_op(ia, name: str, args: dict | None = None, *, title: str = "", pin: str = "", code: str = "",
-                  defer: bool | None = None):
+                  defer: bool | None = None, ticket: str = ""):
     """操作の台帳（opsreg）を通して実行し、結果を押した人にだけ見せる。VPS の管理画面も同じ台帳を呼ぶ。
     見るだけの操作は見出しつき（埋め込み）、変える操作はふつうの文で返す。返事をしてから、パネルを作り直す。
     defer：先に「考え中」にするか（既定は見るだけの操作だけ。設定の変更はすぐ終わるので、そのまま返事をする）。"""
@@ -360,7 +360,7 @@ async def _run_op(ia, name: str, args: dict | None = None, *, title: str = "", p
         defer = o is None or o.kind == "view"
     if defer and not ia.response.is_done():
         await _thinking(ia)
-    r = await opsreg.call(ia.client, name, args, who=ia.user.id, via="discord", pin=pin, code=code, refresh_later=True)
+    r = await opsreg.call(ia.client, name, args, who=ia.user.id, via="discord", pin=pin, code=code, ticket=ticket, refresh_later=True)
     if not r["ok"]:
         await _send(ia, "⚠️ " + r["text"])
         if o is not None and o.needs_auth and console.locked_minutes(ia.client.settings):
@@ -3715,6 +3715,7 @@ ACTIONS.update({"fs_home": _fs_home, "fs_repo": _fs_repo, "fs_host": _fs_host, "
 def muse_panel_text(bot) -> str:
     from discord_free import musebridge as M
     on = bool(bot.settings.get("muse_on"))
+    free = bool(bot.settings.get("muse_free"))
     synced = float(bot.settings.get("muse_synced") or 0)
     try:
         wait = M.waiting_count() if M.ready() else 0
@@ -3723,9 +3724,12 @@ def muse_panel_text(bot) -> str:
     return ("## 🤝 Muse の連絡口（管理者だけ）\n"
             "リモートの AI「Muse」が、非公開リポジトリ `muse-bridge` に置いたお願いを、1分ごとに取り込みます。\n"
             "・見るだけ（状態・ログ・コード・git・テスト・見るだけの操作）は、すぐ実行して結果を返します。\n"
-            "・変える操作・Mac のコマンド・反映（deploy）は、ここに承認カード → ✅ のときだけ（コマンドと反映は暗証番号＋6桁も）。\n"
-            "・お金・ログイン・遠隔操作は受け付けません。コードの変更は Codex と同じく PR で（マージはあなた）。\n\n"
+            + ("・🔓 **承認なしモード**：変える操作・Mac のコマンド・反映（deploy）も、承認なしですぐ実行します（やったことはここに流れます）。\n"
+               if free else
+               "・変える操作・Mac のコマンド・反映（deploy）は、ここに承認カード → ✅ のときだけ（コマンドと反映は暗証番号＋6桁も）。\n")
+            + "・台帳のお金・ログイン・遠隔操作は受け付けません。コードの変更は Codex と同じく PR で（マージはあなた）。\n\n"
             + ("🟢 **動いています**" if on else "🔴 **止めています**")
+            + ("　🔓 **承認なし**" if free else "")
             + (f"　最後の取り込み：{time.strftime('%m/%d %H:%M', time.localtime(synced))}" if synced else "")
             + f"　⏳ 承認待ち：**{wait}件**")
 
@@ -3735,6 +3739,7 @@ class MusePanel(discord.ui.View):
         super().__init__(timeout=None)
         _btn(self, "⏯ 動かす／止める", "free:adm:muse:power", "muse_power", discord.ButtonStyle.primary)
         _btn(self, "🔄 今すぐ取り込む", "free:adm:muse:sync", "muse_sync", discord.ButtonStyle.secondary)
+        _btn(self, "🔓 承認なしモード 入れる／切る", "free:adm:muse:free", "muse_free", discord.ButtonStyle.danger)
 
 
 async def _muse_power(ia):
@@ -3751,6 +3756,17 @@ async def _muse_sync(ia):
     await ia.client.refresh_panels({"muse"})
 
 
+async def _muse_free(ia):
+    """承認なしモード（2026-12-08）：切るのはいつでも。入れるのは暗証番号＋6桁を30分以内に通しているときだけ。"""
+    from discord_free import opsreg
+    if ia.client.settings.get("muse_free"):
+        return await _run_op(ia, "muse_free_off")
+    if not console.unlocked(ia.client.settings, ia.user.id) or console.locked_minutes(ia.client.settings):
+        return await ia.response.send_message("🔒 承認なしモードを入れるには、先に暗証番号（＋iPhone の6桁）が要ります。通したら、もう一度押してください。",
+                                              ephemeral=True, view=unlock_view())
+    await _run_op(ia, "muse_free_on", ticket=opsreg.grant(ia.user.id, "muse_free_on"))
+
+
 VIEWS["muse"] = MusePanel
 TITLES["muse"] = "🤝 Muse"
-ACTIONS.update({"muse_power": _muse_power, "muse_sync": _muse_sync})
+ACTIONS.update({"muse_power": _muse_power, "muse_sync": _muse_sync, "muse_free": _muse_free})

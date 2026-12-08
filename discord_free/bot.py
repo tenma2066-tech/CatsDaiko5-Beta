@@ -2723,6 +2723,13 @@ class FreeBot(discord.Client):
                     text, err = await self.muse_tool(req["tool"], req["input"])
                     await asyncio.to_thread(M.write_result, req["id"], req["tool"], "error" if err else "done", text, req["reason"])
                     await asyncio.to_thread(M.move, path, "done")
+                elif self.settings.get("muse_free"):
+                    # 🔓 承認なしモード（2026-12-08 オーナーの指示）：承認カードを出さずにすぐ実行し、チャンネルには「やったこと」だけ知らせる
+                    text, state = await self.muse_run(req, self._muse_owner())
+                    await asyncio.to_thread(M.write_result, req["id"], req["tool"], state, text, req["reason"])
+                    await asyncio.to_thread(M.move, path, "done")
+                    admin.console.audit(self._muse_owner(), f"Muse のお願い {req['id']}（{req['tool']}）を承認なしで実行")
+                    await self.muse_notice(req, state, text)
                 elif await asyncio.to_thread(M.waiting_count) >= M.WAIT_MAX:
                     await asyncio.to_thread(M.write_result, req["id"], req["tool"], "refused",
                                             f"承認待ちが{M.WAIT_MAX}件たまっているので受け付けません。オーナーが片づけてから、もう一度。", req["reason"])
@@ -2763,10 +2770,37 @@ class FreeBot(discord.Client):
                 await self.dm(int(o), text, muse_view(req["id"]))
         return text
 
+    async def muse_run(self, req: dict, who: int) -> tuple[str, str]:
+        """変える操作・コマンド・反映を実際に動かす（承認後・または承認なしモード）。戻り値は (結果の文, done|error)。"""
+        from discord_free import musebridge as M
+        from discord_free import opsreg
+        if req["tool"] == M.APPROVE_OP:
+            r = await opsreg.call(self, str(req["input"].get("name")), adminai.args_dict(req["input"].get("args")), who=who, via="discord")
+            return f"{r['title']}：{r['text']}", ("done" if r["ok"] else "error")
+        if req["tool"] == "run_shell":
+            text = await asyncio.to_thread(adminai.do_exec, "run_shell", {"command": req["input"].get("command")})
+            return text, ("done" if text.startswith("終了コード 0") or text.startswith("✅") else "error")
+        text = await asyncio.to_thread(M.deploy)
+        return text, ("done" if text.startswith("✅") or text.startswith("新しいコミット") else "error")
+
+    async def muse_notice(self, req: dict, state: str, text: str) -> None:
+        """承認なしモードで実行したことを「🤝｜muse」に知らせる（ボタンなし・後から見返せるように）。"""
+        tool, inp = req["tool"], req["input"]
+        what = (f"```bash\n{str(inp.get('command') or '')[:800].replace('```', 'ˋˋˋ')}\n```" if tool == "run_shell"
+                else f"`{inp.get('name')}`" if tool != "deploy" else "反映（deploy）")
+        first = adminai.redact(text).splitlines()[0][:200] if text else ""
+        msg = (f"🔓 **Muse が承認なしで実行** `{req['id']}`（{tool}）\n{what}\n理由：{req['reason'] or '（なし）'}\n"
+               f"→ {'✅' if state == 'done' else '⚠️'} {first}")[:1990]
+        try:
+            ch = self._panel_channel("muse")
+            if ch is not None:
+                await ch.send(msg, allowed_mentions=discord.AllowedMentions.none())
+        except Exception:  # noqa: BLE001  知らせが送れなくても実行は済んでいる
+            log.exception("free: muse notice failed")
+
     async def muse_decide(self, ia: discord.Interaction, rid: str, ok: bool) -> None:
         """✅／❌：オーナーが押したときだけ実行し、結果を muse-bridge に書いて push。"""
         from discord_free import musebridge as M
-        from discord_free import opsreg
         if ia.user.id not in self.cfg.owners:
             return await ia.response.send_message(DENIED, ephemeral=True)
         req = await asyncio.to_thread(M.waiting, rid)
@@ -2781,16 +2815,11 @@ class FreeBot(discord.Client):
         path = M.REPO_DIR / "requests" / "waiting" / f"{rid}.json"
         if not ok:
             text, state, where = "オーナーが見送りました。", "rejected", "rejected"
-        elif req["tool"] == M.APPROVE_OP:
-            r = await opsreg.call(self, str(req["input"].get("name")), adminai.args_dict(req["input"].get("args")), who=ia.user.id, via="discord")
-            text, state, where = f"{r['title']}：{r['text']}", ("done" if r["ok"] else "error"), "done"
-        elif req["tool"] == "run_shell":
-            text = await asyncio.to_thread(adminai.do_exec, "run_shell", {"command": req["input"].get("command")})
-            state, where = ("done" if text.startswith("終了コード 0") or text.startswith("✅") else "error"), "done"
         else:
-            await ia.message.edit(content=ia.message.content[:1800] + "\n**→ ⏳ 反映しています（テストに数分）…**", view=None)
-            text = await asyncio.to_thread(M.deploy)
-            state, where = ("done" if text.startswith("✅") or text.startswith("新しいコミット") else "error"), "done"
+            if req["tool"] == "deploy":
+                await ia.message.edit(content=ia.message.content[:1800] + "\n**→ ⏳ 反映しています（テストに数分）…**", view=None)
+            text, state = await self.muse_run(req, ia.user.id)
+            where = "done"
         admin.console.audit(ia.user.id, f"Muse のお願い {rid}（{req['tool']}）を{'実行' if ok else '見送り'}")
         try:
             await asyncio.to_thread(M.pull)

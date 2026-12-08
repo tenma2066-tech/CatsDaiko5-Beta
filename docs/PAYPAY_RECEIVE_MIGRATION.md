@@ -1948,6 +1948,15 @@ python3 mint_paypay_token.py
 - **開発環境**：この作業機に `uv` + Python 3.12 + venv（依存・pytest・ruff）を常設。テスト・lint が
   ローカルで通せる（CLAUDE.md 参照）。Playwright の chromium はCDN不通で未導入だが、WAF通過は
   システムの Google Chrome（channel="chrome"）で代替できる。
+- **2026-12-07 iPhone から Mac の画面を操作する準備（リポジトリ外）**。画面共有（VNC）＋Tailscale（ログイン前から動く
+  LaunchDaemon）を入れるスクリプト `~/catsdaiko-host/remote-gui/setup.sh` を用意。root が要るので、オーナーが遠隔操作コンソールで
+  `sudo sh ~/catsdaiko-host/remote-gui/setup.sh` を一度打つ。結果とログインURLは `~/catsdaiko-host/remote-gui/status.txt`。
+  iPhone 側は Tailscale と VNC ビューア（無料）が要る。Tailscale は `--accept-dns=false`（DNS・既定ルートは変えない）。
+- **2026-12-08 🔓 Muse の承認なしモード**（オーナーの指示「Muse にもこの Mac を直接操作できるように」。危険の説明のうえで「承認なしで何でも」を選択）。
+  「🤝 Muse」パネルの「🔓 承認なしモード 入れる／切る」。入れると Muse の `run_shell`・`request_change_operation`・`deploy` を承認カードなしで
+  すぐ実行し、やったこと（コマンドと結果の1行目）を「🤝｜muse」に流す・監査ログにも残す。入れるのは台帳 `muse_free_on`（console＝暗証番号＋6桁）、
+  切るのは `muse_free_off`（いつでも）。既定は切。変わらないもの：1時間60件の上限・秘密のファイルに触れるコマンドの拒否・結果の伏せ字・
+  ファイル直接書き換え/コミットは PR で・台帳のお金/ログイン/遠隔操作は不可。`bot.muse_run`（承認後と共通の実行）・`bot.muse_notice`。
 
 ## 17. 未解決：トークンが1〜2時間で切れる問題（IP対策・判断待ち）
 

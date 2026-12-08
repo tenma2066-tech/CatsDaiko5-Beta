@@ -95,7 +95,7 @@ class Cycle(Base):
                               _panel_channel=lambda k: ch if k == "muse" else None,
                               admin_ai_tool=AsyncMock(return_value=("ログの中身 token=sk-ant-abc123secret", False)),
                               admin_ai_status=AsyncMock(return_value="状態：元気"), free=SimpleNamespace(A=SimpleNamespace(paypay_gateway=None)))
-        for name in ("muse_cycle", "muse_tool", "muse_card", "muse_status_text", "_muse_owner", "muse_decide"):
+        for name in ("muse_cycle", "muse_tool", "muse_card", "muse_status_text", "_muse_owner", "muse_decide", "muse_run", "muse_notice"):
             setattr(bot, name, getattr(B.FreeBot, name).__get__(bot))
         return bot, ch
 
@@ -155,6 +155,28 @@ class Cycle(Base):
         stranger = SimpleNamespace(user=SimpleNamespace(id=99), response=SimpleNamespace(send_message=AsyncMock()))
         asyncio.run(bot.muse_decide(stranger, "r-sh", True))
         self.assertEqual(stranger.response.send_message.await_args.args[0], "この操作は管理者だけができます。")
+
+    def test_free_mode_runs_without_card(self):
+        bot, ch = self._bot()
+        bot.settings.set("muse_free", True)                                              # 🔓 承認なしモード（2026-12-08）
+        self.put("f-sh", "run_shell", {"command": "echo hi"}, "確認")
+        self.put("f-op", "request_change_operation", {"name": "pause_set", "args": []})
+        self.put("f-edit", "edit_file", {"path": "x"})
+        with patch("discord_free.admin.sales_text", return_value=""), \
+             patch("discord_free.adminai.do_exec", return_value="終了コード 0\nhi") as ex, \
+             patch("discord_free.opsreg.call", AsyncMock(return_value={"ok": True, "title": "t", "text": "済"})) as call, \
+             patch("discord_free.admin.console.audit"):
+            asyncio.run(bot.muse_cycle())
+        ex.assert_called_once()
+        self.assertEqual(call.await_args.args[1], "pause_set")
+        self.muse_pull()
+        self.assertIn("✅ 完了", (self.muse / "results" / "f-sh.md").read_text())
+        self.assertIn("✅ 完了", (self.muse / "results" / "f-op.md").read_text())
+        self.assertIn("🚫", (self.muse / "results" / "f-edit.md").read_text())           # ファイル直接書き換えは引き続き PR で
+        self.assertFalse(list((self.muse / "requests" / "waiting").glob("*.json")) if (self.muse / "requests" / "waiting").exists() else [])
+        sent = [c.args[0] for c in ch.send.await_args_list]
+        self.assertTrue(any("承認なしで実行" in t and "echo hi" in t for t in sent))
+        self.assertTrue(all("view" not in c.kwargs for c in ch.send.await_args_list))  # 承認カード（ボタン）は出さない
 
     def test_rate_limit_and_off(self):
         bot, _ch = self._bot()
@@ -241,6 +263,9 @@ class Panel(unittest.TestCase):
         v = admin.VIEWS["muse"]()
         self.assertTrue(all(c.custom_id.startswith("free:adm:muse:") for c in v.children))
         self.assertTrue(all(admin.ACTIONS.get("muse_" + c.custom_id.split(":")[-1]) for c in v.children))
+        from discord_free import opsreg
+        self.assertEqual(opsreg.REG["muse_free_on"].kind, "console")                    # 入れるのは二段構え
+        self.assertEqual(opsreg.REG["muse_free_off"].kind, "change")                    # 切るのはいつでも
 
 
 if __name__ == "__main__":

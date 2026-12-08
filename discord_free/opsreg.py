@@ -1606,6 +1606,20 @@ async def _muse_power(bot, a):
             else "🔴 Muse の連絡口を止めました（お願いは取り込みません。承認待ちのカードは押せます）。")
 
 
+@op("muse_free_on", "🔓 Muse の承認なしモードを入れる", "server", "console", refresh=("muse",))
+async def _muse_free_on(bot, a):
+    # 2026-12-08 オーナーの指示：Muse に Mac を直接操作させる。入れると、コマンド・変える操作・反映を承認カードなしで実行する。
+    # 入れるのは遠隔操作と同じ二段構え（暗証番号＋6桁）。切るのはいつでも（muse_free_off）。
+    bot.settings.set("muse_free", True)
+    return "🔓 Muse の承認なしモードを入れました。Mac のコマンド・変える操作・反映を、承認なしですぐ実行します（実行したことは「🤝｜muse」に流れます）。"
+
+
+@op("muse_free_off", "🔒 Muse の承認なしモードを切る", "server", "change", refresh=("muse",))
+async def _muse_free_off(bot, a):
+    bot.settings.set("muse_free", False)
+    return "🔒 承認なしモードを切りました。これまで通り承認カードを出します。"
+
+
 @op("files_install", "📁 Mac のファイルの専用チャンネルを作ってパネルを置く", "server", "change")
 async def _files_install(bot, a):
     try:
