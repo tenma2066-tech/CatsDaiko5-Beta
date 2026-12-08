@@ -583,9 +583,10 @@ class BokuKindView(discord.ui.View):
         b1 = discord.ui.Button(label="🔑 既存アカウントで", style=discord.ButtonStyle.primary)
         b1.callback = self._existing
         self.add_item(b1)
-        b2 = discord.ui.Button(label="🆕 新規アカウントで", style=discord.ButtonStyle.success)
-        b2.callback = self._new
-        self.add_item(b2)
+        if boku_mod.NEW_OPEN:   # 2026-12-08 新規作成は調整中（boku.NEW_OPEN）
+            b2 = discord.ui.Button(label="🆕 新規アカウントで", style=discord.ButtonStyle.success)
+            b2.callback = self._new
+            self.add_item(b2)
 
     async def _existing(self, interaction: discord.Interaction):
         await interaction.response.send_modal(BokuModal(self.bot, self.menus))
@@ -4893,7 +4894,8 @@ class FreeBot(discord.Client):
         await interaction.response.send_message(
             f"👹 **{boku_mod.menus_label(picked)}**\nアカウントの種類を選んでください。\n"
             "・🔑 既存アカウント：ゲーム内の「データバックアップ」のID・パスワードを預けて代行します\n"
-            "・🆕 新規アカウント：新しいアカウントを作って、メニューを適用した状態でお渡しします",
+            + ("・🆕 新規アカウント：新しいアカウントを作って、メニューを適用した状態でお渡しします" if boku_mod.NEW_OPEN
+               else "・🆕 新規アカウント：いまは調整中のためお休みしています"),
             view=BokuKindView(self, picked), ephemeral=True)
 
     async def boku_create(self, interaction: discord.Interaction, menus: list, kind: str, user_id: str, password: str):

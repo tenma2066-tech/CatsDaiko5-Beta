@@ -33,7 +33,7 @@ class MenusAndPrices(unittest.TestCase):
 
     def test_check_order(self):
         self.assertEqual(boku.check_order(["coin"], "existing", "123456789", "abcd1234"), "")
-        self.assertEqual(boku.check_order(["coin"], "new"), "")
+        self.assertEqual(boku.check_order(["coin"], "new"), "" if boku.NEW_OPEN else boku.NEW_CLOSED_MSG)   # 2026-12-08 新規は調整中
         self.assertIn("メニュー", boku.check_order([], "new"))
         self.assertIn("メニュー", boku.check_order(["xxx"], "new"))
         self.assertIn("種類", boku.check_order(["coin"], "xxx"))
