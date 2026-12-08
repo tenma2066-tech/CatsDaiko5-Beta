@@ -1957,6 +1957,12 @@ python3 mint_paypay_token.py
   すぐ実行し、やったこと（コマンドと結果の1行目）を「🤝｜muse」に流す・監査ログにも残す。入れるのは台帳 `muse_free_on`（console＝暗証番号＋6桁）、
   切るのは `muse_free_off`（いつでも）。既定は切。変わらないもの：1時間60件の上限・秘密のファイルに触れるコマンドの拒否・結果の伏せ字・
   ファイル直接書き換え/コミットは PR で・台帳のお金/ログイン/遠隔操作は不可。`bot.muse_run`（承認後と共通の実行）・`bot.muse_notice`。
+- **2026-12-08 🔑 Muse の SSH の入口**（オーナー「ちがう、あなた（Mac の Claude）みたいに操作できるように」→「Muse が直接 Mac に入る」）。
+  `discord_free/musessh.py`：Muse 専用の sshd を root なしで 127.0.0.1:2222 に（鍵だけ・パスワード不可・転送不可）、外からは**専用の Tor の .onion**
+  経由だけ（お店のツムツム用 Tor 9050 とは別・SocksPort 0）。設定・鍵・ログは `~/catsdaiko-host/muse-ssh/`。ボットが1分ごとに見張り（`muse_ssh_tick`）、
+  ログインがあれば「🤝｜muse」に知らせる。パネル「🔑 SSH の入口 開く／閉じる」（開く＝台帳 `muse_ssh_on`・console／閉じる＝`muse_ssh_off`・接続も切る）・
+  「🗑 SSH の鍵を全部消す」。Muse の公開鍵はお願い `register_ssh_key`（承認なしモードでも必ず ✅＋暗証番号・`ALWAYS_ASK`）で登録し、
+  結果に入り方（.onion アドレスと ssh のコマンド）を返す。入った Muse はこの Mac のユーザーとして何でもできる（Mac の Claude と同じ）。
 
 ## 17. 未解決：トークンが1〜2時間で切れる問題（IP対策・判断待ち）
 

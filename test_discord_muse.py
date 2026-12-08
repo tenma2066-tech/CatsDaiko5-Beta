@@ -190,7 +190,8 @@ class Cycle(Base):
 
     def test_tick_off(self):
         from discord_free import bot as B
-        b = SimpleNamespace(settings=S.Settings(os.path.join(self.tmp.name, "s2.json")), MUSE_EVERY=0, muse_cycle=AsyncMock())
+        b = SimpleNamespace(settings=S.Settings(os.path.join(self.tmp.name, "s2.json")), MUSE_EVERY=0, muse_cycle=AsyncMock(),
+                            muse_ssh_tick=AsyncMock())
         asyncio.run(B.FreeBot.muse_tick(b))
         b.muse_cycle.assert_not_called()                                                # 止めているときは取り込まない
 
@@ -254,6 +255,53 @@ class Deploy(unittest.TestCase):
         self.assertIn("discord-free ではありません", M.deploy())
 
 
+class Ssh(Base):
+    """🔑 SSH の入口（musessh.py・2026-12-08）。sshd・Tor は起こさない（設定・鍵・ログだけ）。"""
+    KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGb4Qm1n2v3x0yYkqk6Jm8jq6f0n1Zl2cS6b2W3uY4Zs muse@cloud"
+
+    def setUp(self):
+        super().setUp()
+        from discord_free import musessh
+        self.S = musessh
+        self.p2 = patch.object(musessh, "DIR", Path(self.tmp.name) / "ssh")
+        self.p2.start()
+
+    def tearDown(self):
+        self.p2.stop()
+        super().tearDown()
+
+    def test_keys(self):
+        S2 = self.S
+        self.assertTrue(S2.check_key("-----BEGIN OPENSSH PRIVATE KEY-----"))           # 秘密鍵・変な形は断る
+        self.assertTrue(S2.check_key(self.KEY + "\nssh-ed25519 AAAA"))                  # 鍵は1つ・1行だけ
+        self.assertEqual(S2.check_key(self.KEY), "")
+        self.assertTrue(S2.add_key(self.KEY).startswith("✅ 鍵を登録"))
+        self.assertIn("もう登録", S2.add_key(self.KEY))
+        self.assertEqual(len(S2.keys()), 1)
+        cfg = (S2.DIR / "sshd_config").read_text()
+        for must in ("ListenAddress 127.0.0.1", "PasswordAuthentication no", "PermitRootLogin no"):
+            self.assertIn(must, cfg)
+        self.assertIn("HiddenServicePort 22 127.0.0.1:2222", (S2.DIR / "torrc").read_text())
+        self.assertIn("ProxyCommand", S2.how_to())
+        S2.clear_keys()
+        self.assertEqual(S2.keys(), [])
+
+    def test_logins(self):
+        self.S.DIR.mkdir(parents=True)
+        (self.S.DIR / "sshd.log").write_text("x\nAccepted publickey for u from 127.0.0.1 port 1 ssh2: ED25519 SHA256:abc\n")
+        lines, pos = self.S.new_logins(0)
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(self.S.new_logins(pos)[0], [])                                 # 同じ行は2回知らせない
+
+    def test_classify_and_always_ask(self):
+        req = {"id": "k", "tool": "register_ssh_key", "input": {"public_key": "nope"}, "reason": ""}
+        self.assertEqual(M.classify(req, {}, {})[0], "refuse")
+        req["input"]["public_key"] = self.KEY
+        self.assertEqual(M.classify(req, {}, {})[0], "approve")
+        self.assertIn("register_ssh_key", M.ALWAYS_ASK)                                 # 承認なしモードでも聞く
+        self.assertIn("register_ssh_key", M.APPROVE_EXEC)                               # ✅＋暗証番号
+
+
 class Panel(unittest.TestCase):
     def test_registered(self):
         from discord_free import admin, core
@@ -266,6 +314,8 @@ class Panel(unittest.TestCase):
         from discord_free import opsreg
         self.assertEqual(opsreg.REG["muse_free_on"].kind, "console")                    # 入れるのは二段構え
         self.assertEqual(opsreg.REG["muse_free_off"].kind, "change")                    # 切るのはいつでも
+        self.assertEqual(opsreg.REG["muse_ssh_on"].kind, "console")
+        self.assertEqual(opsreg.REG["muse_ssh_off"].kind, "change")
 
 
 if __name__ == "__main__":

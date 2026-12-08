@@ -2655,6 +2655,7 @@ class FreeBot(discord.Client):
 
     async def muse_tick(self) -> None:
         """1分ごと：muse-bridge を取り込み、お願いを振り分ける（重い道具もあるので裏で・重ならないように）。"""
+        await self.muse_ssh_tick()
         if not self.settings.get("muse_on"):
             return
         t = getattr(self, "_muse_task", None)
@@ -2662,6 +2663,28 @@ class FreeBot(discord.Client):
             return
         self._muse_at = time.time()
         self._muse_task = asyncio.create_task(self.muse_cycle())
+
+    async def muse_ssh_tick(self) -> None:
+        """🔑 SSH の入口（musessh.py）：開いているのに止まっていれば起こす・閉じているのに動いていれば止める・ログインを知らせる。"""
+        from discord_free import musessh
+        try:
+            on = bool(self.settings.get("muse_ssh_on"))
+            r = await asyncio.to_thread(musessh.running)
+            if on and not all(r.values()):
+                await asyncio.to_thread(musessh.start)
+            elif not on and any(r.values()):
+                await asyncio.to_thread(musessh.stop)
+            lines, pos = await asyncio.to_thread(musessh.new_logins, int(self.settings.get("muse_ssh_log_at") or 0))
+            if pos != int(self.settings.get("muse_ssh_log_at") or 0):
+                self.settings.set("muse_ssh_log_at", pos)
+            ch = self._panel_channel("muse") if lines else None
+            if ch is not None:
+                await ch.send("🔑 **Muse が SSH でこの Mac に入りました**\n```\n" + "\n".join(x[-160:] for x in lines) + "\n```"
+                              "-# 心当たりがなければ、パネルの「🔑 SSH の入口」で閉じて、鍵を消してください。",
+                              allowed_mentions=discord.AllowedMentions.none())
+        except Exception:  # noqa: BLE001  入口の不調でボットは止めない
+            log.exception("free: muse ssh tick failed")
+            await self.alert("muse_ssh_fail", "⚠️ **Muse の SSH の入口がうまく動きません**。ログを見てください。")
 
     def _muse_owner(self) -> int:
         return int(sorted(self.cfg.owners)[0]) if self.cfg.owners else 0
@@ -2723,7 +2746,7 @@ class FreeBot(discord.Client):
                     text, err = await self.muse_tool(req["tool"], req["input"])
                     await asyncio.to_thread(M.write_result, req["id"], req["tool"], "error" if err else "done", text, req["reason"])
                     await asyncio.to_thread(M.move, path, "done")
-                elif self.settings.get("muse_free"):
+                elif self.settings.get("muse_free") and req["tool"] not in M.ALWAYS_ASK:
                     # 🔓 承認なしモード（2026-12-08 オーナーの指示）：承認カードを出さずにすぐ実行し、チャンネルには「やったこと」だけ知らせる
                     text, state = await self.muse_run(req, self._muse_owner())
                     await asyncio.to_thread(M.write_result, req["id"], req["tool"], state, text, req["reason"])
@@ -2754,6 +2777,11 @@ class FreeBot(discord.Client):
         if tool == M.APPROVE_OP:
             op = change[str(inp.get("name"))]
             body = adminai.change_card(op, adminai.args_dict(inp.get("args")), req["reason"])
+        elif tool == "register_ssh_key":
+            from discord_free import musessh
+            fp = await asyncio.to_thread(musessh.fingerprint, " ".join(str(inp.get("public_key") or "").split()))
+            body = ("🔑 **Muse が SSH の鍵を登録したいと言っています**（登録すると、入口が開いているあいだ Muse がこの Mac に直接入れます）\n"
+                    f"```\n{fp}\n```理由：{req['reason'] or '（なし）'}\n-# 押すまで登録しません（暗証番号＋6桁を30分以内に通していないと、先に求めます）。")
         elif tool == "run_shell":
             body, _err = adminai.exec_card("run_shell", {"command": inp.get("command"), "reason": inp.get("reason") or req["reason"]})
         else:   # deploy
@@ -2780,6 +2808,14 @@ class FreeBot(discord.Client):
         if req["tool"] == "run_shell":
             text = await asyncio.to_thread(adminai.do_exec, "run_shell", {"command": req["input"].get("command")})
             return text, ("done" if text.startswith("終了コード 0") or text.startswith("✅") else "error")
+        if req["tool"] == "register_ssh_key":
+            from discord_free import musessh
+            text = await asyncio.to_thread(musessh.add_key, req["input"].get("public_key"))
+            if not text.startswith("✅"):
+                return text, "error"
+            if not self.settings.get("muse_ssh_on"):
+                text += "\n（SSH の入口はいま閉じています。オーナーが「🔑 SSH の入口」を開くと入れます）"
+            return text + "\n\n" + await asyncio.to_thread(musessh.how_to), "done"
         text = await asyncio.to_thread(M.deploy)
         return text, ("done" if text.startswith("✅") or text.startswith("新しいコミット") else "error")
 

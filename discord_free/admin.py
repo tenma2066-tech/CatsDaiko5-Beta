@@ -3716,6 +3716,12 @@ def muse_panel_text(bot) -> str:
     from discord_free import musebridge as M
     on = bool(bot.settings.get("muse_on"))
     free = bool(bot.settings.get("muse_free"))
+    ssh_on = bool(bot.settings.get("muse_ssh_on"))
+    from discord_free import musessh
+    try:
+        ssh_run, ssh_keys, ssh_host = all(musessh.running().values()), len(musessh.keys()), musessh.onion()
+    except OSError:
+        ssh_run, ssh_keys, ssh_host = False, 0, ""
     synced = float(bot.settings.get("muse_synced") or 0)
     try:
         wait = M.waiting_count() if M.ready() else 0
@@ -3730,6 +3736,10 @@ def muse_panel_text(bot) -> str:
             + "・台帳のお金・ログイン・遠隔操作は受け付けません。コードの変更は Codex と同じく PR で（マージはあなた）。\n\n"
             + ("🟢 **動いています**" if on else "🔴 **止めています**")
             + ("　🔓 **承認なし**" if free else "")
+            + "\n🔑 **SSH の入口**（Muse が直接 Mac に入る）："
+            + (("🟢 開いています" if ssh_run else "🟡 開く設定・起動中") if ssh_on else "🔴 閉じています")
+            + f"　鍵：{ssh_keys}個"
+            + (f"\n-# アドレス：`{ssh_host}`（Tor 経由・鍵がないと入れません）" if ssh_on and ssh_host else "")
             + (f"　最後の取り込み：{time.strftime('%m/%d %H:%M', time.localtime(synced))}" if synced else "")
             + f"　⏳ 承認待ち：**{wait}件**")
 
@@ -3740,6 +3750,8 @@ class MusePanel(discord.ui.View):
         _btn(self, "⏯ 動かす／止める", "free:adm:muse:power", "muse_power", discord.ButtonStyle.primary)
         _btn(self, "🔄 今すぐ取り込む", "free:adm:muse:sync", "muse_sync", discord.ButtonStyle.secondary)
         _btn(self, "🔓 承認なしモード 入れる／切る", "free:adm:muse:free", "muse_free", discord.ButtonStyle.danger)
+        _btn(self, "🔑 SSH の入口 開く／閉じる", "free:adm:muse:ssh", "muse_ssh", discord.ButtonStyle.danger)
+        _btn(self, "🗑 SSH の鍵を全部消す", "free:adm:muse:sshclear", "muse_sshclear", discord.ButtonStyle.secondary)
 
 
 async def _muse_power(ia):
@@ -3767,6 +3779,22 @@ async def _muse_free(ia):
     await _run_op(ia, "muse_free_on", ticket=opsreg.grant(ia.user.id, "muse_free_on"))
 
 
+async def _muse_ssh(ia):
+    """SSH の入口（2026-12-08）：閉じるのはいつでも。開くのは暗証番号＋6桁を30分以内に通しているときだけ。"""
+    from discord_free import opsreg
+    if ia.client.settings.get("muse_ssh_on"):
+        return await _run_op(ia, "muse_ssh_off", defer=True)
+    if not console.unlocked(ia.client.settings, ia.user.id) or console.locked_minutes(ia.client.settings):
+        return await ia.response.send_message("🔒 SSH の入口を開くには、先に暗証番号（＋iPhone の6桁）が要ります。通したら、もう一度押してください。",
+                                              ephemeral=True, view=unlock_view())
+    await _run_op(ia, "muse_ssh_on", ticket=opsreg.grant(ia.user.id, "muse_ssh_on"), defer=True)
+
+
+async def _muse_sshclear(ia):
+    await _run_op(ia, "muse_ssh_keys_clear")
+
+
 VIEWS["muse"] = MusePanel
 TITLES["muse"] = "🤝 Muse"
-ACTIONS.update({"muse_power": _muse_power, "muse_sync": _muse_sync, "muse_free": _muse_free})
+ACTIONS.update({"muse_power": _muse_power, "muse_sync": _muse_sync, "muse_free": _muse_free,
+                "muse_ssh": _muse_ssh, "muse_sshclear": _muse_sshclear})

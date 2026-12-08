@@ -1620,6 +1620,32 @@ async def _muse_free_off(bot, a):
     return "🔒 承認なしモードを切りました。これまで通り承認カードを出します。"
 
 
+@op("muse_ssh_on", "🔑 Muse の SSH の入口を開く", "server", "console", refresh=("muse",))
+async def _muse_ssh_on(bot, a):
+    # 2026-12-08 オーナーの指示：Muse が Mac の Claude のように直接 Mac に入って操作できるように（discord_free/musessh.py）
+    from discord_free import musessh
+    bot.settings.set("muse_ssh_on", True)
+    await asyncio.to_thread(musessh.start)
+    n = len(await asyncio.to_thread(musessh.keys))
+    return ("🔑 SSH の入口を開きました（Tor の秘密のアドレス経由・鍵でしか入れない）。"
+            + (f"登録した鍵：{n}個。" if n else "まだ鍵がありません。Muse の `register_ssh_key` の承認カードで登録してください。")
+            + "\n入ってきたら「🤝｜muse」に知らせます。")
+
+
+@op("muse_ssh_off", "🔒 Muse の SSH の入口を閉じる（入っている接続も切る）", "server", "change", refresh=("muse",))
+async def _muse_ssh_off(bot, a):
+    from discord_free import musessh
+    bot.settings.set("muse_ssh_on", False)
+    await asyncio.to_thread(musessh.stop)
+    return "🔒 SSH の入口を閉じました（入っていた接続も切りました）。鍵は残しています。"
+
+
+@op("muse_ssh_keys_clear", "🗑 Muse の SSH の鍵をすべて消す", "server", "change", refresh=("muse",))
+async def _muse_ssh_keys_clear(bot, a):
+    from discord_free import musessh
+    return await asyncio.to_thread(musessh.clear_keys)
+
+
 @op("files_install", "📁 Mac のファイルの専用チャンネルを作ってパネルを置く", "server", "change")
 async def _files_install(bot, a):
     try:

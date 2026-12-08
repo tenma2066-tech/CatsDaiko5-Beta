@@ -35,7 +35,8 @@ DEPLOY_TEST_TIMEOUT = 1500
 # 道具の振り分け（管理AI と同じ名前・同じ入力）
 AUTO = frozenset({"bot_status", "list_operations", "run_view_operation", "read_log", "read_source", "search_source", "git_info", "run_tests"})
 APPROVE_OP = "request_change_operation"            # 台帳の「変える操作」（オーナーの ✅）
-APPROVE_EXEC = frozenset({"run_shell", "deploy"})  # Mac で動かす（✅＋暗証番号）
+APPROVE_EXEC = frozenset({"run_shell", "deploy", "register_ssh_key"})  # Mac で動かす・SSH の鍵の登録（✅＋暗証番号）
+ALWAYS_ASK = frozenset({"register_ssh_key"})       # 承認なしモードでも、必ずオーナーに聞く（入口の鍵なので）
 NOT_FOR_MUSE = frozenset({"edit_file", "create_file", "commit_and_push"})   # コードは PR で（Codex と同じ）
 TOOLS = AUTO | {APPROVE_OP} | APPROVE_EXEC
 
@@ -137,6 +138,10 @@ def classify(req: dict, view_ops: dict, change_ops: dict) -> tuple[str, str]:
         if name not in change_ops:
             return "refuse", f"「{name}」は Muse から頼める操作ではありません（お金・ログイン・遠隔操作・見え方などは、オーナーが管理パネルから行います）。"
         return "approve", ""
+    if tool == "register_ssh_key":
+        from discord_free import musessh
+        err = musessh.check_key(req["input"].get("public_key"))
+        return ("refuse", err) if err else ("approve", "")
     if tool == "run_shell":
         from discord_free import adminai
         cmd = str(req["input"].get("command") or "")
