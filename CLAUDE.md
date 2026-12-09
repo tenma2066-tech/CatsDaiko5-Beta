@@ -45,13 +45,13 @@
     支払い画面の「🎟 クーポンを使う」は持っているクーポンから選ぶ。支払い済みで失敗した注文は、直して注文し直すと支払いが引き継がれる（`bot.show_quote`）。経緯は §16。
   - **🤖 管理AI**（2026-12-06・`discord_free/adminai.py`）：管理パネル「📡」から Claude Sonnet 5.5 / Opus 5.5 とスレッドで話す。見るだけ（状態・ログ・コード・git・テスト）は AI が自分で、状態変更・Mac のコマンド・ファイルの書きかえ・コミットは AI のお願い→オーナーが ✅（Mac の作業は30分以内の暗証番号も）。お金・ログインは不可。
   - **🐦 X自動化（xbot）**（2026-12-06 に VPS から Mac へ・`discord_free/xbotmac.py`）：X の予約投稿・DM自動返信。常駐はボットが起動・見張る（設定 `xbot_on`）。操作は専用チャンネル「🐦｜x自動化」のパネル。Claude Haiku で DM の返信・ふつうの投稿（`xbot/xbot/ai.py`）。データ `~/catsdaiko-host/xbot/data`・ログ `~/catsdaiko-host/logs/xbot.log`。VPS の xbot は停止済み（戻すなら xbot/deploy/run.txt に `start`）。
-  - **🤖 チケットの AI 自動返信**（2026-12-09・未反映）：チケットを作られたら Haiku がまず答える（`qa.ticket_reply`・`/ticket-ai` でオン／オフ・既定オン）。VEGA Pro の📩お問い合わせにも。
+  - **🤖 チケットの AI 自動返信**（2026-12-09・12/9 17:11 反映）：チケットを作られたら Haiku がまず答える（`qa.ticket_reply`・`/ticket-ai` でオン／オフ・既定オン）。VEGA Pro の📩お問い合わせにも。
   - **🥤 ソースコード自販機**（2026-12-06・`discord_free/vend.py`）：管理パネル「🥤 自販機」でファイル（Mac の data/vend/ に保存）かリンクを並べ、💻 ソースコードのパネルで買う（注文 type=vend）。
   - **🤝 VEGA Pro**（2026-12-09・`discord_free/vegapro.py`＋`vegapro_store.py`）：ほかの人のサーバーに貸す代行の自販機ボット（別トークン `VEGA_PRO_TOKEN`・同じプロセスで動く）。代行3種＋プロスピ（新）＋ボク殺3。
     支払いはお店に入り、提携サーバーは料金に上乗せできる（app.py `_place_order` が `vp` から計算）。上乗せの取り分が1,000円以上で持ち主が出金を申請→TN SHOP 側のボタンでオーナーが「送金済み」（送金は手で）。
     導入は「🚀 はじめる」→オーナー承認→チャンネルと持ち主だけの管理メニューを自動で作る。オーナー用は TN SHOP 側の `/vegapro`。提携サーバーの注文の DM は VEGA Pro が送る（`owns_order`）。手順は `docs/VEGA_PRO.md`。
     **一本化モード**（`discord_free/vegasolo.py`・`VEGA_SOLO=1`・既定オフ）：VEGA のボット1つで本店（TN SHOP の全部）と提携サーバーの両方を動かす。オーナーは最終的にこれへ移行したい。
-    **2026-12-09 時点で未反映（push・再起動待ち）・トークン未作成**。再開するときは `docs/VEGA_PRO.md` の先頭「いまの状態と、続きのやり方」。TN SHOP 本体の `/setup-all`（一括パネル設置）も同じ変更に入っている。
+    **2026-12-09 17:11 に push・再起動で反映済み。VEGA Pro のトークンは未作成（起動していない）**。再開するときは `docs/VEGA_PRO.md` の先頭「いまの状態と、続きのやり方」。TN SHOP 本体の `/setup-all`（一括パネル設置）も同じ変更に入っている。
   - **💬 コミュニティ**（2026-12-06・`discord_free/community.py`）：雑談・スクショは**書き込めるチャンネル**（設定 `open_channels` が書き込み禁止の例外）。自己紹介・売りたいもの（出品）はパネル。
   - **📣 相互宣伝・有料宣伝・🛡 サブ管理者**（2026-12-06）：`discord_free/promo.py`（カテゴリ「相互宣伝」の3パネル・掲載はオーナーの承認後）・`discord_free/subadmin.py`（`/subadmin`・チケット対応だけ）。認証は任意（隠していない）。
     **起動時の操作**：`~/catsdaiko-host/boot_ops.json` に `[{"op": "台帳の操作名", "args": {}}]` を置いて安全再起動すると、起動時に1回だけ実行（お金・遠隔操作は不可）。Claude が管理の操作を頼むときに使う。経緯は §16。

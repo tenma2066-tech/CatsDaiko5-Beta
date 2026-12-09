@@ -3,10 +3,8 @@
 ほかの人の Discord サーバーに入れて、TN SHOP と同じ代行（にゃんこ・ツムツム・ぷにぷに・⚾ プロスピA（新エンジン）・👹 ボク殺3）を売れるようにするボット。
 
 ## 🔖 いまの状態と、続きのやり方（2026-12-09 時点）— 再開するときはまずここ
-- **コードはできているが、まだ本番に入っていない**：**手元だけのコミット**にしてある（`git status -sb` が `ahead` と出る・`git log origin/discord-free..HEAD` で一覧。
-  12/9 の時点で VEGA Pro＋一括設置／チケットの AI 返信／一本化モード＋レビューの修正 の3つと、この記録）。GitHub には上げていない。push・再起動はオーナーの指示待ち
-  （2026-12-09 に自動の安全チェックで push・再起動が止められたため、オーナーに「コミットして push、再起動して」と言ってもらう）。
-  ※ 本番のボットは作業ツリーのコードで動くので、**何かの理由で再起動すると、この変更が入る**（トークンが無ければ VEGA Pro 自体は起動しない）。
+- **2026-12-09 17:11 に本番へ反映済み**（オーナー「前のセッションの続きから」→ 全テスト成功 → push → 安全再起動）。本店のボットにはチケットの AI 返信と `/setup-all` が入った。
+  VEGA Pro 自体は `VEGA_PRO_TOKEN` が無いので、まだ起動していない。
 - **テスト**：`tools/run_tests.sh test_discord_vegapro.py`（125件）・`test_discord_vegasolo.py`・`test_discord_ticket_ai.py`。全体は `tools/run_tests.sh`（`test_discord_free.py` の
   `WebTerminal::test_real_terminal_size_and_ctrl_c` はたまに落ちる時間依存のテスト。単独で回し直すと通る）。
 - **オーナーの作業待ち**：①Developer Portal で「VEGA Pro」のアプリとボットのトークンを作る → `~/.catsdaiko5.env` に `VEGA_PRO_TOKEN`

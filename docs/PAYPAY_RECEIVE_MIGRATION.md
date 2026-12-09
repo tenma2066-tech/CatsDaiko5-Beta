@@ -2027,6 +2027,7 @@ python3 mint_paypay_token.py
   `xbot/xbot/logic.swap_invite`＋`browser._swap`：投稿・DM の返信・公開リプの**送る直前**に、文中の Discord 招待（discord.gg／discord.com/invite）を
   設定 `invite_override`（{url, until}）の URL に置き換える。期限を過ぎたら何もしない＝**自動で元に戻る**（予約投稿・返信ルールの元の文は変えていない）。
   設定は Mac の xbot の DB（URL はコードに書かない）。until＝2026-12-11 00:00（日本時間）。差し替え先はサブ店舗の招待（期限 12/15）。常駐を再起動して反映。
+- **2026-12-09 17:11 VEGA Pro 一式を反映**（手元だけだったコミット4つ：VEGA Pro＋/setup-all・チケットの AI 返信・一本化モード＋レビュー15件・記録）。全テスト成功→push→安全再起動。VEGA Pro はトークン待ち。
 - **2026-12-09 🤝 VEGA Pro（貸し出し用の自販機ボット）を追加**（オーナー「ほかの人にBOTを貸す可能性も考えて VEGA Pro という自販機BOTを。
   決済は自分に流れる・ほかのサバの利用者が上乗せできる・代行は既存のものをコピー」。きっかけは X の DM でボット制作の相談が来たこと）。
   別の Discord ボット（`VEGA_PRO_TOKEN`）を TN SHOP のボットと**同じプロセス・同じイベントループ**で動かす（`discord_free/vegapro.py`・FreeBot を継承。
