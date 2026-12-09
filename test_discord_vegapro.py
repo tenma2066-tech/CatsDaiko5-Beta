@@ -1599,3 +1599,25 @@ class InviteForOwner(unittest.TestCase):
             self.assertIn("create_instant_invite=True", "create_instant_invite=True")
             self.assertIn("permissions=", vp.invite_url(123))
         asyncio.run(go())
+
+
+class ServersReport(OrderMarkup):
+    """2026-12-09：VEGA が入っているサーバーの様子（オーナー用 /vegapro-servers）。"""
+
+    def test_report(self):
+        from discord_free import vegapro as vp
+        j = self.run_({"chars": "1-5", "items": ["XP"], "vp": str(GID)}).get_json()
+        A._orders[j["order"]]["state"] = "done"
+        G.history_upsert(A._history_rows())
+        st = support.Settings(os.path.join(self.tmp.name, "rs.json"))
+        st.set("vp_invites", {str(GID): "https://invite.example/x"})
+        main = SimpleNamespace(cfg=SimpleNamespace(guild_id=1), settings=st, sub_guild_ids=lambda: [2])
+        mk = lambda gid, name, n: SimpleNamespace(id=gid, name=name, member_count=n, me=SimpleNamespace(joined_at=None))   # noqa: E731
+        pro = SimpleNamespace(main=main, guilds=[mk(1, "本店", 800), mk(GID, "提携の店", 50), mk(OTHER, "入っただけ", 9)])
+        text = vp.servers_report(pro, G)
+        self.assertNotIn("本店", text)                                          # 本店・サブ店舗は出さない
+        self.assertIn("提携の店", text)
+        self.assertIn("全部 1件", text)
+        self.assertIn("🔗 https://invite.example/x", text)
+        self.assertIn("🆕 未登録", text)
+        self.assertIn("（2）", text)

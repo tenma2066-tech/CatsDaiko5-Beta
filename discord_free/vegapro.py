@@ -2382,6 +2382,45 @@ def owner_summary(G) -> str:
     return "\n".join(out)[:1900]
 
 
+def servers_report(pro, G, now: float | None = None) -> str:
+    """🌐 VEGA が入っているサーバー（本店・サブ店舗を除く）の様子（オーナー用・2026-12-09）。
+    人数・入った日・状態（未登録／申し込み中／提携中・プラン）・売上（今週／全部）・最後の注文・招待リンク。"""
+    now = time.time() if now is None else now
+    main = getattr(pro, "main", pro)
+    home = {int(getattr(main.cfg, "guild_id", 0) or 0), *getattr(main, "sub_guild_ids", lambda: [])()}
+    st = vegapro_store.store()
+    invites = dict(main.settings.get("vp_invites") or {})
+    rows = []
+    for g in sorted(getattr(pro, "guilds", []) or [], key=lambda g: -(g.member_count or 0)):
+        if g.id in home:
+            continue
+        p = st.get(g.id)
+        joined = getattr(getattr(g, "me", None), "joined_at", None)
+        head = (f"**{g.name}**（{g.member_count or '?'}人・{g.id}）"
+                + (f"・{joined.astimezone().strftime('%m/%d')} に導入" if joined else ""))
+        if p:
+            state = ("🟢 提携中" if p.get("active") and vegapro_store.contract_ok(p, now) else "⏸ 止まっている")
+            if p.get("suspended"):
+                state = "⛔ TN SHOP が停止中"
+            week = vegapro_store.sales(G, g.id, now - 7 * 86400)
+            total = vegapro_store.sales(G, g.id, 0)
+            last = vegapro_store.statement(G, g.id, 1)
+            body = (f"{state}・{vegapro_store.contract_text(p, now)}\n"
+                    f"　売上：今週 {week['orders']}件 {week['yen']:,}円／全部 {total['orders']}件 {total['yen']:,}円（うち上乗せ {total['markup']:,}円）"
+                    + (f"\n　最後の注文：{time.strftime('%m/%d %H:%M', time.localtime(last[0]['created']))}（{vegapro_store.STATE_JA.get(last[0]['state'], last[0]['state'])}）"
+                       if last else "\n　まだ注文はありません")
+                    + f"\n　持ち主 <@{p.get('owner')}>・お店の名前「{p.get('name') or '-'}」")
+        elif st.application(g.id):
+            body = "📝 申し込み中（承認待ち）"
+        else:
+            body = "🆕 未登録（まだ「🚀 はじめる」を押していない）"
+        url = invites.get(str(g.id))
+        rows.append(f"・{head}\n　{body}" + (f"\n　🔗 {url}" if url else ""))
+    if not rows:
+        return f"## 🌐 {NAME} が入っているサーバー\nまだ、ほかのサーバーには入っていません。"
+    return f"## 🌐 {NAME} が入っているサーバー（{len(rows)}）\n" + "\n".join(rows)
+
+
 def install_main(main) -> None:
     """TN SHOP のボットに、申し込み・出金のボタンと /vegapro（オーナー用）を付ける（setup_hook から。sync の前）。"""
     main.add_dynamic_items(DecideButton, PayoutButton, RefundDoneButton)
@@ -2397,6 +2436,18 @@ def install_main(main) -> None:
         if ia.user.id not in main.cfg.owners:
             return await ia.response.send_message(B.DENIED, ephemeral=True)
         await ia.response.send_modal(FloorModal(vegapro_store.store().floor()))
+
+    @main.tree.command(name="vegapro-servers", description=f"{NAME}：入っているサーバーの様子（人数・状態・売上・招待リンク・お店の管理者だけ）")
+    async def vegapro_servers(ia: discord.Interaction):
+        if ia.user.id not in main.cfg.owners:
+            return await ia.response.send_message(B.DENIED, ephemeral=True)
+        await ia.response.defer(ephemeral=True, thinking=True)
+        pro = CURRENT.get("pro")
+        if not pro:
+            return await ia.followup.send(f"いま {NAME} は動いていません。", ephemeral=True)
+        text = await asyncio.to_thread(servers_report, pro, main.free.A.paypay_gateway)
+        for i in range(0, len(text), 1900):   # 長いときは分けて送る
+            await ia.followup.send(text[i:i + 1900], ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     @main.tree.command(name="vegapro", description=f"{NAME}：提携サーバー・申し込み・出金申請（お店の管理者だけ）")
     async def vegapro_cmd(ia: discord.Interaction):
