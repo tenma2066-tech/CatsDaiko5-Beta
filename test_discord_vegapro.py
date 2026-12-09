@@ -738,7 +738,8 @@ class Contracts(OrderMarkup):
             st.set_plan(GID, "rent", 0)
         with self.assertRaises(ValueError):
             st.set_plan(GID, "x", 1)
-        self.assertEqual(VS.fee_quote(VS.KEYS), 8000)                           # X で伝えた「8000円程度」（2026-12-09 確定）
+        self.assertEqual(VS.fee_quote(VS.KEYS), 10000)                          # 2026-12-09 オーナー「買い切りを10000にして」
+        self.assertEqual(VS.PLANS["buy"]["fee"], 10000)
 
     def test_fee_order_extends(self):
         VS.store().set_plan(GID, "rent", 3000)
@@ -814,7 +815,7 @@ class ProExtras(ProBot):
             self.assertTrue(VS.store().active(GID))
             self.assertIn("無料", pro.partner_action(g, "plan_free", None, None))
             with patch.object(G, "_LEDGER_FILE", Path(self.tmp.name) / "l.sqlite3"):
-                self.assertIn("買い切りの目安 8,000円", pro.partner_action(None, "list", None, None))
+                self.assertIn("買い切りの目安 10,000円", pro.partner_action(None, "list", None, None))
         asyncio.run(go())
 
     def test_pay_fee_from_earnings(self):
