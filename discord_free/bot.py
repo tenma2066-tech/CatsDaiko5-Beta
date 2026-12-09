@@ -5191,8 +5191,33 @@ class FreeBot(discord.Client):
         for ref, cred in resumable:
             if ref in self._boku_tasks:
                 continue
+            why = await asyncio.to_thread(self._boku_resume_block, cred)
+            if why:   # 再開しない（オーナーが手で片づける）。理由はログにだけ
+                log.warning("free: ボク殺3の再開を見送りました（ref %s・%s）", ref, why)
+                continue
             self._boku_tasks[ref] = asyncio.create_task(self.boku_run_job(str(cred.get("order") or ""), ref))
             log.warning("free: ボク殺3の代行を再開しました（ref %s）", ref)
+
+    def _boku_resume_block(self, cred: dict) -> str:
+        """起動時の再開をしてはいけない理由（空なら再開してよい）。2026-12-09 Claude のレビューで追加：
+        ・新規作成は受付を止めている間（boku.NEW_OPEN=False）は回さない（初期状態の垢を渡した原因がまだ確かめられていない）
+        ・注文が見つからない・支払い済みでない（取り消し等）・返金のメモがある注文は回さない"""
+        if str(cred.get("kind") or "") == "new" and not boku_mod.NEW_OPEN:
+            return "新規作成は受付停止中"
+        oid = str(cred.get("order") or "")
+        o = self.free.order(oid) if oid else None
+        if not o:
+            return "注文が見つからない"
+        if o.get("state") not in ("paid", "starting", "started"):
+            return f"注文の状態が {o.get('state')}"
+        try:
+            import admin_ops
+            note = admin_ops.note_of(oid) or {}
+            if int(note.get("refund") or 0) > 0:
+                return "返金済み"
+        except Exception:  # noqa: BLE001  メモが読めなくても、ほかの条件で判断する
+            pass
+        return ""
 
     # ---- 📣 相互宣伝・有料宣伝（くわしくは promo.py）
     PROMO_PENDING_MAX = 2   # 1人が同時に出せる「確認待ち」の申し込みの数（いたずらの連投よけ）

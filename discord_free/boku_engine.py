@@ -1083,7 +1083,11 @@ class JobStore:
         self.prune()
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         path = os.path.join(self.base_dir, f"job_{stamp}_{user_id}")
-        os.makedirs(path, exist_ok=True)
+        n = 2
+        while os.path.exists(path):   # 同じ秒に同じ人のジョブ → 別のフォルダに（前のジョブの原本を上書きしない）
+            path = os.path.join(self.base_dir, f"job_{stamp}_{user_id}-{n}")
+            n += 1
+        os.makedirs(path)
         self.write_meta(path, {
             "kind": kind,
             "user_id": int(user_id),
@@ -1115,6 +1119,27 @@ class JobStore:
             f.write(save.to_backup_data())
         return path
 
+    def unfinished_original(self, user_id: int, exclude: str = "") -> "tuple[str, SaveData] | None":
+        """同じユーザーの、原本を保管したまま終わっていない（finished が無い）一番新しいジョブの（フォルダ, 原本）。無ければ None。"""
+        try:
+            uid = f"_{int(user_id)}"
+            names = sorted((n for n in os.listdir(self.base_dir)
+                            if n.startswith("job_") and (n.endswith(uid) or uid + "-" in n)), reverse=True)
+        except OSError:
+            return None
+        for name in names:
+            d = os.path.join(self.base_dir, name)
+            if d == exclude or not os.path.exists(os.path.join(d, "original_backup_data.txt")):
+                continue
+            try:
+                meta = self.read_meta(d)
+                if any(h.get("event") == "finished" for h in meta.get("history", [])):
+                    continue
+                return d, self.load_original(d)
+            except (OSError, ValueError):
+                continue
+        return None
+
     def load_original(self, job_dir: str) -> SaveData:
         with open(os.path.join(job_dir, "original_backup_data.txt"), encoding="utf-8") as f:
             return SaveData.from_backup_data(f.read().strip())
@@ -1136,14 +1161,22 @@ def run_daiko_job(api: BackupApiClient, store: JobStore, user_id: int, password:
     # 1) restore
     r = api.restore_manual(user_id, password)
     if not r.ok:
-        store.log(job_dir, "restore_failed", http_status=r.status)
-        return finish(STATUS_RESTORE_FAILED, f"restore HTTP {r.status}")
-    try:
-        original = extract_save(r)
-    except ValueError:
-        store.log(job_dir, "restore_bad_format")
-        return finish(STATUS_RESTORE_FAILED, "restore response format mismatch")
-    store.log(job_dir, "restore_ok", keys=len(list(original.keys())))
+        # 2026-12-09（Claude のレビュー）：前のジョブが restore のあと・再 backup の前に止まっていた（再起動など）と、
+        # サーバー側のコピーは消費済みで restore が 404 になる。その時に保管した原本があれば、それを使ってやり直す。
+        prev = store.unfinished_original(user_id, exclude=job_dir)
+        if prev is None:
+            store.log(job_dir, "restore_failed", http_status=r.status)
+            return finish(STATUS_RESTORE_FAILED, f"restore HTTP {r.status}")
+        prev_dir, original = prev
+        store.log(prev_dir, "finished", status="taken_over", by=os.path.basename(job_dir))   # 二度と使わない（古いデータで上書きしない）
+        store.log(job_dir, "reused_original_from_unfinished_job", http_status=r.status, src=os.path.basename(prev_dir))
+    else:
+        try:
+            original = extract_save(r)
+        except ValueError:
+            store.log(job_dir, "restore_bad_format")
+            return finish(STATUS_RESTORE_FAILED, "restore response format mismatch")
+        store.log(job_dir, "restore_ok", keys=len(list(original.keys())))
 
     # 2) 原本保管 (最優先: 以後の失敗は全てこの原本で復旧する)
     store.save_original(job_dir, original)

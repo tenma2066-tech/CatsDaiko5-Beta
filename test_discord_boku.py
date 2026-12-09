@@ -504,6 +504,7 @@ class Fixes20261209(unittest.TestCase):
             fake.ran.append((order_id, ref))
 
         fake.boku_run_job = run_job
+        fake._boku_resume_block = lambda cred: ""   # 再開を止める条件は ReviewFixes20261209 で試す
         return B, fake
 
     def _paid_cred(self, fake, ref="refR", outcome=None):
@@ -659,3 +660,50 @@ class Fixes20261209(unittest.TestCase):
         r2 = E.run_existing_job(123456789, "abcd1234", [], self.jobs, client=api)
         self.assertEqual(r2["status"], E.STATUS_EDIT_FAILED)
         self.assertEqual(api._store, {})   # どちらの経路でもサーバー側に何も作らない・触らない
+
+
+class ReviewFixes20261209(unittest.TestCase):
+    """2026-12-09 Claude のレビューで足したもの：止まったジョブの原本を使ってやり直す・再開してはいけない注文。"""
+
+    def test_reuse_original_of_interrupted_job(self):
+        from discord_free import boku_engine as E
+        api = E.BackupApiDryRun()
+        acc = E.generate_account(123456789)
+        save = E.build_initial_save(acc)
+        api.backup(acc.user_id, acc.backup_key, save)
+        jobs = tempfile.mkdtemp()
+        store = E.JobStore(jobs)
+        # 1回目：restore と原本の保管までして止まった（再起動）ことにする
+        d1 = store.create("daiko", acc.user_id, "coin")
+        got = E.extract_save(api.restore_manual(acc.user_id, acc.password))
+        api._store.pop(acc.user_id)                                    # restore でサーバーのコピーは消費された
+        store.save_original(d1, got)
+        # 2回目：restore は 404 → 止まったジョブの原本で続ける
+        r = E.run_existing_job(acc.user_id, acc.password, ["coin"], jobs, client=api)
+        self.assertEqual(r["status"], E.STATUS_DONE)
+        back = E.extract_save(api.restore_manual(acc.user_id, acc.password))
+        self.assertEqual(back.get(E.BACKUP_KEY), acc.backup_key)
+        self.assertTrue(E.MENU_VERIFY["coin"](back))
+        self.assertTrue(any(h["event"] == "finished" for h in store.read_meta(d1)["history"]))   # 古い原本は二度と使わない
+        self.assertIsNone(store.unfinished_original(acc.user_id))
+
+    def test_restore_404_without_original_still_fails(self):
+        from discord_free import boku_engine as E
+        r = E.run_existing_job(111111111, "abcdefgh", ["coin"], tempfile.mkdtemp(), client=E.BackupApiDryRun())
+        self.assertEqual(r["status"], E.STATUS_RESTORE_FAILED)
+
+    def test_resume_block(self):
+        from types import SimpleNamespace
+
+        from discord_free import boku as bm
+        from discord_free import bot as B
+        orders = {"o1": {"state": "paid"}, "o2": {"state": "done"}}
+        fake = SimpleNamespace(free=SimpleNamespace(order=lambda o: orders.get(o)))
+        f = lambda c: B.FreeBot._boku_resume_block(fake, c)   # noqa: E731
+        with patch.object(bm, "NEW_OPEN", False):
+            self.assertIn("新規", f({"kind": "new", "order": "o1"}))
+        self.assertEqual(f({"kind": "existing", "order": "o1"}), "")
+        self.assertIn("状態", f({"kind": "existing", "order": "o2"}))
+        self.assertIn("見つからない", f({"kind": "existing", "order": "zz"}))
+        with patch("admin_ops.note_of", return_value={"refund": 100}):
+            self.assertIn("返金", f({"kind": "existing", "order": "o1"}))
