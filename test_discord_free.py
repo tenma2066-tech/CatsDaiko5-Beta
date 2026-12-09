@@ -3304,6 +3304,18 @@ class PrivatePanels(unittest.TestCase):
             self.assertEqual(B.FreeBot.import_private_seed(fake), 0)
         self.assertEqual((fake.settings.get("private_panel_roles"), fake.settings.get("private_panel_bots")), ([20], [30, 31]))
 
+    def test_allowed_bots_also_as_members(self):
+        """2026-12-09：許可したボットに付いたメンバーとしての上書き（前のボット）も、見てよい相手に数える。"""
+        from types import SimpleNamespace
+
+        from discord_free import bot as B
+        fake = SimpleNamespace(cfg=SimpleNamespace(owners={OWNER}),
+                               settings=SimpleNamespace(get=lambda k: [77] if k == "private_panel_bots" else None))
+        guild = SimpleNamespace(me=SimpleNamespace(id=5), owner_id=6, roles=[])
+        with patch("discord_free.support.private_problems", return_value=[]) as pp:
+            B.FreeBot.private_problems(fake, SimpleNamespace(guild=guild))
+        self.assertIn(77, pp.call_args.args[2])
+
     def test_unreadable_permissions_block(self):
         from types import SimpleNamespace
 

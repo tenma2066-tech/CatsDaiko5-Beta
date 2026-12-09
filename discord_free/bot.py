@@ -4244,8 +4244,9 @@ class FreeBot(discord.Client):
         guild = ch.guild
         try:
             me = guild.me
-            members = {int(o) for o in self.cfg.owners} | {int(me.id), int(guild.owner_id or 0)}
             bots = {int(x) for x in self.settings.get("private_panel_bots") or []}
+            # 許可したボットは、ロールだけでなくメンバーとしての上書きも許す（2026-12-09 一本化で前のボットに付いていた上書きが引っかかった）
+            members = {int(o) for o in self.cfg.owners} | {int(me.id), int(guild.owner_id or 0)} | bots
             roles = {int(x) for x in self.settings.get("private_panel_roles") or []}
             for r in guild.roles:
                 tags = getattr(r, "tags", None)
