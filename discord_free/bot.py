@@ -5065,26 +5065,29 @@ class FreeBot(discord.Client):
             rv = await self.optional_review_view(interaction.user.id, "dc:" + order_id, "boku") if kind == "existing" else None
             return await self._reply(interaction, boku_mod.queued_text(kind, menus), ephemeral=True,
                                      **({"view": rv} if rv else {}))
-        if order_id in self._boku_announced:
-            return
-        self._boku_announced.add(order_id)
-        log_ = [x for x in (self.settings.get("boku_announced") or []) if x != order_id] + [order_id]
-        self.settings.set("boku_announced", log_[-1000:])
-        if ref:
-            await asyncio.to_thread(self.boku_creds.mark_paid, ref, order_id)
-        await asyncio.to_thread(records.note_item, "dc:" + order_id,
-                                f"ボク殺3代行（{boku_mod.menus_short(menus)}・{boku_mod.KIND_LABELS.get(kind, '')}）")
-        if uid:   # あとから入金が分かった → DM で受付を知らせる
-            await self.dm(uid, boku_mod.queued_text(kind, menus))
         auto = boku_mod.engine_on()
-        extra = "🤖 エンジン有効：自動で代行します。" if auto else "✋ オーナー作業待ち：手作業で代行してください。"
-        who = f"・<@{uid}>" if uid else ""
-        await self.notify(f"👹 **ボク殺3代行の入金**：{boku_mod.menus_label(menus)}（{boku_mod.KIND_LABELS.get(kind, '')}）{who}\n{extra}")
-        if cred:
-            v = boku_owner_view(self, ref, cred)
-            for o in self.cfg.owners:
-                await self.dm(int(o), f"👹 **ボク殺3代行 作業待ち**：{boku_mod.menus_label(menus)}（{boku_mod.KIND_LABELS.get(kind, '')}）{who}\n{extra}",
-                              v)
+        if order_id not in self._boku_announced:   # 受付の知らせは1回だけ（announced は知らせの二重防止専用）
+            self._boku_announced.add(order_id)
+            log_ = [x for x in (self.settings.get("boku_announced") or []) if x != order_id] + [order_id]
+            self.settings.set("boku_announced", log_[-1000:])
+            if ref:
+                await asyncio.to_thread(self.boku_creds.mark_paid, ref, order_id)
+            await asyncio.to_thread(records.note_item, "dc:" + order_id,
+                                    f"ボク殺3代行（{boku_mod.menus_short(menus)}・{boku_mod.KIND_LABELS.get(kind, '')}）")
+            if uid:   # あとから入金が分かった → DM で受付を知らせる
+                await self.dm(uid, boku_mod.queued_text(kind, menus))
+            extra = "🤖 エンジン有効：自動で代行します。" if auto else "✋ オーナー作業待ち：手作業で代行してください。"
+            who = f"・<@{uid}>" if uid else ""
+            await self.notify(f"👹 **ボク殺3代行の入金**：{boku_mod.menus_label(menus)}（{boku_mod.KIND_LABELS.get(kind, '')}）{who}\n{extra}")
+            if cred:
+                v = boku_owner_view(self, ref, cred)
+                for o in self.cfg.owners:
+                    await self.dm(int(o), f"👹 **ボク殺3代行 作業待ち**：{boku_mod.menus_label(menus)}（{boku_mod.KIND_LABELS.get(kind, '')}）{who}\n{extra}",
+                                  v)
+        # 自動実行の開始は announced と切り離す：受付済みでも、結果（outcome）が無く実行タスクが
+        # 残っていない注文は（再）開始する。再起動でタスクが消えた注文が、見直し経路
+        # （on_order_change の paid_new 等）で再び呼ばれても二度と始まらない事故の対策。
+        # outcome がある注文と、実行中の注文は絶対に二重に回さない。
         if auto and ref and not outcome and ref not in self._boku_tasks:
             self._boku_tasks[ref] = asyncio.create_task(self.boku_run_job(order_id, ref))
 
@@ -5169,11 +5172,27 @@ class FreeBot(discord.Client):
                           + (f"・<@{uid}>" if uid else ""))
 
     async def boku_tidy(self) -> None:
-        """起動時：払われなかった注文の引き継ぎ情報と、渡し終わって古い結果を消す（預かりっぱなしにしない）。"""
+        """起動時：払われなかった注文の引き継ぎ情報と、渡し終わって古い結果を消す（預かりっぱなしにしない）。
+        あわせて、支払い済み・結果なしの注文は実行を再開する（psp2_tidy と同じ考え方）。
+        入金の見張り（watch）は起動直後の1回目では出来事を出さないため、再起動前に
+        入金済みだった注文は boku_deliver が二度と呼ばれず、実行タスクが消えたまま
+        止まってしまう。再起動で中断された分をここで拾い直す。"""
         n = await asyncio.to_thread(self.boku_creds.purge_unpaid)
         n += await asyncio.to_thread(self.boku_creds.purge_done)
         if n:
             log.warning("free: ボク殺3の預かりを %d 件片づけました", n)
+        if not boku_mod.engine_on():
+            return   # 自動実行が無効な間は、オーナー作業待ちとして置く（勝手に再開しない）
+        try:
+            resumable = await asyncio.to_thread(self.boku_creds.resumable)
+        except Exception:  # noqa: BLE001
+            log.exception("free: boku resumable の取得に失敗")
+            return
+        for ref, cred in resumable:
+            if ref in self._boku_tasks:
+                continue
+            self._boku_tasks[ref] = asyncio.create_task(self.boku_run_job(str(cred.get("order") or ""), ref))
+            log.warning("free: ボク殺3の代行を再開しました（ref %s）", ref)
 
     # ---- 📣 相互宣伝・有料宣伝（くわしくは promo.py）
     PROMO_PENDING_MAX = 2   # 1人が同時に出せる「確認待ち」の申し込みの数（いたずらの連投よけ）

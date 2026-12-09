@@ -197,6 +197,18 @@ class CredStore:
                 self._d[ref] = self._enc(c) if self._aes else c
                 self._save()
 
+    def resumable(self) -> list:
+        """再開できる預かりを (ref, 預かり) で返す：支払い済み・結果（outcome）なし。
+        再起動で実行タスクが消えた注文を、起動時に拾い直すため（psp2 の resumable_stone と同じ考え方）。"""
+        out = []
+        with self._lock:
+            refs = list(self._d)
+        for ref in refs:
+            c = self.get(ref)
+            if c is not None and c.get("paid") and not c.get("outcome"):
+                out.append((ref, c))
+        return out
+
     def purge_unpaid(self, now: float | None = None) -> int:
         """払われなかった注文の引き継ぎ情報を消す。入金を確認していないまま UNPAID_KEEP を過ぎたものだけ。"""
         now = time.time() if now is None else now

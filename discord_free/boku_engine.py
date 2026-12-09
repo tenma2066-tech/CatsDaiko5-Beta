@@ -1224,6 +1224,98 @@ def apply_menus(save: SaveData, menus) -> list:
     return done
 
 
+# ================================================================ 適用結果の照合（新規作成の verify 用）
+# backup→restore で戻ってきたセーブに、選んだメニューの代表値が残っているかを確かめる。
+# user_id だけの照合では「値は欠けたまま ok」になり、初期状態の垢を渡してしまうため、
+# メニューごとに実際に書いたはずの値そのものを照合する（2026-12-09 の不具合対策）。
+
+def _money_is(save: SaveData, key: str, amount: int) -> bool:
+    """GameMoney（10進文字列）の照合。"""
+    v = save.get(key)
+    if v is None:
+        return False
+    try:
+        return int(str(v)) == int(amount)
+    except (TypeError, ValueError):
+        return False
+
+
+def _money_at_least(save: SaveData, key: str, amount: int) -> bool:
+    v = save.get(key)
+    if v is None:
+        return False
+    try:
+        return int(str(v)) >= int(amount)
+    except (TypeError, ValueError):
+        return False
+
+
+def _all_ints_are(save: SaveData, key_fn, ids, expected: int) -> bool:
+    return bool(ids) and all(save.get(key_fn(i)) == expected for i in ids)
+
+
+def _skills_are_max(save: SaveData) -> bool:
+    """スキル：保存リストが残っていて、解析できて、全スキルがマスター上限Lvになっているか。"""
+    raw = save.get(skill_save_data_list_key(_current_dungeon_id(save)))
+    if raw is None:
+        return False
+    try:
+        data = parse_skill_list_b64(raw)
+    except Exception:  # noqa: BLE001  解析できない＝適用できていないものとして扱う
+        return False
+    max_lv = _skill_max_lv()
+    return all(item.lv == max_lv[item.skillId] for item in data.items if item.skillId in max_lv)
+
+
+def _ad_packs_are_on(save: SaveData) -> bool:
+    for product in (PRODUCT_VIDEO_BREAK, PRODUCT_INST_BREAK, PRODUCT_BANNER_BREAK, PRODUCT_AUTO_LVUP):
+        v = save.get(purchase_count_key(product))
+        if not isinstance(v, int) or v < 1:
+            return False
+    return save.get(PLAYER_LV_UP_AUTO_PURCHASED_STATE) is True
+
+
+def _monthly_is_on(save: SaveData) -> bool:
+    return (save.get(MONTHLY_PURCHASED_STATE) is True
+            and save.get(MONTHLY2_PURCHASED_STATE) is True)
+
+
+# メニュー → 照合関数（明示対応表。ここに無いメニューは照合できない＝安全側に倒して欠け扱い）
+MENU_VERIFY = {
+    "coin": lambda s: _money_is(s, game_money_key("MONEY", _current_dungeon_id(s)), MENU_AMOUNTS["coin"]),
+    "ruby": lambda s: _money_is(s, game_money_key("IAP_ITEM"), MENU_AMOUNTS["ruby"]),
+    "relic": lambda s: _money_is(s, game_money_key("RELIC"), MENU_AMOUNTS["relic"]),
+    "god_ball": lambda s: _money_is(s, game_money_key("GOD_BALL"), MENU_AMOUNTS["god_ball"]),
+    "all_servants": lambda s: (_all_ints_are(s, servant_lv_key, servant_ids(), 90)
+                               and _all_ints_are(s, servant_awake_lv_key, servant_ids(), 10)),
+    "all_artifacts": lambda s: _all_ints_are(s, artifact_lv_key, artifact_ids(), 40),
+    "all_materials": lambda s: _all_ints_are(s, material_num_key, material_ids(), 9999),
+    "skills": _skills_are_max,
+    "vip": lambda s: _money_at_least(s, game_money_key("VIP_PT"), VIP_PT_FOR_RANK[VIP_RANK_MAX]),
+    "player_lv": lambda s: s.get(player_lv_key("attack", _current_dungeon_id(s))) == PLAYER_LV_MAX["attack"],
+    "ad_packs": _ad_packs_are_on,
+    "monthly": _monthly_is_on,
+}
+
+
+def verify_applied_menus(save: SaveData, menus) -> list:
+    """復元データに、選んだメニューの代表値が残っているかを照合する。
+    戻り値: 値が欠けていた（照合できなかった）メニュー名の一覧。空なら全部残っている。"""
+    missing = []
+    for m in menus or []:
+        fn = MENU_VERIFY.get(m)
+        if fn is None:
+            missing.append(m)   # 照合の無いメニューは安全側に倒す
+            continue
+        try:
+            ok = bool(fn(save))
+        except Exception:  # noqa: BLE001  照合中の例外も「欠け」として扱い、渡さない
+            ok = False
+        if not ok:
+            missing.append(m)
+    return missing
+
+
 def default_jobs_dir() -> str:
     """ジョブフォルダ（原本の保管先）の既定。お店のデータ用フォルダがあればその配下。"""
     base = os.environ.get("PAYPAY_DATA_DIR")
@@ -1241,23 +1333,29 @@ def make_client() -> BackupApiClient:
 def run_existing_job(user_id: int, password: str, menus, jobs_dir: str | None = None, *,
                      call_update_to_used: bool = False, client=None) -> dict:
     """既存アカウントの代行（restore→原本保管→編集→再backup→失敗時は原本で復旧）。"""
+    menus = list(menus or [])
+    if not menus:   # メニュー無しでは何もしない（垢に触らない）
+        return {"status": STATUS_EDIT_FAILED, "detail": "no menus selected", "job_dir": ""}
     api = client or make_client()
     store = JobStore(jobs_dir or default_jobs_dir())
-    r = run_daiko_job(api, store, int(user_id), str(password), ",".join(menus or []),
-                      lambda s: apply_menus(s, list(menus or [])),
+    r = run_daiko_job(api, store, int(user_id), str(password), ",".join(menus),
+                      lambda s: apply_menus(s, menus),
                       call_update_to_used=call_update_to_used)
     return {"status": r.status, "detail": r.detail, "job_dir": r.job_dir}
 
 
 def run_new_job(menus, jobs_dir: str | None = None, *, client=None) -> dict:
     """新規アカウント：生成→メニュー適用→backup 登録→restore 照合（消費されるので再 backup）。"""
+    menus = list(menus or [])
+    if not menus:   # メニュー無しでは何もしない（素の初期垢を作らない・配らない）
+        return {"ok": False, "status": STATUS_EDIT_FAILED, "detail": "no menus selected", "job_dir": ""}
     api = client or make_client()
     store = JobStore(jobs_dir or default_jobs_dir())
     acc = generate_account()
-    job_dir = store.create("new_account", acc.user_id, ",".join(menus or []))
+    job_dir = store.create("new_account", acc.user_id, ",".join(menus))
     save = build_initial_save(acc)
     try:
-        apply_menus(save, list(menus or []))
+        apply_menus(save, menus)
     except Exception as e:  # noqa: BLE001  登録前なので、失敗してもサーバー側に何も残らない
         store.log(job_dir, "edit_failed", error=type(e).__name__)
         return {"ok": False, "status": STATUS_EDIT_FAILED, "detail": f"{type(e).__name__}: {e}", "job_dir": job_dir}
@@ -1277,6 +1375,11 @@ def run_new_job(menus, jobs_dir: str | None = None, *, client=None) -> dict:
     if got.get(USER_ID) != acc.user_id:
         store.log(job_dir, "verify_mismatch")
         return {"ok": False, "status": "verify_failed", "detail": "user_id mismatch", "job_dir": job_dir}
+    missing = verify_applied_menus(got, menus)
+    if missing:   # 適用したはずの値が復元データに無い → 初期状態の可能性があるので絶対に渡さない
+        store.log(job_dir, "verify_value_missing", menus=",".join(missing))
+        return {"ok": False, "status": "verify_failed",
+                "detail": f"applied values missing after restore: {','.join(missing)}", "job_dir": job_dir}
     r3 = api.backup(acc.user_id, acc.backup_key, got)   # restore で消費された分を戻す
     store.log(job_dir, "verify_rebackup", http_status=r3.status, ok=r3.ok)
     if not r3.ok:

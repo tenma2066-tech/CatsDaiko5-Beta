@@ -462,3 +462,200 @@ class Improvements20261208(unittest.TestCase):
     def test_stage_id_same_digits_rejected(self):
         self.assertIsNone(core.parse_stage("11111111")[0])
         self.assertEqual(core.parse_stage("29704006")[0], 29704006)
+
+
+class Fixes20261209(unittest.TestCase):
+    """2026-12-09 の不具合対策：①再起動で実行が止まりっぱなし ②初期垢が配られる ③空メニュー。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.jobs = os.path.join(self.tmp.name, "jobs")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    # ---- ① bot 側：再起動を模した再開 ----
+    def _fake_bot(self):
+        import asyncio  # noqa: F401  （テスト内で使う）
+        from types import SimpleNamespace
+
+        from discord_free import bot as B
+        store = {}
+        fake = SimpleNamespace(
+            boku_creds=boku.CredStore(None),
+            _boku_announced=set(),
+            _boku_tasks={},
+            settings=SimpleNamespace(get=lambda k: store.get(k),
+                                     set=lambda k, v: store.__setitem__(k, v)),
+            cfg=SimpleNamespace(owners=[]),
+        )
+        fake.sent = []
+
+        async def dm(uid, text, view=None):
+            fake.sent.append(("dm", uid, text))
+
+        async def notify(text):
+            fake.sent.append(("notify", None, text))
+
+        fake.dm, fake.notify = dm, notify
+        fake.ran = []
+
+        async def run_job(order_id, ref):
+            fake.ran.append((order_id, ref))
+
+        fake.boku_run_job = run_job
+        return B, fake
+
+    def _paid_cred(self, fake, ref="refR", outcome=None):
+        fake.boku_creds.put(ref, U1, "existing", ["coin"], "123456789", "abcd1234")
+        fake.boku_creds.mark_paid(ref, "ORD1")
+        if outcome:
+            fake.boku_creds.set_outcome(ref, outcome)
+
+    def test_deliver_restarts_dead_task_when_already_announced(self):
+        """受付済み（announced）でも outcome が無ければ、boku_deliver の呼び直しで実行が（再）始まる。"""
+        import asyncio
+        B, fake = self._fake_bot()
+        self._paid_cred(fake)
+        fake._boku_announced.add("ORD1")   # 再起動前に受付済み＝知らせは出ている
+
+        async def main():
+            with patch.dict(os.environ, {"BOKU_ENGINE_ON": "1"}), \
+                    patch.object(B.records, "note_item", lambda *a: None):
+                await B.FreeBot.boku_deliver(fake, "ORD1", {"ref": "refR", "kind": "existing", "menus": ["coin"]}, U1)
+                self.assertIn("refR", fake._boku_tasks)          # 死んだタスクの代わりが立った
+                await asyncio.sleep(0.05)
+
+        asyncio.run(main())
+        self.assertEqual(fake.ran, [("ORD1", "refR")])           # 実行が始まった
+        self.assertEqual(fake.sent, [])                          # 受付の知らせは二重に送らない
+
+    def test_deliver_does_not_restart_when_outcome_exists(self):
+        """結果（outcome）がある注文は、呼び直されても二重に実行しない。"""
+        import asyncio
+        B, fake = self._fake_bot()
+        self._paid_cred(fake, outcome={"ok": True, "status": "done"})
+        fake._boku_announced.add("ORD1")
+
+        async def main():
+            with patch.dict(os.environ, {"BOKU_ENGINE_ON": "1"}), \
+                    patch.object(B.records, "note_item", lambda *a: None):
+                await B.FreeBot.boku_deliver(fake, "ORD1", {"ref": "refR", "kind": "existing", "menus": ["coin"]}, U1)
+                await asyncio.sleep(0.05)
+
+        asyncio.run(main())
+        self.assertEqual(fake._boku_tasks, {})
+        self.assertEqual(fake.ran, [])
+
+    def test_deliver_does_not_double_start_while_running(self):
+        """実行中の注文は、呼び直されても2つ目のタスクを立てない。"""
+        import asyncio
+        B, fake = self._fake_bot()
+        self._paid_cred(fake)
+        fake._boku_announced.add("ORD1")
+        dummy = object()
+        fake._boku_tasks["refR"] = dummy
+
+        async def main():
+            with patch.dict(os.environ, {"BOKU_ENGINE_ON": "1"}), \
+                    patch.object(B.records, "note_item", lambda *a: None):
+                await B.FreeBot.boku_deliver(fake, "ORD1", {"ref": "refR", "kind": "existing", "menus": ["coin"]}, U1)
+
+        asyncio.run(main())
+        self.assertIs(fake._boku_tasks["refR"], dummy)
+        self.assertEqual(fake.ran, [])
+
+    def test_tidy_resumes_paid_without_outcome(self):
+        """起動時の片づけ（boku_tidy）：支払い済み・結果なしは再開し、結果ありは再開しない。"""
+        import asyncio
+        B, fake = self._fake_bot()
+        self._paid_cred(fake, ref="refGo")
+        self._paid_cred(fake, ref="refDone", outcome={"ok": True, "status": "done"})
+
+        async def main():
+            with patch.dict(os.environ, {"BOKU_ENGINE_ON": "1"}):
+                await B.FreeBot.boku_tidy(fake)
+                await asyncio.sleep(0.05)
+
+        asyncio.run(main())
+        self.assertEqual(fake.ran, [("ORD1", "refGo")])
+        self.assertNotIn("refDone", fake._boku_tasks)
+
+    def test_tidy_does_not_resume_when_engine_off(self):
+        """エンジン無効の間は、起動時でも勝手に再開しない（オーナー作業待ちのまま）。"""
+        import asyncio
+        B, fake = self._fake_bot()
+        self._paid_cred(fake)
+
+        async def main():
+            with patch.dict(os.environ, {"BOKU_ENGINE_ON": "0"}):
+                await B.FreeBot.boku_tidy(fake)
+                await asyncio.sleep(0.05)
+
+        asyncio.run(main())
+        self.assertEqual(fake.ran, [])
+        self.assertEqual(fake._boku_tasks, {})
+
+    # ---- ② エンジン側：復元データの値まで照合する ----
+    def test_new_job_verify_fails_when_money_values_dropped(self):
+        """backup→restore で GameMoney が欠けて戻ったら、ok にせず verify_failed（初期垢を渡さない）。"""
+        from discord_free import boku_engine as E
+
+        class Drops(E.BackupApiDryRun):
+            def backup(self, user_id, backup_key, save):
+                stripped = E.SaveData(save.data)
+                for k in list(stripped.data):
+                    if k.startswith(E.GAME_MONEY):
+                        stripped.delete(k)
+                return super().backup(user_id, backup_key, stripped)
+
+        r = E.run_new_job(["coin", "ruby"], self.jobs, client=Drops())
+        self.assertFalse(r["ok"], r)
+        self.assertEqual(r["status"], "verify_failed")
+        self.assertIn("coin", r["detail"])
+
+    def test_new_job_verify_fails_when_servants_dropped(self):
+        """一部のメニューだけ欠けても、その分を名指しで verify_failed にする。"""
+        from discord_free import boku_engine as E
+
+        class DropsServants(E.BackupApiDryRun):
+            def backup(self, user_id, backup_key, save):
+                stripped = E.SaveData(save.data)
+                for k in list(stripped.data):
+                    if k.startswith("SERVANT_"):
+                        stripped.delete(k)
+                return super().backup(user_id, backup_key, stripped)
+
+        r = E.run_new_job(["all_servants", "coin"], self.jobs, client=DropsServants())
+        self.assertFalse(r["ok"], r)
+        self.assertEqual(r["status"], "verify_failed")
+        self.assertIn("all_servants", r["detail"])
+        self.assertNotIn("coin", r["detail"].split(":")[-1].replace("all_servants", ""))
+
+    def test_new_job_verify_passes_for_full_menus(self):
+        """照合が正しく通るケース：主要メニューを全部入れても ok（照合の誤判定で止めない）。"""
+        from discord_free import boku_engine as E
+        api = E.BackupApiDryRun()
+        menus = ["coin", "ruby", "relic", "god_ball", "vip", "player_lv",
+                 "all_servants", "all_artifacts", "all_materials", "ad_packs", "monthly"]
+        r = E.run_new_job(menus, self.jobs, client=api)
+        self.assertTrue(r["ok"], r)
+
+    def test_verify_applied_menus_direct(self):
+        from discord_free import boku_engine as E
+        save = E.build_initial_save(E.generate_account(user_id=123456789))
+        E.apply_menus(save, ["coin", "vip"])
+        self.assertEqual(E.verify_applied_menus(save, ["coin", "vip"]), [])
+        save.delete(E.game_money_key("MONEY", 1))
+        self.assertEqual(E.verify_applied_menus(save, ["coin", "vip"]), ["coin"])
+
+    # ---- ③ 空メニューは即エラー ----
+    def test_empty_menus_rejected(self):
+        from discord_free import boku_engine as E
+        api = E.BackupApiDryRun()
+        r = E.run_new_job([], self.jobs, client=api)
+        self.assertFalse(r["ok"], r)
+        self.assertEqual(r["status"], E.STATUS_EDIT_FAILED)
+        r2 = E.run_existing_job(123456789, "abcd1234", [], self.jobs, client=api)
+        self.assertEqual(r2["status"], E.STATUS_EDIT_FAILED)
+        self.assertEqual(api._store, {})   # どちらの経路でもサーバー側に何も作らない・触らない
