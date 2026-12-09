@@ -1430,3 +1430,33 @@ class ReviewFixesBot(ProBot):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TokenSave(unittest.TestCase):
+    """🔑 トークンを入れる（2026-12-09）：形・Discord の確認・TN SHOP のボットと取り違えない・env の置き換え（権限600）。"""
+    TOK = "A" * 26 + "." + "B" * 6 + "." + "C" * 38
+
+    def test_save(self):
+        import tempfile
+        from unittest.mock import patch
+
+        from discord_free import vegapro as VP
+        d = tempfile.mkdtemp()
+        env = os.path.join(d, "env")
+        with open(env, "w") as f:
+            f.write("DISCORD_SHOP_TOKEN=x\nVEGA_PRO_TOKEN=old\n")
+        with self.assertRaises(ValueError):
+            VP.save_token("not-a-token", env_file=env)
+        with patch.object(VP, "_whoami", return_value={"id": "5", "username": "VEGA", "bot": True}):
+            with self.assertRaises(ValueError):
+                VP.save_token(self.TOK, shop_bot_id=5, env_file=env)               # TN SHOP のボットのトークンは断る
+            self.assertEqual(VP.save_token(" " + self.TOK + "\n", shop_bot_id=9, env_file=env), "VEGA")
+        body = open(env).read()
+        self.assertEqual(body.count("VEGA_PRO_TOKEN="), 1)
+        self.assertIn("VEGA_PRO_TOKEN=" + self.TOK, body)
+        self.assertIn("DISCORD_SHOP_TOKEN=x", body)
+        self.assertEqual(os.stat(env).st_mode & 0o777, 0o600)
+
+    def test_op_is_guarded(self):
+        from discord_free import opsreg
+        self.assertEqual(opsreg.REG["vegapro_token_set"].kind, "console")               # 暗証番号＋6桁

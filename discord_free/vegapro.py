@@ -2093,6 +2093,71 @@ async def run(main: B.FreeBot) -> None:
         delay = min(delay * 2, 300)
 
 
+# ---------------------------------------------------------------- トークンを入れる（2026-12-09・オーナーはスマホから・チャットに貼らない）
+TOKEN_RE = __import__("re").compile(r"^[A-Za-z0-9_-]{20,40}\.[A-Za-z0-9_-]{4,10}\.[A-Za-z0-9_-]{20,60}$")
+ENV_FILE = os.path.expanduser("~/.catsdaiko5.env")
+
+
+def _whoami(token: str) -> dict:
+    """そのトークンのボット（Discord に聞く）。だめなら ValueError。トークンは画面・ログに出さない。"""
+    import json
+    import urllib.error
+    import urllib.request
+    req = urllib.request.Request("https://discord.com/api/v10/users/@me",
+                                 headers={"Authorization": "Bot " + token, "User-Agent": "DiscordBot (tnshop, 1)"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            me = json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        raise ValueError("Discord がこのトークンを受け付けませんでした（貼り間違い・リセット済みかも）。" if e.code == 401
+                         else f"Discord に確かめられませんでした（HTTP {e.code}）。") from None
+    except OSError:
+        raise ValueError("Discord に確かめられませんでした（通信）。少し待ってもう一度。") from None
+    if not me.get("bot"):
+        raise ValueError("ボットのトークンではありません。Developer Portal の「Bot」→「Reset Token」で出るものを貼ってください。")
+    return me
+
+
+def save_token(token: str, shop_bot_id: int = 0, env_file: str | None = None) -> str:
+    """形と Discord で確かめてから ~/.catsdaiko5.env の VEGA_PRO_TOKEN を書く（権限600・置き換え）。戻り値はボットの名前。"""
+    token = "".join(str(token or "").split())
+    if not TOKEN_RE.match(token):
+        raise ValueError("トークンの形ではありません（「.」で3つに区切られた長い文字列）。")
+    me = _whoami(token)
+    if shop_bot_id and int(me.get("id") or 0) == int(shop_bot_id):
+        raise ValueError("それは TN SHOP のボットのトークンです。VEGA Pro 用に作った別のボットのトークンを貼ってください。")
+    path = env_file or ENV_FILE
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except FileNotFoundError:
+        lines = []
+    lines = [ln for ln in lines if not ln.strip().removeprefix("export ").startswith("VEGA_PRO_TOKEN=")]
+    lines.append("VEGA_PRO_TOKEN=" + token)
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    os.replace(tmp, path)
+    os.chmod(path, 0o600)
+    return str(me.get("username") or "VEGA Pro")
+
+
+class TokenButtonView(discord.ui.View):
+    def __init__(self, main):
+        super().__init__(timeout=900)
+        self.main = main
+        b = discord.ui.Button(label="🔑 VEGA Pro のトークンを入れる", style=discord.ButtonStyle.danger)
+        b.callback = self._open
+        self.add_item(b)
+
+    async def _open(self, ia: discord.Interaction):
+        from discord_free import admin
+        if ia.user.id not in self.main.cfg.owners:
+            return await ia.response.send_message(B.DENIED, ephemeral=True)
+        await ia.response.send_modal(admin.VegaTokenModal(self.main.settings))
+
+
 # ---------------------------------------------------------------- TN SHOP 側（オーナーのメニュー）
 def owner_summary(G) -> str:
     """提携サーバー・申し込み・出金申請の一覧（オーナー用）。"""
@@ -2147,6 +2212,10 @@ def install_main(main) -> None:
         await ia.followup.send(await asyncio.to_thread(owner_summary, G), ephemeral=True,
                                allowed_mentions=discord.AllowedMentions.none())
         pro = CURRENT.get("pro")
+        if not pro:   # まだ動いていない → トークンを入れる入口（暗証番号＋6桁・入力欄はチャットに残らない）
+            await ia.followup.send(f"🔑 **{NAME} を動かすには、ボットのトークンが要ります**（Developer Portal → アプリ → Bot → Reset Token）。\n"
+                                   "下のボタンの入力欄に貼ってください（チャットには残りません・暗証番号＋iPhone の6桁が要ります）。",
+                                   view=TokenButtonView(main), ephemeral=True)
         if pro and pro.user:   # 相手に渡す招待リンク（必要な権限つき）
             await ia.followup.send(f"🔗 **{NAME} の招待リンク**（必要な権限つき・相手にそのまま渡せます）\n<{invite_url(pro.user.id)}>", ephemeral=True)
         st = vegapro_store.store()

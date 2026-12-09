@@ -455,6 +455,22 @@ async def _sub_guild_info(bot, a):
         raise Fail(str(e)) from None
 
 
+@op("vegapro_token_set", "🔑 VEGA Pro のトークンを入れて再起動", "server", "console",
+    args=(Arg("token", "ボットのトークン", max_len=120),))
+async def _vegapro_token_set(bot, a):
+    # 2026-12-09：オーナーがスマホから入れる（チャットに貼らない）。Discord で確かめてから ~/.catsdaiko5.env に書き、安全再起動を頼む。
+    import os as _os
+    from discord_free import vegapro
+    me = getattr(getattr(bot, "user", None), "id", 0) or 0
+    try:
+        name = await asyncio.to_thread(vegapro.save_token, a["token"], me)
+    except ValueError as e:
+        raise Fail(str(e)) from None
+    _os.environ["VEGA_PRO_TOKEN"] = "".join(str(a["token"]).split())
+    open(_os.path.expanduser("~/catsdaiko-host/restart.request"), "a").close()
+    return f"🔑 VEGA Pro（{name}）のトークンを入れました。安全に再起動して VEGA Pro を動かします（1〜2分）。そのあと `/vegapro` で招待リンクが出ます。"
+
+
 @op("refresh_all", "🔄 全パネルを今すぐ最新に", "server", "change")
 async def _refresh_all(bot, a):
     n = await bot.refresh_panels()

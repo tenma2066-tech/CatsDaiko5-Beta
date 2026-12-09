@@ -7,7 +7,7 @@
   VEGA Pro 自体は `VEGA_PRO_TOKEN` が無いので、まだ起動していない。
 - **テスト**：`tools/run_tests.sh test_discord_vegapro.py`（125件）・`test_discord_vegasolo.py`・`test_discord_ticket_ai.py`。全体は `tools/run_tests.sh`（`test_discord_free.py` の
   `WebTerminal::test_real_terminal_size_and_ctrl_c` はたまに落ちる時間依存のテスト。単独で回し直すと通る）。
-- **オーナーの作業待ち**：①Developer Portal で「VEGA Pro」のアプリとボットのトークンを作る → `~/.catsdaiko5.env` に `VEGA_PRO_TOKEN`
+- **オーナーの作業待ち**：①Developer Portal で「VEGA Pro」のアプリとボットのトークンを作る → TN SHOP で `/vegapro` →「🔑 VEGA Pro のトークンを入れる」（暗証番号＋6桁・自動で再起動）
   ②本物の Discord で通し確認（まずサブサーバーで：申し込み→承認→自動設置→注文→支払い→完了→取り分→出金）。
 - **値段（2026-12-09 オーナー「大体でいい」で確定）**：買い切りの目安 8,000円（にゃんこ 1,200円・ほか各 1,700円）・月額の目安 1,500円（`RENT_DEFAULT`）・紹介 5%・180日。
 - **きっかけ**：X の DM のトミヤさん（ボット制作の相談）。要望＝実績に依頼内容と値段を1件ずつ・パネルの見た目を変えたい・ツムの見た目。

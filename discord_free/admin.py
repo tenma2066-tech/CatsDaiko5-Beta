@@ -2477,6 +2477,19 @@ class DetailModal(discord.ui.Modal, title="取引の詳細"):
         await _send(ia, ppops.detail_text(self.rows, str(self.txn.value)))
 
 
+class VegaTokenModal(AuthModal):
+    """🤝 VEGA Pro のトークンを入れる（2026-12-09）。台帳 vegapro_token_set（二段構え）を通す。"""
+
+    def __init__(self, settings):
+        super().__init__("VEGA Pro のトークン", settings)
+        self.token = discord.ui.TextInput(label="ボットのトークン（Reset Token で出たもの）", max_length=120, min_length=50)
+        self.add_item(self.token)
+
+    async def on_submit(self, ia: discord.Interaction):
+        await _run_op(ia, "vegapro_token_set", {"token": str(self.token.value)}, defer=True,
+                      pin=str(self.pin.value), code=str(self.code.value) if self.code else "")
+
+
 class LimitModal(AuthModal):
     def __init__(self, settings):
         super().__init__("上限を変える", settings)
