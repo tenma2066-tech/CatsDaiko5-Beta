@@ -50,7 +50,7 @@
   - **🤝 VEGA Pro**（2026-12-09・`discord_free/vegapro.py`＋`vegapro_store.py`）：ほかの人のサーバーに貸す代行の自販機ボット（別トークン `VEGA_PRO_TOKEN`・同じプロセスで動く）。代行3種＋プロスピ（新）＋ボク殺3。
     支払いはお店に入り、提携サーバーは料金に上乗せできる（app.py `_place_order` が `vp` から計算）。上乗せの取り分が1,000円以上で持ち主が出金を申請→TN SHOP 側のボタンでオーナーが「送金済み」（送金は手で）。
     導入は「🚀 はじめる」→オーナー承認→チャンネルと持ち主だけの管理メニューを自動で作る。オーナー用は TN SHOP 側の `/vegapro`。提携サーバーの注文の DM は VEGA Pro が送る（`owns_order`）。手順は `docs/VEGA_PRO.md`。
-    **一本化モード**（`discord_free/vegasolo.py`・`VEGA_SOLO=1`・既定オフ）：VEGA のボット1つで本店（TN SHOP の全部）と提携サーバーの両方を動かす。オーナーは最終的にこれへ移行したい。
+    **一本化モード**（`discord_free/vegasolo.py`・`VEGA_SOLO=1`）：VEGA のボット1つで本店（TN SHOP の全部）と提携サーバーの両方を動かす。**2026-12-09 19:00 から本番は一本化で動いている**（TN SHOP Bot は起動しない・パネル57枚はすべて VEGA が置き直し済み）。戻すときは `~/.catsdaiko5.env` の `VEGA_SOLO` を消して安全再起動（元の env は `~/.catsdaiko5.env.before-solo`）。
     **2026-12-09 17:11 に push・再起動で反映済み。12/9 17:50 トークンを入れて VEGA Pro も起動**。再開するときは `docs/VEGA_PRO.md` の先頭「いまの状態と、続きのやり方」。TN SHOP 本体の `/setup-all`（一括パネル設置）も同じ変更に入っている。
   - **💬 コミュニティ**（2026-12-06・`discord_free/community.py`）：雑談・スクショは**書き込めるチャンネル**（設定 `open_channels` が書き込み禁止の例外）。自己紹介・売りたいもの（出品）はパネル。
   - **📣 相互宣伝・有料宣伝・🛡 サブ管理者**（2026-12-06）：`discord_free/promo.py`（カテゴリ「相互宣伝」の3パネル・掲載はオーナーの承認後）・`discord_free/subadmin.py`（`/subadmin`・チケット対応だけ）。認証は任意（隠していない）。
