@@ -717,18 +717,20 @@ class Contracts(OrderMarkup):
         st = VS.store()
         self.assertTrue(st.active(GID))                                       # 既定は無料
         st.set_plan(GID, "rent", 3000)
-        self.assertIsNone(st.active(GID))                                     # 月額：まだ払っていない
-        self.assertEqual(st.markup_for(GID, "nyanko", 1000), 0)
-        self.assertIn("まだお支払いがありません", VS.contract_text(st.get(GID)))
+        self.assertTrue(st.active(GID))                                       # 2026-12-09 先払い：払う前でも無料として受け付ける
+        self.assertEqual(VS.effective_kind(st.get(GID)), "free")
+        self.assertEqual(st.markup_for(GID, "nyanko", 1000), 0)               # 払うまで上乗せなし
+        self.assertIn("先払い", VS.contract_text(st.get(GID)))
         st.extend(GID, 30)
         self.assertTrue(st.active(GID))
         self.assertIn("あと29日", VS.contract_text(st.get(GID)))
         p = st.get(GID)
-        self.assertTrue(VS.contract_ok(p, now=time.time() + 31 * 86400))    # 30日後に切れても3日は猶予
-        self.assertIn("猶予中", VS.contract_text(p, now=time.time() + 31 * 86400))
-        self.assertFalse(VS.contract_ok(p, now=time.time() + 34 * 86400))
+        self.assertEqual(VS.effective_kind(p), "rent")
+        self.assertEqual(VS.effective_kind(p, now=time.time() + 31 * 86400), "free")   # 期限が来たら猶予なしで無料に戻る
+        self.assertIn("無料", VS.contract_text(p, now=time.time() + 31 * 86400))
+        self.assertTrue(VS.contract_ok(p, now=time.time() + 34 * 86400))     # お店は止めない
         st.set_plan(GID, "buy", 8000)
-        self.assertIsNone(st.active(GID))
+        self.assertEqual(VS.effective_kind(st.get(GID)), "free")              # 買い切りも払うまでは無料
         st.extend(GID)
         self.assertTrue(VS.plan_of(st.get(GID))["bought"])
         self.assertTrue(st.active(GID))
@@ -807,7 +809,7 @@ class ProExtras(ProBot):
             g = SimpleNamespace(id=GID, name="G")
             self.assertIn("金額", pro.partner_action(g, "plan_rent", None, None))
             self.assertIn("月額 3,000円", pro.partner_action(g, "plan_rent", None, 3000))
-            self.assertIsNone(VS.store().active(GID))
+            self.assertEqual(VS.effective_kind(VS.store().get(GID)), "free")     # 先払い：払うまで無料
             self.assertIn("あと6日", pro.partner_action(g, "plan_days", None, None, 7))
             self.assertTrue(VS.store().active(GID))
             self.assertIn("無料", pro.partner_action(g, "plan_free", None, None))
@@ -941,12 +943,11 @@ class ProExtras(ProBot):
                 n = pro.dm.await_count
                 await pro.housekeeping(now)                                    # 同じ知らせは1回だけ
                 self.assertEqual(pro.dm.await_count, n)
-                await pro.housekeeping(now + 3 * 86400)                       # 切れた（猶予中）
-                self.assertTrue(any("期限が切れました" in c.args[1] for c in pro.dm.call_args_list))
-                post.assert_not_awaited()
-                await pro.housekeeping(now + 6 * 86400)                       # 猶予も終わった
-                self.assertTrue(any("猶予が終わった" in c.args[1] for c in pro.dm.call_args_list))
+                await pro.housekeeping(now + 3 * 86400)                       # 切れた → 猶予なしで無料に戻る（先払い）
+                self.assertTrue(any("無料プランに戻りました" in c.args[1] for c in pro.dm.call_args_list))
                 post.assert_awaited()
+                await pro.housekeeping(now + 6 * 86400)
+                self.assertEqual(sum("無料プランに戻りました" in c.args[1] for c in pro.dm.call_args_list), 1)   # 同じ知らせは1回だけ
                 pro.dm.reset_mock()
                 await pro.housekeeping(monday)                                 # 月曜の朝：週のまとめ
                 self.assertTrue(any("週のまとめ" in c.args[1] for c in pro.dm.call_args_list))
@@ -1522,6 +1523,7 @@ class Plans(unittest.TestCase):
         self.s.set_floor("nyanko", 0, 30)
         self.assertEqual(self.s.markup_for(GID, "nyanko", 1000), 0)          # 無料は下限も足さない
         self.s.set_plan(GID, "plus", 0)
+        self.assertEqual(self.s.markup_for(GID, "nyanko", 1000), 0)          # 先払い：選んだだけでは上乗せは付かない
         self.s.extend(GID, 30)
         self.assertEqual(VS.plan_of(self.s.get(GID))["fee"], 1500)            # 金額を入れなければプランの値段
         self.assertEqual(self.s.markup_for(GID, "nyanko", 1000), 200)        # ➕ Plus：200円まで
@@ -1548,7 +1550,7 @@ class Plans(unittest.TestCase):
         self.assertTrue(vp.can_switch_plan(self.s.get(GID)))                 # まだ払っていない
         self.s.extend(GID, 30)
         self.assertFalse(vp.can_switch_plan(self.s.get(GID)))                # 払った期間の途中は変えられない
-        self.assertFalse(VS.contract_ok(self.s.get(GID), time.time() + 40 * 86400))   # 期限＋猶予のあとは受付停止
+        self.assertEqual(VS.effective_kind(self.s.get(GID), time.time() + 40 * 86400), "free")   # 期限のあとは無料（先払い）
         self.assertTrue(vp.can_switch_plan(self.s.get(GID), time.time() + 40 * 86400))
 
 

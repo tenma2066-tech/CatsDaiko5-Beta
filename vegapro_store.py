@@ -48,7 +48,7 @@ COUPON_MAX_OFF = 50    # サーバークーポンで下げられるのは、支�
 REFERRAL_PCT = 5       # 紹介の報酬：紹介したサーバーの注文の「基本料金」の何%を、紹介した側の取り分に足す（お店が出す）
 REFERRAL_DAYS = 180    # 紹介の報酬が続く日数
 STAFF_MAX = 10
-GRACE_DAYS = 3         # 月額が切れてから受付を止めるまでの猶予
+GRACE_DAYS = 0         # 2026-12-09 先払いにしたので猶予なし（期限が来たら 🆓 無料に戻る・受付は止めない）
 NEG_LIMIT = -3000      # 取り分のマイナスがこれより下なら、サーバークーポンを止める
 AUDIT_KEEP = 300
 LEND_TERMS = ("## 📜 VEGA Pro 貸し出しの規約\n"
@@ -56,7 +56,8 @@ LEND_TERMS = ("## 📜 VEGA Pro 貸し出しの規約\n"
               "2. プランは 🆓無料（上乗せ・取り分なし）／➕Plus 月額1,500円（上乗せは1件200円まで・取り分は2,000円から出金）／"
               "🚀Max 月額3,500円（上乗せ自由・1,000円から出金）／💎買い切り。取り分は注文が完了したときに確定します。"
               "クーポンの値引き・返金はマイナスとして差し引きます。\n"
-              "3. 月額は期限から3日の猶予のあと受付を止めます。買い切りは、このサービスが続くかぎり使えます。\n"
+              "3. 有料プランは**先払い**です。お支払いを確認した時点で始まり、月額は30日ごと。期限が来ると 🆓 無料に戻ります（お店は止まりませんが、上乗せは付きません）。"
+              "買い切りは、このサービスが続くかぎり使えます。\n"
               "4. 不正な注文・虚偽の宣伝・規約違反があったときは、TN SHOP が受付を止めることがあります（取り分の扱いは TN SHOP が判断します）。\n"
               "5. 解約は管理メニューからいつでもできます。残りの取り分は精算します（1,000円未満でも出金できます）。月額の返金はありません。\n"
               "6. お客さんの引継ぎコード・パスワードを聞き出したり、ボットの外で取引をしたりしないでください。")
@@ -106,24 +107,32 @@ def _stored_plan(pl: dict) -> dict:
     return {k: v for k, v in pl.items() if k not in ("monthly", "label", "grace")}
 
 
-def markup_cap(p: dict | None):
-    """このサーバーの、1件の上乗せの上限（円）。None は自由（PCT_MAX・YEN_MAX まで）。0 は上乗せなし。"""
-    return PLANS[plan_of(p)["kind"]]["cap"]
+def markup_cap(p: dict | None, now: float | None = None):
+    """このサーバーの、1件の上乗せの上限（円）。None は自由（PCT_MAX・YEN_MAX まで）。0 は上乗せなし。
+    いま効いているプランで決める（先払い：払っていない・期限切れは無料＝上乗せなし）。"""
+    return PLANS[effective_kind(p, now)]["cap"]
 
 
 def payout_min(p: dict | None):
-    """出金を申請できる最低額（円）。None は取り分なし（無料プラン）。"""
+    """出金を申請できる最低額（円）。None は取り分なし（ずっと無料プラン）。
+    有料プランの期限が切れても、たまった取り分は出せるように、契約したプランで決める。"""
     return PLANS[plan_of(p)["kind"]]["payout"]
 
 
-def contract_ok(p: dict | None, now: float | None = None) -> bool:
-    """契約の上で、お客さんの注文を受け付けてよいか（無料／買い切り済み／月額の期限内）。"""
+def effective_kind(p: dict | None, now: float | None = None) -> str:
+    """いま効いているプラン（2026-12-09 先払い）：月額は払った期間の中だけ、買い切りは払ったあとだけ。それ以外は 🆓 無料。"""
     pl = plan_of(p)
     now = time.time() if now is None else now
     if pl["monthly"]:
-        return pl["grace"] > now   # 期限が切れても猶予のあいだは受け付ける
+        return pl["kind"] if pl["until"] > now else "free"
     if pl["kind"] == "buy":
-        return pl["bought"]
+        return "buy" if pl["bought"] else "free"
+    return "free"
+
+
+def contract_ok(p: dict | None, now: float | None = None) -> bool:
+    """契約の上で、お客さんの注文を受け付けてよいか。2026-12-09 先払いにしたので、払っていない・期限切れは
+    🆓 無料プランとして受け付ける（上乗せが付かないだけ）＝いつも受け付ける。"""
     return True
 
 
@@ -133,16 +142,14 @@ def contract_text(p: dict | None, now: float | None = None) -> str:
     name = pl["label"]
     if pl["monthly"]:
         if pl["until"] <= 0:
-            return f"📅 {name} 月額 {pl['fee']:,}円（まだお支払いがありません・受付は止まっています）"
+            return f"📅 {name} 月額 {pl['fee']:,}円（先払い：お支払いのあとに始まります・いまは 🆓 無料）"
         left = (pl["until"] - now) / 86400
         day = time.strftime("%m/%d", time.localtime(pl["until"]))
         if left > 0:
             return f"📅 {name} 月額 {pl['fee']:,}円（{day} まで・あと{max(0, int(left))}日）" + ("・自動更新オン" if (p or {}).get("autopay") else "")
-        if pl["grace"] > now:
-            return f"📅 {name} 月額 {pl['fee']:,}円（{day} に期限切れ・**{time.strftime('%m/%d', time.localtime(pl['grace']))} まで猶予中**）"
-        return f"📅 {name} 月額 {pl['fee']:,}円（{day} に期限切れ・受付は止まっています）"
+        return f"📅 {name} 月額 {pl['fee']:,}円（{day} に期限切れ・いまは 🆓 無料。払うとすぐ戻ります）"
     if pl["kind"] == "buy":
-        return f"📅 {name}（お支払い済み）" if pl["bought"] else f"📅 {name} {pl['fee']:,}円（お支払い待ち・受付は止まっています）"
+        return f"📅 {name}（お支払い済み）" if pl["bought"] else f"📅 {name} {pl['fee']:,}円（先払い：お支払いのあとに始まります・いまは 🆓 無料）"
     return "📅 契約：🆓 無料（上乗せ・取り分なし）"
 
 

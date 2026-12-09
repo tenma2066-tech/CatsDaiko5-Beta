@@ -397,7 +397,8 @@ GUIDE_PAGES = (
      "{plans}\n\n"
      "・最初は **🆓 無料** です。無料でもお店は開けますが、上乗せ（あなたの取り分）はつきません。\n"
      "・取り分がほしいときは「📅 契約・お支払い」でプランを選び、そのまま PayPay / Kyash で払えます。\n"
-     "・月額は払うと30日延びます。取り分から払う・自動で更新する、もできます。"),
+     "・**先払い**です。お支払いを確認した時点でプランが始まります。月額は30日ごとで、期限の前に払えば続きます。\n"
+     "・期限が来ると 🆓 無料に戻ります（お店は止まりません。上乗せが付かなくなるだけ）。取り分から払う・自動で更新する、もできます。"),
     ("② 上乗せを決める（⚙️ 上乗せを変える）",
      "上乗せ＝お店の料金に足す、あなたの取り分です。売るものごとに「%」と「円」で決めます。\n"
      "例：`10%+50` → 1,000円の代行なら、お客さんの支払いは **1,150円**（うち **150円** があなたの取り分）。\n\n"
@@ -657,7 +658,7 @@ def can_switch_plan(p, now: float | None = None) -> bool:
     if pl["kind"] == "free":
         return True
     if pl["monthly"]:
-        return pl["until"] <= 0 or pl["grace"] <= now
+        return pl["until"] <= now   # 払った期間が終わっていれば（先払いなので猶予なし）
     return pl["kind"] == "buy" and not pl["bought"]
 
 
@@ -1468,10 +1469,10 @@ class VegaProBot(B.FreeBot):
         self.audit(ia, "plan", vegapro_store.contract_text(p))
         G = self.free.A.paypay_gateway
         earn = await asyncio.to_thread(vegapro_store.earnings, G, ia.guild_id)
-        await ia.response.send_message(f"✅ **{pl['label']}** にしました。\n" + vegapro_store.contract_text(p)
-                                       + "\n下の「💳 払う」でお支払いすると、受付が始まります。",
+        await ia.response.send_message(f"✅ **{pl['label']}** を選びました（先払い）。\n" + vegapro_store.contract_text(p)
+                                       + "\n下の「💳 払う」でお支払いが確認できた時点で切り替わります。それまでは 🆓 無料のまま、お店はふつうに動きます。",
                                        view=plan_view(True, earn["due"] >= pl["fee"], pl["fee"]), ephemeral=True)
-        await owner_post(self.main, f"📅 {NAME}：{p.get('name') or ia.guild_id} がプランを **{pl['label']}** にしました（お支払い待ち）。")
+        await owner_post(self.main, f"📅 {NAME}：{p.get('name') or ia.guild_id} が **{pl['label']}** を選びました（先払い・お支払い待ち）。")
         await self.sync_panels(only=ia.guild_id)
 
     async def pay_fee_from_earnings(self, ia: discord.Interaction) -> None:
@@ -1666,15 +1667,12 @@ class VegaProBot(B.FreeBot):
                         self.partners.mark(gid, "reminded", now)
                         await self.dm(owner, f"📅 **{NAME}（{p.get('name') or gid}）の月額の期限が近づいています**\n"
                                              f"{vegapro_store.contract_text(p, now)}\n管理メニューの「📅 契約・お支払い」から払えます（取り分からも払えます）。")
-                    if left <= 0 < pl["grace"] - now and (p.get("plan") or {}).get("reminded") != "grace":
-                        self.partners.mark(gid, "reminded", "grace")
-                        await self.dm(owner, f"⚠️ **{NAME}（{p.get('name') or gid}）の月額の期限が切れました**\n{vegapro_store.contract_text(p, now)}\n"
-                                             f"猶予のあいだに払えば、そのまま続けられます。")
-                    if pl["grace"] <= now and not (p.get("plan") or {}).get("expired_told"):
+                    if pl["until"] <= now and not (p.get("plan") or {}).get("expired_told"):   # 先払い：期限が来たら無料に戻る（受付は止めない）
                         self.partners.mark(gid, "expired_told", now)
-                        await self.dm(owner, f"⏸ **{NAME}（{p.get('name') or gid}）の月額の猶予が終わったため、受付を止めました。**\n"
-                                             "管理メニューの「📅 契約・お支払い」から払うと、すぐ再開します。")
-                        await owner_post(self.main, f"⏸ {NAME}：{p.get('name') or gid} の月額が切れました（受付を止めています）。")
+                        await self.dm(owner, f"📅 **{NAME}（{p.get('name') or gid}）の月額の期限が切れたので、🆓 無料プランに戻りました。**\n"
+                                             "お店はそのまま動いていますが、上乗せ（取り分）は付きません。"
+                                             "管理メニューの「📅 契約・お支払い」から払うと、すぐ元のプランに戻ります（たまっている取り分は出金できます）。")
+                        await owner_post(self.main, f"📅 {NAME}：{p.get('name') or gid} の月額が切れて 🆓 無料に戻りました。")
                 day = time.strftime("%Y-%m-%d", jst)
                 if p.get("checked") != day and owner:   # 1日1回の点検
                     self.partners.set_flag(gid, "checked", day)
