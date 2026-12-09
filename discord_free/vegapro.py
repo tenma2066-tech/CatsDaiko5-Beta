@@ -42,7 +42,8 @@ PERMS = {"earn": ("owner", "partner"), "markup": ("owner", "partner"), "plan": (
          "sales": ("owner", "partner", "staff"), "coupon": ("owner", "partner", "staff"), "look": ("owner", "partner", "staff"),
          "repair": ("owner", "partner", "staff"), "toggle": ("owner", "partner", "staff"), "owner": ("owner",),
          "statement": ("owner", "partner"), "audit": ("owner", "partner"), "refund": ("owner", "partner"),
-         "block": ("owner", "partner", "staff"), "close": ("partner",), "autopay": ("partner",), "ai": ("owner", "partner")}
+         "block": ("owner", "partner", "staff"), "close": ("partner",), "autopay": ("partner",), "ai": ("owner", "partner"),
+         "guide": ("owner", "partner", "staff")}
 ACTION_JA = {"markup": "上乗せ", "staff": "スタッフ", "coupon": "クーポンを作る", "coupon_del": "クーポンを消す", "look": "パネルの見た目",
              "games": "売るもの", "toggle": "受付の停止・再開", "plan": "契約", "suspend": "TN SHOP の停止", "withdraw": "出金の申請",
              "payout": "出金", "fee": "契約料", "autopay": "自動更新", "refund": "返金の依頼", "block": "ブロック", "close": "解約",
@@ -370,6 +371,68 @@ async def _done_buttons(ia: discord.Interaction, text: str) -> None:
     await ia.followup.send(text[:1900], ephemeral=True)
 
 
+# ---------------------------------------------------------------- 📖 はじめかた（導入した人向けのチュートリアル・2026-12-09）
+GUIDE_PAGES = (
+    ("👋 ようこそ VEGA Pro へ",
+     "このボットで、あなたのサーバーに**代行の自販機**を置けます（にゃんこ・ツムツム・ぷにぷに・プロスピA・ボク殺3）。\n\n"
+     "・注文・お支払い・代行の実行・お客さんへのお届けは**すべて自動**です。\n"
+     "・あなたがやることは「プランを選ぶ」「上乗せを決める」「宣伝する」だけ。\n\n"
+     "下の ▶ で順番に読んでください（1〜2分）。この案内は管理メニューの「📖 はじめかた」でいつでも出せます。"),
+    ("① プランを選ぶ（📅 契約・お支払い）",
+     "{plans}\n\n"
+     "・最初は **🆓 無料** です。無料でもお店は開けますが、上乗せ（あなたの取り分）はつきません。\n"
+     "・取り分がほしいときは「📅 契約・お支払い」でプランを選び、そのまま PayPay / Kyash で払えます。\n"
+     "・月額は払うと30日延びます。取り分から払う・自動で更新する、もできます。"),
+    ("② 上乗せを決める（⚙️ 上乗せを変える）",
+     "上乗せ＝お店の料金に足す、あなたの取り分です。売るものごとに「%」と「円」で決めます。\n"
+     "例：`10%+50` → 1,000円の代行なら、お客さんの支払いは **1,150円**（うち **150円** があなたの取り分）。\n\n"
+     "・➕ Plus は1件 **200円まで**、🚀 Max・💎 買い切りは自由です。\n"
+     "・高すぎると売れにくくなります。まずは 5〜10% くらいからがおすすめ。"),
+    ("③ お店を整える",
+     "・🛒 カテゴリに、代行のチャンネル・📜 代行実績・📩 お問い合わせ・🔒 この管理メニューができています。\n"
+     "・**🎮 売るもの**：扱う代行をえらぶ　・**🖼 パネルの見た目**：見出し・説明・画像・色を変える\n"
+     "・**🎟 クーポン**：お客さん向けの割引（値引きの分はあなたの取り分から）\n"
+     "・**🧑‍💼 スタッフ**：手伝ってくれる人を10人まで（売上・クーポン・見た目などを任せられます）\n"
+     "・チャンネルを消してしまったら **🧩 一括設置・直す** で元に戻ります。"),
+    ("④ 注文が来たら",
+     "**基本は何もしなくて大丈夫です。** 支払いが確認できたら自動で代行し、終わったらお客さんに DM が届きます。\n\n"
+     "・完了した注文は 📜 代行実績 に1件ずつ流れます（宣伝になります）。\n"
+     "・📩 お問い合わせには AI がまず答えます（オフにもできます）。答えられないものは TN SHOP が対応します。\n"
+     "・返金が必要なときは **↩️ 返金の依頼** から TN SHOP に送ってください。"),
+    ("⑤ 取り分を受け取る（💹 取り分・出金）",
+     "・取り分は、注文が**完了したとき**に確定します（実行中は「確定待ち」）。\n"
+     "・Plus は **2,000円**、Max・買い切りは **1,000円** たまると「💸 出金を申請」できます。受け取り先（PayPay ID など）を書いて申請 → TN SHOP が送金します。\n"
+     "・**紹介コード**（💹 に表示）でほかのサーバーが VEGA Pro を始めると、そのお店の売上の5%が180日間あなたに入ります。"),
+    ("⑥ 困ったときは",
+     "・お休みしたい → **⏯ 受付を止める／再開**\n"
+     "・荒らし・いたずら注文 → **🚫 ブロック**\n"
+     "・何をしたか確かめたい → **📜 操作の記録**・**📒 明細**\n"
+     "・やめたい → **🚪 解約**（残りの取り分は精算します）\n\n"
+     "わからないことは、TN SHOP のサーバーのチケットで気軽に聞いてください。それでは、よい商売を！🎉"),
+)
+
+
+def guide_embed(page: int) -> discord.Embed:
+    page = max(0, min(page, len(GUIDE_PAGES) - 1))
+    title, body = GUIDE_PAGES[page]
+    e = discord.Embed(title=f"📖 はじめかた {page + 1}/{len(GUIDE_PAGES)}｜{title}",
+                      description=body.replace("{plans}", vegapro_store.plans_text()), color=0x57F287)
+    e.set_footer(text=f"{NAME}｜管理メニューの「📖 はじめかた」でいつでも読めます")
+    return e
+
+
+def guide_view(page: int) -> discord.ui.View:
+    v = discord.ui.View(timeout=1800)
+    for label, to, off in (("◀ 前へ", page - 1, page <= 0), ("次へ ▶", page + 1, page >= len(GUIDE_PAGES) - 1)):
+        b = discord.ui.Button(label=label, style=discord.ButtonStyle.secondary if "前" in label else discord.ButtonStyle.primary, disabled=off)
+
+        async def cb(ia: discord.Interaction, to=to):
+            await ia.response.edit_message(embed=guide_embed(to), view=guide_view(to))
+        b.callback = cb
+        v.add_item(b)
+    return v
+
+
 class AdminPanel(discord.ui.View):
     """提携サーバーの持ち主だけが見る管理メニュー（非公開チャンネルに置く・再起動後も押せる）。"""
 
@@ -389,6 +452,7 @@ class AdminPanel(discord.ui.View):
                                        ("🚫 ブロック", "vp:adm:block", discord.ButtonStyle.secondary, 2),
                                        ("↩️ 返金の依頼", "vp:adm:refund", discord.ButtonStyle.secondary, 3),
                                        ("📜 操作の記録", "vp:adm:audit", discord.ButtonStyle.secondary, 3),
+                                       ("📖 はじめかた", "vp:adm:guide", discord.ButtonStyle.success, 3),
                                        ("🚪 解約", "vp:adm:close", discord.ButtonStyle.danger, 3),
                                        ("🤖 AI 自動返信（オン／オフ）", "vp:adm:ai", discord.ButtonStyle.secondary, 4),
                                        ("👑 TN SHOP 管理者用", "vp:adm:owner", discord.ButtonStyle.danger, 4)):
@@ -1083,6 +1147,10 @@ class VegaProBot(B.FreeBot):
                 adm = await guild.create_text_channel(ADMIN_CH, category=cat, overwrites=private, reason=f"{NAME}: 持ち主の管理メニュー")
                 self.partners.set_setup(guild.id, admin_channel=adm.id)
                 await self.post_admin_panel(adm, guild.id)
+                try:   # 📖 はじめての人向けに、案内の1枚目を置いておく（続きは「📖 はじめかた」）
+                    await adm.send(embed=guide_embed(0).add_field(name="▶ 続きは", value="上の管理メニューの「📖 はじめかた」を押してください（全7ページ）。"))
+                except discord.HTTPException:
+                    pass
                 made.append(adm.mention)
             self.partners.set_setup(guild.id, category=cat.id, admin_channel=adm.id, inquiry_channel=inq.id, channels=chans)
             await self.set_nick(guild, p.get("name") or "")
@@ -1123,6 +1191,8 @@ class VegaProBot(B.FreeBot):
         if not p:
             return await ia.response.send_message(NOT_PARTNER, ephemeral=True)
         G = self.free.A.paypay_gateway
+        if key == "guide":
+            return await ia.response.send_message(embed=guide_embed(0), view=guide_view(0), ephemeral=True)
         if key == "markup":
             return await ia.response.send_modal(MarkupModal(p.get("markup") or {}))
         if key == "earn":

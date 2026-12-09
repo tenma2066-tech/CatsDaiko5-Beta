@@ -498,7 +498,8 @@ class Flows(ProBot):
             self.assertEqual(p["setup"]["msgs"]["nyanko"][0], 900)                                   # 置いたパネルの場所を覚える
             admin_kw = guild.create_text_channel.call_args_list[-1].kwargs
             self.assertFalse(admin_kw["overwrites"][guild.default_role].view_channel)    # 管理用は持ち主だけ
-            self.assertIsInstance(made[907].send.call_args.kwargs["view"], vp.AdminPanel)
+            self.assertIsInstance(made[907].send.call_args_list[0].kwargs["view"], vp.AdminPanel)   # 1通目が管理メニュー
+            self.assertIn("はじめかた", made[907].send.call_args_list[1].kwargs["embed"].title)   # 2通目が案内の1ページ目
             self.assertIsInstance(made[906].send.call_args.kwargs["view"], vp.InquiryPanel)
             self.assertIsInstance(made[904].send.call_args.kwargs["view"], _B.BokuPanel)           # 👹 ボク殺3 のパネル
             # もう一度（直す）：あるものは作らない
@@ -1123,7 +1124,7 @@ class LendingBot(ProBot):
             await pro.admin_action(ia, "audit")
             self.assertIn("上乗せ", ia.response.send_message.call_args.args[0])
             self.assertEqual(VS.store().get(GID)["audit"][-1]["role"], "partner")
-            self.assertEqual(len(vp.AdminPanel().children), 17)
+            self.assertEqual(len(vp.AdminPanel().children), 18)   # 2026-12-09 📖 はじめかた を足した
         asyncio.run(go())
 
     def test_refund_request(self):
@@ -1522,3 +1523,21 @@ class Plans(unittest.TestCase):
         self.assertFalse(vp.can_switch_plan(self.s.get(GID)))                # 払った期間の途中は変えられない
         self.assertFalse(VS.contract_ok(self.s.get(GID), time.time() + 40 * 86400))   # 期限＋猶予のあとは受付停止
         self.assertTrue(vp.can_switch_plan(self.s.get(GID), time.time() + 40 * 86400))
+
+
+class Guide(unittest.TestCase):
+    def test_pages(self):
+        from discord_free import vegapro as vp
+        n = len(vp.GUIDE_PAGES)
+        for i in range(n):
+            e = vp.guide_embed(i)
+            self.assertLessEqual(len(e.description), 4096)
+            self.assertNotIn("{plans}", e.description)
+        self.assertIn("Plus", vp.guide_embed(1).description)                  # プランの一覧が入る
+        v = vp.guide_view(0)
+        self.assertTrue(v.children[0].disabled and not v.children[1].disabled)  # 1ページ目は「前へ」が押せない
+        self.assertTrue(vp.guide_view(n - 1).children[1].disabled)
+        self.assertEqual(vp.guide_embed(99).title, vp.guide_embed(n - 1).title)
+        self.assertIn("guide", vp.PERMS)
+        labels = [c.label for c in vp.AdminPanel().children]
+        self.assertIn("📖 はじめかた", labels)

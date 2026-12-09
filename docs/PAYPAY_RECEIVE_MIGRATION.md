@@ -2032,6 +2032,7 @@ python3 mint_paypay_token.py
 - **2026-12-09 🔑 VEGA Pro のトークンをスマホから入れる入口**：`/vegapro`（VEGA Pro が動いていないとき）に「🔑 トークンを入れる」→ 入力欄（チャットに残らない）＋暗証番号＋6桁 → 台帳 `vegapro_token_set`（console）→ `vegapro.save_token`：形を確かめ、Discord（/users/@me）で本物のボットか・TN SHOP のボットと取り違えていないかを確かめてから `~/.catsdaiko5.env` の `VEGA_PRO_TOKEN` を置き換え（権限600）→ 安全再起動。トークンは監査ログにも出さない。
 - **2026-12-09 17:50 VEGA Pro 起動**（オーナーがトークンをチャットに貼った → `vegapro.save_token` で確かめて保存 → 安全再起動 → `vegapro: ready as VEGA Pro#4485`）。あわせて `on_interaction` が本来の処理の返事のあとに「古い画面」の案内を重ねて送ろうとして落ちる（InteractionResponded）のを `response.is_done()` で防いだ。
 - **2026-12-09 VEGA Pro の料金プラン**（オーナーが決めた形）：`vegapro_store.PLANS`。🆓無料（導入無料・上乗せ／取り分なし＝下限も足さない）／➕Plus 月額1,500円（1件の上乗せ200円まで・出金2,000円〜）／🚀Max 月額3,500円（上乗せ自由・出金1,000円〜）／💎買い切り 8,000円。上限は `markup_for`、出金の最低額は `payout_min`（`request_payout`・`earnings`）。持ち主が「📅 契約・お支払い」でプランを選んで払える（`choose_plan`・払った期間の途中は変えられない `can_switch_plan`）。TN SHOP は `/vp-partner` の「契約：Plus／Max」。旧「月額」(rent) はそのまま動く。規約の2を書き換え。**④買い切りの「持ち主自身の PayPay に直接」は未着手**（オーナーは「PayPay にログインして自動確認」を選択）。
+- **2026-12-09 VEGA Pro の「📖 はじめかた」とプロフィール**：導入した人向けの7ページの案内（`vegapro.GUIDE_PAGES`・◀▶でめくる・管理メニューに「📖 はじめかた」・自動設置のとき管理チャンネルに1ページ目を置く・スタッフも読める）。ボットのアイコン（星と V・PRO の札。元は `~/catsdaiko-host/vega/avatar.html`→Chrome で PNG）と自己紹介文（アプリの説明）を Discord の API で設定。
 - **2026-12-09 🤝 VEGA Pro（貸し出し用の自販機ボット）を追加**（オーナー「ほかの人にBOTを貸す可能性も考えて VEGA Pro という自販機BOTを。
   決済は自分に流れる・ほかのサバの利用者が上乗せできる・代行は既存のものをコピー」。きっかけは X の DM でボット制作の相談が来たこと）。
   別の Discord ボット（`VEGA_PRO_TOKEN`）を TN SHOP のボットと**同じプロセス・同じイベントループ**で動かす（`discord_free/vegapro.py`・FreeBot を継承。
