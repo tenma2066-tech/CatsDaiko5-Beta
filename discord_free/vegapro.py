@@ -43,7 +43,7 @@ PERMS = {"earn": ("owner", "partner"), "markup": ("owner", "partner"), "plan": (
          "repair": ("owner", "partner", "staff"), "toggle": ("owner", "partner", "staff"), "owner": ("owner",),
          "statement": ("owner", "partner"), "audit": ("owner", "partner"), "refund": ("owner", "partner"),
          "block": ("owner", "partner", "staff"), "close": ("partner",), "autopay": ("partner",), "ai": ("owner", "partner"),
-         "guide": ("owner", "partner", "staff")}
+         "guide": ("owner", "partner", "staff"), "joinlog": ("owner", "partner")}
 ACTION_JA = {"markup": "上乗せ", "staff": "スタッフ", "coupon": "クーポンを作る", "coupon_del": "クーポンを消す", "look": "パネルの見た目",
              "games": "売るもの", "toggle": "受付の停止・再開", "plan": "契約", "suspend": "TN SHOP の停止", "withdraw": "出金の申請",
              "payout": "出金", "fee": "契約料", "autopay": "自動更新", "refund": "返金の依頼", "block": "ブロック", "close": "解約",
@@ -65,6 +65,7 @@ LABELS = {**core.GAME_LABELS, "psp": "⚾ プロスピA", "boku": "👹 ボク�
 NOT_SELLING = "このサーバーでは、いまこの代行を扱っていません。"
 GAME_CHOICES = [app_commands.Choice(name=LABELS[g], value=g) for g in vegapro_store.KEYS]
 RECORDS_CH = "📜｜代行実績"
+JOINLOG_CH = "📥｜入退室ログ"   # 2026-12-09 入退室ログ（入った・抜けたを流す。みんな読める・書き込みは不可）
 ADMIN_CH = "🔒｜vega-pro管理"
 
 
@@ -469,6 +470,7 @@ class AdminPanel(discord.ui.View):
                                        ("📖 はじめかた", "vp:adm:guide", discord.ButtonStyle.success, 3),
                                        ("🚪 解約", "vp:adm:close", discord.ButtonStyle.danger, 3),
                                        ("🤖 AI 自動返信（オン／オフ）", "vp:adm:ai", discord.ButtonStyle.secondary, 4),
+                                       ("📥 入退室ログ（オン／オフ）", "vp:adm:joinlog", discord.ButtonStyle.secondary, 4),
                                        ("👑 TN SHOP 管理者用", "vp:adm:owner", discord.ButtonStyle.danger, 4)):
             b = discord.ui.Button(label=label, style=style, custom_id=cid, row=row)
             b.callback = self._mk(cid.rsplit(":", 1)[1])
@@ -1056,6 +1058,7 @@ class VegaProBot(B.FreeBot):
                 log.exception("vegapro: resume failed")
             self._watch_task = asyncio.create_task(self.watch_loop())
             asyncio.create_task(self.announce_invites())
+            asyncio.create_task(self.ensure_join_logs())
 
     async def announce_invites(self) -> int:
         """起動時：まだ招待リンクを渡していない、導入されたサーバー（本店・サブ店舗以外）のリンクをまとめてオーナーに送る。"""
@@ -1070,6 +1073,71 @@ class VegaProBot(B.FreeBot):
         if lines:
             await owner_post(self.main, f"🔗 **{NAME} が入っているサーバーの招待リンク**\n" + "\n".join(lines))
         return len(lines)
+
+    # ---- 📥 入退室ログ（2026-12-09・Developer Portal の SERVER MEMBERS INTENT が要る）
+    async def ensure_join_log(self, guild):
+        """提携サーバーに入退室ログのチャンネルが無ければ作る（オフのサーバー・権限が無いときは何もしない）。戻り値はチャンネル。"""
+        p = self.partners.get(guild.id)
+        if not p or p.get("join_log") is False:
+            return None
+        st = p.get("setup") or {}
+        ch = guild.get_channel(int(st.get("join_log") or 0))
+        if isinstance(ch, discord.TextChannel):
+            return ch
+        cat = guild.get_channel(int(st.get("category") or 0))
+        ro = {guild.default_role: discord.PermissionOverwrite(view_channel=True, send_messages=False, add_reactions=False),
+              guild.me: discord.PermissionOverwrite(view_channel=True, send_messages=True, embed_links=True, read_message_history=True)}
+        try:
+            ch = await guild.create_text_channel(JOINLOG_CH, category=cat if isinstance(cat, discord.CategoryChannel) else None,
+                                                 overwrites=ro, reason=f"{NAME}: 入退室ログ")
+        except discord.HTTPException:
+            log.warning("vegapro: join log channel create failed (%s)", guild.id)
+            return None
+        self.partners.set_setup(guild.id, join_log=ch.id)
+        return ch
+
+    async def _join_log_post(self, member, joined: bool) -> None:
+        guild = member.guild
+        p = self.partners.get(guild.id) if guild else None
+        if not p or p.get("join_log") is False:
+            return
+        ch = await self.ensure_join_log(guild)
+        if ch is None:
+            return
+        created = int(member.created_at.timestamp()) if getattr(member, "created_at", None) else 0
+        if joined:
+            e = discord.Embed(color=0x57F287, description=f"📥 {member.mention} さんが入りました")
+            if created:
+                e.add_field(name="アカウント作成", value=f"<t:{created}:D>（<t:{created}:R>）", inline=True)
+        else:
+            e = discord.Embed(color=0xED4245, description=f"📤 **{member}**（{member.mention}）さんが抜けました")
+            j = getattr(member, "joined_at", None)
+            if j:
+                e.add_field(name="入っていた期間", value=f"<t:{int(j.timestamp())}:R> に入った", inline=True)
+        e.add_field(name="メンバー数", value=f"{guild.member_count or '?'}人", inline=True)
+        try:
+            e.set_thumbnail(url=member.display_avatar.url)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            await ch.send(embed=e, allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException:
+            log.warning("vegapro: join log post failed (%s)", guild.id)
+
+    async def on_member_join(self, member):
+        await self._join_log_post(member, True)
+
+    async def on_member_remove(self, member):
+        await self._join_log_post(member, False)
+
+    async def ensure_join_logs(self) -> int:
+        """起動時：提携サーバーで入退室ログのチャンネルが無ければ作る（あとから足した機能なので、前からの提携サーバーにも）。"""
+        n = 0
+        for gid in list(self.partners.all()):
+            g = self.get_guild(int(gid))
+            if g is not None and await self.ensure_join_log(g) is not None:
+                n += 1
+        return n
 
     async def on_guild_join(self, guild):
         """入れてもらったら：あいさつと「🚀 はじめる」を置き、オーナーに知らせる。"""
@@ -1203,6 +1271,10 @@ class VegaProBot(B.FreeBot):
                 rec = await guild.create_text_channel(RECORDS_CH, category=cat, overwrites=ro, reason=f"{NAME}: 代行実績")
                 self.partners.set_records_channel(guild.id, rec.id)
                 made.append(rec.mention)
+            if p.get("join_log") is not False and not isinstance(guild.get_channel(int(st.get("join_log") or 0)), discord.TextChannel):
+                jl = await guild.create_text_channel(JOINLOG_CH, category=cat, overwrites=ro, reason=f"{NAME}: 入退室ログ")
+                self.partners.set_setup(guild.id, join_log=jl.id)
+                made.append(jl.mention)
             inq = guild.get_channel(int(st.get("inquiry_channel") or 0))
             if not isinstance(inq, discord.TextChannel):
                 inq = await guild.create_text_channel(INQUIRY_CH, category=cat, overwrites=ro, reason=f"{NAME}: お問い合わせ")
@@ -1259,6 +1331,14 @@ class VegaProBot(B.FreeBot):
         if not p:
             return await ia.response.send_message(NOT_PARTNER, ephemeral=True)
         G = self.free.A.paypay_gateway
+        if key == "joinlog":
+            on = p.get("join_log") is False   # 既定はオン（False のときだけオフ）
+            self.partners.set_flag(ia.guild_id, "join_log", None if on else False)
+            self.audit(ia, "joinlog", "オン" if on else "オフ")
+            if on and ia.guild:
+                await self.ensure_join_log(ia.guild)
+            return await ia.response.send_message("📥 入退室ログを **オン** にしました（入った・抜けたを「📥｜入退室ログ」に流します）。"
+                                                  if on else "📥 入退室ログを **オフ** にしました（チャンネルは残しています）。", ephemeral=True)
         if key == "guide":
             return await ia.response.send_message(embed=guide_embed(0), view=guide_view(0), ephemeral=True)
         if key == "markup":
@@ -2038,15 +2118,27 @@ class VegaProBot(B.FreeBot):
         cid = int((p or {}).get("records_channel") or 0)
         r = await asyncio.to_thread(records.get, key)
         m = await asyncio.to_thread(records.meta, key)
-        if not cid or r is None or m["posted"]:
+        if r is None or m["posted"] or not p:
             return False
-        try:
-            ch = self.get_channel(cid) or await self.fetch_channel(cid)
-            st = await asyncio.to_thread(records.summary)
-            msg = await ch.send(embed=B.record_post_embed(r, m, st), allowed_mentions=discord.AllowedMentions.none())
-        except discord.HTTPException:
+        where = f"🤝 {p.get('name') or '提携サーバー'}（{NAME}）"
+        st = await asyncio.to_thread(records.summary)
+        posted_id = 0
+        if cid:   # そのサーバーの実績
+            try:
+                ch = self.get_channel(cid) or await self.fetch_channel(cid)
+                posted_id = (await ch.send(embed=B.record_post_embed(r, m, st, where), allowed_mentions=discord.AllowedMentions.none())).id
+            except discord.HTTPException:
+                pass
+        # 2026-12-09 オーナー「実績では、どこの鯖で買われたかも出るように」：TN SHOP の実績にも、買われたサーバーの名前つきで流す
+        home = getattr(self.main, "_panel_channel", lambda k: None)("record")
+        if home is not None:
+            try:
+                posted_id = (await home.send(embed=B.record_post_embed(r, m, st, where), allowed_mentions=discord.AllowedMentions.none())).id
+            except discord.HTTPException:
+                log.warning("vegapro: home record post failed")
+        if not posted_id:
             return False
-        await asyncio.to_thread(records.mark_posted, key, msg.id)
+        await asyncio.to_thread(records.mark_posted, key, posted_id)
         return True
 
     async def quote_and_confirm(self, interaction: discord.Interaction, wizard, body: dict):

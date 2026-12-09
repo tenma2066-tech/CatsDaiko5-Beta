@@ -6,7 +6,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import app as A
 import paypay_gateway as G
@@ -513,16 +513,16 @@ class Flows(ProBot):
                 text = await pro.auto_setup(guild)
             self.assertIn("管理メニュー", text)
             names = [c.args[0] for c in guild.create_text_channel.call_args_list]
-            self.assertEqual(names, [vp.GAME_CH[k] for k in VS.KEYS] + [vp.RECORDS_CH, vp.INQUIRY_CH, vp.ADMIN_CH])
+            self.assertEqual(names, [vp.GAME_CH[k] for k in VS.KEYS] + [vp.RECORDS_CH, vp.JOINLOG_CH, vp.INQUIRY_CH, vp.ADMIN_CH])   # 2026-12-09 入退室ログ
             p = VS.store().get(GID)
             self.assertEqual(p["records_channel"], 905)
-            self.assertEqual((p["setup"]["admin_channel"], p["setup"]["category"], p["setup"]["inquiry_channel"]), (907, 800, 906))
+            self.assertEqual((p["setup"]["admin_channel"], p["setup"]["category"], p["setup"]["inquiry_channel"]), (908, 800, 907))
             self.assertEqual(p["setup"]["msgs"]["nyanko"][0], 900)                                   # 置いたパネルの場所を覚える
             admin_kw = guild.create_text_channel.call_args_list[-1].kwargs
             self.assertFalse(admin_kw["overwrites"][guild.default_role].view_channel)    # 管理用は持ち主だけ
-            self.assertIsInstance(made[907].send.call_args_list[0].kwargs["view"], vp.AdminPanel)   # 1通目が管理メニュー
-            self.assertIn("はじめかた", made[907].send.call_args_list[1].kwargs["embed"].title)   # 2通目が案内の1ページ目
-            self.assertIsInstance(made[906].send.call_args.kwargs["view"], vp.InquiryPanel)
+            self.assertIsInstance(made[908].send.call_args_list[0].kwargs["view"], vp.AdminPanel)   # 1通目が管理メニュー
+            self.assertIn("はじめかた", made[908].send.call_args_list[1].kwargs["embed"].title)   # 2通目が案内の1ページ目
+            self.assertIsInstance(made[907].send.call_args.kwargs["view"], vp.InquiryPanel)
             self.assertIsInstance(made[904].send.call_args.kwargs["view"], _B.BokuPanel)           # 👹 ボク殺3 のパネル
             # もう一度（直す）：あるものは作らない
             guild.create_text_channel.reset_mock()
@@ -659,7 +659,9 @@ class ProRouting(ProBot):
         async def go():
             _main, pro, _B, _vp = self._bots()
             ch = SimpleNamespace(send=AsyncMock(return_value=SimpleNamespace(id=5)))
+            home = SimpleNamespace(send=AsyncMock(return_value=SimpleNamespace(id=6)))
             pro.get_channel = lambda cid: ch if cid == 55 else None
+            pro.main = SimpleNamespace(_panel_channel=lambda k: home if k == "record" else None)   # TN SHOP の実績
             VS.store().set_records_channel(GID, 55)
             pro.free.order = lambda oid: {"order": oid, "vp": str(GID)}
             r = {"stars": 5, "text": "とても早くて助かりました", "shop": "nyanko", "when": 0}
@@ -667,10 +669,12 @@ class ProRouting(ProBot):
                     patch("discord_free.records.meta", return_value={"posted": None, "name": "A", "item": "x"}), \
                     patch("discord_free.records.summary", return_value={}), \
                     patch("discord_free.records.mark_posted") as mark, \
-                    patch("discord_free.bot.record_post_embed", return_value="EMBED"):
+                    patch("discord_free.bot.record_post_embed", return_value="EMBED") as emb:
                 self.assertTrue(await pro.post_review("dc:o1"))
             ch.send.assert_awaited_once()
-            mark.assert_called_once_with("dc:o1", 5)
+            home.send.assert_awaited_once()                                       # TN SHOP の実績にも流す（2026-12-09）
+            self.assertIn("P", emb.call_args.args[3])                            # どのサーバーで買われたか
+            mark.assert_called_once_with("dc:o1", 6)
             pro.free.order = lambda oid: {"order": oid, "vp": ""}
             self.assertFalse(await pro.post_review("dc:o2"))
         asyncio.run(go())
@@ -1147,7 +1151,7 @@ class LendingBot(ProBot):
             await pro.admin_action(ia, "audit")
             self.assertIn("上乗せ", ia.response.send_message.call_args.args[0])
             self.assertEqual(VS.store().get(GID)["audit"][-1]["role"], "partner")
-            self.assertEqual(len(vp.AdminPanel().children), 18)   # 2026-12-09 📖 はじめかた を足した
+            self.assertEqual(len(vp.AdminPanel().children), 19)   # 2026-12-09 📖 はじめかた・📥 入退室ログ を足した
         asyncio.run(go())
 
     def test_refund_request(self):
@@ -1621,3 +1625,56 @@ class ServersReport(OrderMarkup):
         self.assertIn("🔗 https://invite.example/x", text)
         self.assertIn("🆕 未登録", text)
         self.assertIn("（2）", text)
+
+
+class JoinLog(unittest.TestCase):
+    """2026-12-09 入退室ログ：提携サーバーで入った・抜けたを流す（オフにできる・チャンネルが無ければ作る）。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.env = patch.dict(os.environ, {"PAYPAY_DATA_DIR": self.tmp.name})
+        self.env.start()
+        VS.store().add(GID, PARTNER, "P")
+
+    def tearDown(self):
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def test_join_and_leave(self):
+        import datetime as dt
+
+        from discord_free import vegapro as vp
+
+        async def go():
+            ch = MagicMock(spec=__import__("discord").TextChannel)
+            ch.send = AsyncMock()
+            ch.id = 77
+            guild = SimpleNamespace(id=GID, member_count=18, default_role=object(), me=object(),
+                                    get_channel=lambda c: ch if c == 77 else None,
+                                    create_text_channel=AsyncMock(return_value=ch))
+            bot = SimpleNamespace(partners=VS.store())
+            for name in ("ensure_join_log", "_join_log_post", "on_member_join", "on_member_remove"):
+                setattr(bot, name, getattr(vp.VegaProBot, name).__get__(bot))
+            av = SimpleNamespace(url="https://cdn.example/a.png")
+            m = SimpleNamespace(guild=guild, mention="<@9>", created_at=dt.datetime(2020, 1, 1, tzinfo=dt.timezone.utc),
+                                joined_at=dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc), display_avatar=av)
+            m.__str__ = lambda self=None: "taro"
+            await bot.on_member_join(m)
+            guild.create_text_channel.assert_awaited_once()                    # 無ければ作る
+            self.assertEqual(VS.store().get(GID)["setup"]["join_log"], 77)
+            self.assertIn("入りました", ch.send.call_args.kwargs["embed"].description)
+            await bot.on_member_remove(m)
+            self.assertIn("抜けました", ch.send.call_args.kwargs["embed"].description)
+            guild.create_text_channel.assert_awaited_once()                    # 2回目は作らない
+            VS.store().set_flag(GID, "join_log", False)
+            ch.send.reset_mock()
+            await bot.on_member_join(m)
+            ch.send.assert_not_awaited()                                         # オフなら流さない
+            other = SimpleNamespace(guild=SimpleNamespace(id=OTHER))
+            await bot.on_member_join(other)                                      # 提携していないサーバーは何もしない
+        asyncio.run(go())
+
+    def test_button_and_perm(self):
+        from discord_free import vegapro as vp
+        self.assertIn("📥 入退室ログ（オン／オフ）", [c.label for c in vp.AdminPanel().children])
+        self.assertIn("joinlog", vp.PERMS)

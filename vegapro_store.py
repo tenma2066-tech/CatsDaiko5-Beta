@@ -281,7 +281,7 @@ class PartnerStore:
 
     def set_flag(self, guild_id, key: str, value) -> bool:
         """持ち主の切りかえ（autopay・closing）と、点検の印（checked）。"""
-        if key not in ("autopay", "closing", "checked", "agreed_at", "receipts", "ticket_ai"):
+        if key not in ("autopay", "closing", "checked", "agreed_at", "receipts", "ticket_ai", "join_log"):
             raise ValueError(key)
         def fn(p):
             if value is None:

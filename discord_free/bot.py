@@ -168,8 +168,12 @@ def record_embed() -> discord.Embed:
 RECORD_POST_COLORS = {5: 0xF5B301, 4: 0xF7C948, 3: 0x9AA5B1, 2: 0x7B8794, 1: 0x616E7C}
 
 
-def record_post_embed(r: dict, m: dict, st: dict | None = None) -> discord.Embed:
-    """実績チャンネルに1件ずつ投稿する感想。いちばん上に大きく星・だれが・いつ・何を頼んだか・感想。"""
+HOME_WHERE = "🏬 TN SHOP（本店）"
+
+
+def record_post_embed(r: dict, m: dict, st: dict | None = None, where: str = "") -> discord.Embed:
+    """実績チャンネルに1件ずつ投稿する感想。いちばん上に大きく星・だれが・いつ・何を頼んだか・感想。
+    where：どのサーバーで買われたか（2026-12-09・本店か、VEGA Pro の提携サーバーの名前）。"""
     e = discord.Embed(color=RECORD_POST_COLORS.get(r["stars"], RECORD_COLOR))
     e.set_author(name=f"🏆 新しい実績｜{records.LABELS.get(r['shop'], '')}")
     text = r["text"] if len(r["text"]) <= 900 else r["text"][:900] + "…"
@@ -177,6 +181,8 @@ def record_post_embed(r: dict, m: dict, st: dict | None = None) -> discord.Embed
     e.add_field(name="👤 ご依頼者", value=(m.get("name") or records.ANON)[:100], inline=True)
     e.add_field(name="🕒 日時", value=r["when"], inline=True)
     e.add_field(name="🛒 ご依頼内容", value=(m.get("item") or records.LABELS.get(r["shop"], "—"))[:200], inline=False)
+    if where:
+        e.add_field(name="🏪 ご購入のサーバー", value=where[:100], inline=False)
     if st and st.get("count"):
         e.set_footer(text=f"TN SHOP 代行実績　累計 {st['count']:,}件・平均 ★{st['average']}")
     return e
@@ -2104,6 +2110,7 @@ class FreeBot(discord.Client):
                  tickets: support.TicketStore, settings: support.Settings):
         intents = discord.Intents.default()
         intents.message_content = CONTENT_INTENT["on"]   # コンソールのチャンネルにそのまま打つため（Developer Portal でオンのときだけ）
+        intents.members = MEMBERS_INTENT["on"]   # 2026-12-09 VEGA Pro の入退室ログ（Developer Portal の SERVER MEMBERS INTENT がオンのときだけ）
         super().__init__(intents=intents)
         self.content_intent = CONTENT_INTENT["on"]
         self.console: shell.Session | None = None        # 遠隔操作のシェル（1つだけ）
@@ -6500,7 +6507,7 @@ class FreeBot(discord.Client):
         if r is None or m["posted"] or ch is None:
             return False
         st = await asyncio.to_thread(records.summary)
-        msg = await ch.send(embed=record_post_embed(r, m, st), allowed_mentions=discord.AllowedMentions.none())
+        msg = await ch.send(embed=record_post_embed(r, m, st, HOME_WHERE), allowed_mentions=discord.AllowedMentions.none())
         await asyncio.to_thread(records.mark_posted, key, msg.id)
         await self.x_shop_post("review", xpromo.review_text(records.stars(r["stars"]), r["stars"], r["text"], m.get("name") or records.ANON,
                                                            m.get("item") or records.LABELS.get(r["shop"], ""), r["when"], self.x_invite_url()))
@@ -6764,6 +6771,10 @@ def start(app_module) -> threading.Thread | None:
                 log.error("Discord のトークンが正しくありません（DISCORD_SHOP_TOKEN）。ボットは起動しません")
                 return
             except discord.PrivilegedIntentsRequired:
+                if MEMBERS_INTENT["on"]:
+                    MEMBERS_INTENT["on"] = False   # 入退室ログは動かない（ほかはそのまま）
+                    log.warning("free: SERVER MEMBERS INTENT がオフなので、外してつなぎ直します（入退室ログは止まります）")
+                    continue
                 if CONTENT_INTENT["on"]:
                     CONTENT_INTENT["on"] = False   # コンソールはボタン入力だけで動かす
                     log.warning("free: MESSAGE CONTENT INTENT がオフなので、外してつなぎ直します（コンソールは「⌨️ 入力」ボタンで使えます）")
@@ -6779,6 +6790,7 @@ def start(app_module) -> threading.Thread | None:
     return t
 
 
+MEMBERS_INTENT = {"on": True}   # SERVER MEMBERS INTENT（オフなら起動時に断られる → 外してつなぎ直す）
 CONTENT_INTENT = {"on": True}   # Developer Portal で MESSAGE CONTENT INTENT がオフなら、起動時に断られる → 外してつなぎ直す
 
 
