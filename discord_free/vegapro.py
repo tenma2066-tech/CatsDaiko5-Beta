@@ -335,7 +335,7 @@ async def decide_application(ia: discord.Interaction, gid: str, ok: bool) -> Non
         await pro.dm(int(app_["applicant"]), f"🎉 **{NAME} の申し込みが承認されました**（{app_['name']}）\n{text}")
     quote = vegapro_store.fee_quote(vegapro_store.KEYS)
     await _done_buttons(ia, f"✅ 承認しました（{app_['name']}）\n{text}\n"
-                            f"-# 契約はいま「無料」です。そのサーバーで `/vp-partner` の「契約：月額／買い切り」で決められます（買い切りの目安 {quote:,}円）。")
+                            f"-# 契約はいま「無料」です。そのサーバーで `/vp-partner` の「契約：月額／買い切り」で決められます（買い切りの目安 {quote:,}円・月額の目安 {vegapro_store.RENT_DEFAULT:,}円）。")
 
 
 async def decide_payout(ia: discord.Interaction, gid: str, rid: str, ok: bool) -> None:
@@ -719,7 +719,7 @@ def owner_detail(p: dict, earn: dict) -> str:
         f"持ち主 <@{p.get('owner')}>・スタッフ {len(p.get('staff') or [])}人・クーポン {len(p.get('coupons') or {})}件",
         f"紹介：{(refp or {}).get('name') or ref or 'なし'}" + (f"（{time.strftime('%m/%d', time.localtime(float(p.get('ref_at') or 0)))}〜）" if ref else ""),
         f"取り分：確定 {earn['total']:,}円・未受け取り {earn['due']:,}円・受け取り済み {earn['paid_out']:,}円",
-        f"買い切りの目安 {vegapro_store.fee_quote(vegapro_store.selling(p)):,}円（売るもの {len(vegapro_store.selling(p))}つ）",
+        f"買い切りの目安 {vegapro_store.fee_quote(vegapro_store.selling(p)):,}円（売るもの {len(vegapro_store.selling(p))}つ）・月額の目安 {vegapro_store.RENT_DEFAULT:,}円",
     ])
 
 
