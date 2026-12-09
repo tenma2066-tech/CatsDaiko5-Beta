@@ -29,7 +29,7 @@ from discord import app_commands
 
 import vegapro_store
 from discord_free import bot as B
-from discord_free import core, records, watch
+from discord_free import core, qa, records, watch
 
 log = logging.getLogger("discord_free.vegapro")
 
@@ -43,11 +43,11 @@ PERMS = {"earn": ("owner", "partner"), "markup": ("owner", "partner"), "plan": (
          "sales": ("owner", "partner", "staff"), "coupon": ("owner", "partner", "staff"), "look": ("owner", "partner", "staff"),
          "repair": ("owner", "partner", "staff"), "toggle": ("owner", "partner", "staff"), "owner": ("owner",),
          "statement": ("owner", "partner"), "audit": ("owner", "partner"), "refund": ("owner", "partner"),
-         "block": ("owner", "partner", "staff"), "close": ("partner",), "autopay": ("partner",)}
+         "block": ("owner", "partner", "staff"), "close": ("partner",), "autopay": ("partner",), "ai": ("owner", "partner")}
 ACTION_JA = {"markup": "上乗せ", "staff": "スタッフ", "coupon": "クーポンを作る", "coupon_del": "クーポンを消す", "look": "パネルの見た目",
              "games": "売るもの", "toggle": "受付の停止・再開", "plan": "契約", "suspend": "TN SHOP の停止", "withdraw": "出金の申請",
              "payout": "出金", "fee": "契約料", "autopay": "自動更新", "refund": "返金の依頼", "block": "ブロック", "close": "解約",
-             "unblock": "ブロック解除"}
+             "unblock": "ブロック解除", "ai": "AI の自動返信"}
 WHO = {"owner": "TN SHOP の管理者", "partner": "このサーバーの持ち主", "staff": "スタッフ"}
 
 
@@ -108,7 +108,8 @@ def status_text(p: dict, earn: dict) -> str:
              vegapro_store.contract_text(p),
              *([f"⛔ **TN SHOP が受付を止めています**：{(p.get('suspended') or {}).get('why') or '理由は TN SHOP にお問い合わせください'}"]
                if p.get("suspended") else []),
-             f"スタッフ：{'・'.join(f'<@{u}>' for u in p.get('staff') or []) or 'なし'}",
+             f"スタッフ：{'・'.join(f'<@{u}>' for u in p.get('staff') or []) or 'なし'}"
+             f"　🤖 お問い合わせの AI 返信：{'オフ' if p.get('ticket_ai') is False else 'オン'}",
              "**上乗せ（1件あたり・割引のあとに足します）**"]
     sell = vegapro_store.selling(p)
     for g in vegapro_store.KEYS:
@@ -383,6 +384,7 @@ class AdminPanel(discord.ui.View):
                                        ("↩️ 返金の依頼", "vp:adm:refund", discord.ButtonStyle.secondary, 3),
                                        ("📜 操作の記録", "vp:adm:audit", discord.ButtonStyle.secondary, 3),
                                        ("🚪 解約", "vp:adm:close", discord.ButtonStyle.danger, 3),
+                                       ("🤖 AI 自動返信（オン／オフ）", "vp:adm:ai", discord.ButtonStyle.secondary, 4),
                                        ("👑 TN SHOP 管理者用", "vp:adm:owner", discord.ButtonStyle.danger, 4)):
             b = discord.ui.Button(label=label, style=style, custom_id=cid, row=row)
             b.callback = self._mk(cid.rsplit(":", 1)[1])
@@ -1121,6 +1123,12 @@ class VegaProBot(B.FreeBot):
                                                   "ブロックすると TN SHOP にも知らせます。", view=block_view(), ephemeral=True)
         if key == "close":
             return await ia.response.send_modal(CloseModal())
+        if key == "ai":
+            on = p.get("ticket_ai") is False   # 既定はオン（False のときだけオフ）
+            self.partners.set_flag(ia.guild_id, "ticket_ai", None if on else False)
+            self.audit(ia, "ai", "オン" if on else "オフ")
+            return await ia.response.send_message("🤖 お問い合わせへの AI の自動返信を **オン** にしました（送った人にすぐ答え、ここにも残します）。"
+                                                  if on else "🤖 お問い合わせへの AI の自動返信を **オフ** にしました。", ephemeral=True)
         if key == "plan":
             earn = await asyncio.to_thread(vegapro_store.earnings, G, ia.guild_id)
             pl = vegapro_store.plan_of(p)
@@ -1294,7 +1302,18 @@ class VegaProBot(B.FreeBot):
                           allowed_mentions=discord.AllowedMentions.none())
         except discord.HTTPException:
             return await ia.response.send_message("⚠️ 送れませんでした。少し待ってからお試しください。", ephemeral=True)
-        await ia.response.send_message("✅ 送りました。サーバーの管理者から DM などでご連絡します。", ephemeral=True)
+        ai = (p or {}).get("ticket_ai") is not False
+        await ia.response.send_message("✅ 送りました。サーバーの管理者から DM などでご連絡します。"
+                                       + ("\n🤖 AI がまずお答えします（少しお待ちください）…" if ai else ""), ephemeral=True)
+        if ai:   # 🤖 AI（Haiku）がまず答える：本人にだけ見える返事＋管理チャンネルにも残す
+            text = await asyncio.to_thread(qa.ticket_reply, self.free.A, self.free, ia.user.id, "お問い合わせ", body,
+                                           self.active.get(ia.user.id), "partner", (p or {}).get("name") or "")
+            if text:
+                try:
+                    await ia.followup.send(f"{qa.TICKET_HEAD}\n{text}\n{qa.TICKET_TAIL}", ephemeral=True)
+                    await ch.send(f"{qa.TICKET_HEAD}（{ia.user} に答えた内容）\n{text[:1500]}", allowed_mentions=discord.AllowedMentions.none())
+                except discord.HTTPException:
+                    log.warning("vegapro: inquiry ai reply failed")
 
     async def forward_inquiry(self, ia: discord.Interaction, gid: str) -> None:
         role = self.role(ia.guild_id, ia.user.id)

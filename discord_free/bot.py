@@ -2390,6 +2390,15 @@ class FreeBot(discord.Client):
             for kind in kinds[1:]:
                 await interaction.followup.send(admin.section_text(kind, self), view=admin.VIEWS[kind](), ephemeral=True)
 
+        @self.tree.command(name="ticket-ai", description="チケットを作られたとき、AI（Haiku）がまず答える機能のオン／オフ（管理者だけ）")
+        @app_commands.describe(on="オンにするなら True")
+        async def ticket_ai_cmd(interaction: discord.Interaction, on: bool):
+            if interaction.user.id not in self.cfg.owners:
+                return await interaction.response.send_message(DENIED, ephemeral=True)
+            self.settings.set("ticket_ai", bool(on))
+            await interaction.response.send_message("🤖 チケットの AI 自動返信を **オン** にしました。" if on else "🤖 チケットの AI 自動返信を **オフ** にしました。",
+                                                    ephemeral=True)
+
         @self.tree.command(name="setup-all", description="お客さん向けのパネルをまとめて置く（無いカテゴリ・チャンネルは作る・管理者だけ）")
         async def setup_all_cmd(interaction: discord.Interaction):
             if interaction.user.id not in self.cfg.owners:
@@ -5975,6 +5984,25 @@ class FreeBot(discord.Client):
                       embed=embed, view=support.TicketControls())
         await interaction.followup.send(f"チケットを作りました → {ch.mention}", ephemeral=True)
         await self.notify(f"🎫 **チケットが作られました**：{ch.mention}（{subject[:80]}）")
+        if getattr(self, "ticket_ai_on", lambda: False)():   # 🤖 AI（Haiku）がまず答える。待たせないよう裏で（失敗したら何も書かない）
+            self._ticket_ai_task = asyncio.create_task(self.ticket_ai_reply(ch, user.id, subject, body))
+
+    def ticket_ai_on(self) -> bool:
+        return self.settings.get("ticket_ai") is not False   # 既定はオン（/ticket-ai で切りかえ）
+
+    async def ticket_ai_reply(self, ch, uid: int, subject: str, body: str, where: str = "shop", name: str = "") -> str | None:
+        """チケット（またはお問い合わせ）への AI の最初の返事を、そのチャンネルに書く。書いた文を返す（書かなければ None）。"""
+        try:
+            async with ch.typing():
+                text = await asyncio.to_thread(qa.ticket_reply, self.free.A, self.free, uid, subject, body,
+                                               self.active.get(uid), where, name)
+            if not text:
+                return None
+            await ch.send(f"{qa.TICKET_HEAD}\n{text}\n{qa.TICKET_TAIL}", allowed_mentions=discord.AllowedMentions.none())
+            return text
+        except Exception:  # noqa: BLE001  AI の返事で失敗しても、チケットはそのまま
+            log.exception("free: ticket ai reply failed")
+            return None
 
     async def ticket_close(self, interaction: discord.Interaction):
         owner = self.tickets.owner_of(interaction.channel_id)

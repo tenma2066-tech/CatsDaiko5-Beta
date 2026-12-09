@@ -300,7 +300,7 @@ class ProBot(unittest.TestCase):
 def _ia(guild_id=GID, uid=PARTNER, manage=False, client=None, guild=None):
     perms = SimpleNamespace(manage_guild=manage, administrator=False)
     return SimpleNamespace(guild_id=guild_id, guild=guild or SimpleNamespace(id=guild_id, name="G", member_count=10),
-                           user=SimpleNamespace(id=uid, guild_permissions=perms), client=client, message=None,
+                           user=SimpleNamespace(id=uid, guild_permissions=perms, mention=f"<@{uid}>"), client=client, message=None,
                            response=SimpleNamespace(send_message=AsyncMock(), send_modal=AsyncMock(), defer=AsyncMock()),
                            followup=SimpleNamespace(send=AsyncMock()))
 
@@ -1104,7 +1104,7 @@ class LendingBot(ProBot):
             await pro.admin_action(ia, "audit")
             self.assertIn("上乗せ", ia.response.send_message.call_args.args[0])
             self.assertEqual(VS.store().get(GID)["audit"][-1]["role"], "partner")
-            self.assertEqual(len(vp.AdminPanel().children), 16)
+            self.assertEqual(len(vp.AdminPanel().children), 17)
         asyncio.run(go())
 
     def test_refund_request(self):
@@ -1264,6 +1264,34 @@ class LendingBot(ProBot):
             main._place.reset_mock()
             await main.setup_all(guild, kinds={"nyanko"})
             main._place.assert_not_called()                                   # もう置いてあれば何もしない
+        asyncio.run(go())
+
+
+class InquiryAI(ProBot):
+    def test_inquiry_ai_reply(self):
+        async def go():
+            _main, pro, _B, vp = self._bots()
+            ch = SimpleNamespace(send=AsyncMock())
+            pro.get_channel = lambda cid: ch if cid == 77 else None
+            VS.store().set_setup(GID, admin_channel=77)
+            ia = _ia(uid=U1)
+            ia.user.mention = f"<@{U1}>"
+            with patch.object(vp.qa, "ticket_reply", return_value="AIの答え") as tr:
+                await pro.inquiry(ia, "値段は？")
+            self.assertEqual(tr.call_args.args[6:8], ("partner", "P"))          # 提携サーバーの場面・お店の名前
+            self.assertIn("AIの答え", ia.followup.send.call_args.args[0])       # 本人にすぐ答える
+            self.assertTrue(any("AIの答え" in c.args[0] for c in ch.send.call_args_list))   # 管理チャンネルにも残す
+            ia = _ia()
+            await pro.admin_action(ia, "ai")                                     # 持ち主がオフにする
+            self.assertIs(VS.store().get(GID)["ticket_ai"], False)
+            ia = _ia(uid=U1)
+            with patch.object(vp.qa, "ticket_reply", return_value="x") as tr:
+                await pro.inquiry(ia, "値段は？")
+            tr.assert_not_called()
+            ia = _ia(uid=U1)
+            VS.store().set_staff(GID, [U1])
+            await pro.admin_action(ia, "ai")
+            self.assertIn("⛔", ia.response.send_message.call_args.args[0])    # スタッフは切りかえられない
         asyncio.run(go())
 
 

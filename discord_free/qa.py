@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import logging
+import re
 
 import anthropic
 
@@ -167,3 +168,58 @@ def answer(A, free, uid: int, question: str, history: list, active=None) -> str:
     if resp.stop_reason == "max_tokens":
         text += "…（続きは「🎫 人に相談」からどうぞ）"
     return text[:1800]
+
+
+# ---------------------------------------------------------------- 🎫 チケット・📩 お問い合わせへの AI の最初の返事（2026-12-09）
+TICKET_HEAD = "🤖 **AI の自動返信**（Claude Haiku）"
+TICKET_TAIL = "-# AI の返事です。まちがっていることもあります。管理者も、このあと確認してお返事します。"
+_SECRETISH = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+"                     # メールアドレス
+                        r"|(?=[A-Za-z0-9]*\d)(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{8,}")   # 英字と数字がまざった8文字以上（引継ぎコード・パスワードなど）
+
+
+def mask_secrets(text: str) -> str:
+    """AI に送る前に、引継ぎコード・パスワード・メールアドレスらしいものを伏せる（お客さんが書いてしまったとき用）。"""
+    return _SECRETISH.sub("［伏せ字］", str(text or ""))
+
+
+def _ticket_rules(where: str) -> str:
+    if where == "partner":
+        return ("\n\n【いまの場面：提携サーバーのお問い合わせ】\n"
+                "これは TN SHOP と提携しているほかのサーバー（{name}）で送られたお問い合わせへの、最初の自動返信です。"
+                "代行と支払いの受け取りは TN SHOP が行い、そのサーバーは窓口です。値段は TN SHOP の基本料金にそのサーバーの手数料が足されています"
+                "（手数料の額は答えない。確認画面の金額が正しいと伝える）。このあと、そのサーバーの管理者が DM などで連絡します。"
+                "チケットではなく、パネルの「📩 お問い合わせ」から届いています（このサーバーにチケットはありません）。")
+    return ("\n\n【いまの場面：チケット】\n"
+            "これはお客さんが作ったチケット（本人と管理者だけの専用チャンネル）への、最初の自動返信です。"
+            "管理者はこのあと、このチャンネルで返事をします。チケットをもう一度作るよう案内しないでください。")
+
+
+def ticket_reply(A, free, uid: int, subject: str, body: str, active=None, where: str = "shop", name: str = "") -> str | None:
+    """チケット・お問い合わせへの最初の返事（Haiku）。答えられないとき（鍵が無い・断った・失敗）は None（何も書かない）。例外は投げない。
+    答えてよいのは説明文と本人の状況にあることだけ。返金・不具合などの判断が要ることは「管理者が確認します」と伝える。"""
+    q = qa_bot.clean_question(mask_secrets(f"件名：{subject}\n{body}"))
+    if not q.strip() or not qa_bot.enabled():
+        return None
+    system = (system_prompt(A) + _ticket_rules(where).replace("{name}", name or "提携サーバー")
+              + "\n返金・不具合・アカウントの問題・個別の判断が要ることは、推測せず「管理者が確認してお返事します」と伝えてください。"
+              "わかることだけ短く（3〜6文）答え、必要なら「引継ぎコード・パスワードはここに書かないでください」と添えてください。"
+              "\n\n【この人のいまの状況】\n" + status_text(free, uid, active))
+    try:
+        resp = make_client().messages.create(
+            model=qa_bot.MODEL, max_tokens=MAX_TOKENS, output_config={"effort": "low"},
+            system=system, messages=[{"role": "user", "content": q}])
+    except anthropic.APIStatusError as exc:
+        _log.warning("チケットの AI 返信：API エラー %s", exc.status_code)   # 本文・鍵は残さない
+        return None
+    except anthropic.APIConnectionError:
+        _log.warning("チケットの AI 返信：通信エラー")
+        return None
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("チケットの AI 返信：失敗（%s）", type(exc).__name__)
+        return None
+    if resp.stop_reason == "refusal":
+        return None
+    text = qa_bot.plain_text("".join(b.text for b in resp.content if b.type == "text")).strip()
+    if not text:
+        return None
+    return text[:1700] + ("…" if resp.stop_reason == "max_tokens" else "")

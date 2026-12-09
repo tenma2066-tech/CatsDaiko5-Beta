@@ -45,6 +45,7 @@
     支払い画面の「🎟 クーポンを使う」は持っているクーポンから選ぶ。支払い済みで失敗した注文は、直して注文し直すと支払いが引き継がれる（`bot.show_quote`）。経緯は §16。
   - **🤖 管理AI**（2026-12-06・`discord_free/adminai.py`）：管理パネル「📡」から Claude Sonnet 5.5 / Opus 5.5 とスレッドで話す。見るだけ（状態・ログ・コード・git・テスト）は AI が自分で、状態変更・Mac のコマンド・ファイルの書きかえ・コミットは AI のお願い→オーナーが ✅（Mac の作業は30分以内の暗証番号も）。お金・ログインは不可。
   - **🐦 X自動化（xbot）**（2026-12-06 に VPS から Mac へ・`discord_free/xbotmac.py`）：X の予約投稿・DM自動返信。常駐はボットが起動・見張る（設定 `xbot_on`）。操作は専用チャンネル「🐦｜x自動化」のパネル。Claude Haiku で DM の返信・ふつうの投稿（`xbot/xbot/ai.py`）。データ `~/catsdaiko-host/xbot/data`・ログ `~/catsdaiko-host/logs/xbot.log`。VPS の xbot は停止済み（戻すなら xbot/deploy/run.txt に `start`）。
+  - **🤖 チケットの AI 自動返信**（2026-12-09・未反映）：チケットを作られたら Haiku がまず答える（`qa.ticket_reply`・`/ticket-ai` でオン／オフ・既定オン）。VEGA Pro の📩お問い合わせにも。
   - **🥤 ソースコード自販機**（2026-12-06・`discord_free/vend.py`）：管理パネル「🥤 自販機」でファイル（Mac の data/vend/ に保存）かリンクを並べ、💻 ソースコードのパネルで買う（注文 type=vend）。
   - **🤝 VEGA Pro**（2026-12-09・`discord_free/vegapro.py`＋`vegapro_store.py`）：ほかの人のサーバーに貸す代行の自販機ボット（別トークン `VEGA_PRO_TOKEN`・同じプロセスで動く）。代行3種＋プロスピ（新）＋ボク殺3。
     支払いはお店に入り、提携サーバーは料金に上乗せできる（app.py `_place_order` が `vp` から計算）。上乗せの取り分が1,000円以上で持ち主が出金を申請→TN SHOP 側のボタンでオーナーが「送金済み」（送金は手で）。
