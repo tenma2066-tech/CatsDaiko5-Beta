@@ -759,6 +759,19 @@ class Contracts(OrderMarkup):
         VS.store().set_plan(GID, "free")
         self.assertEqual(self.c.post("/api/vp/fee/order", json={"gid": str(GID)}).status_code, 400)
         self.assertEqual(self.c.post("/api/vp/fee/order", json={"gid": "abc"}).status_code, 400)
+        # 2026-12-09 買い切りはメニューごと：カートの金額で注文 → 払ったメニューだけ購入済み
+        VS.store().set_plan(GID, "buy", 0)
+        self.assertEqual(self.c.post("/api/vp/fee/order", json={"gid": str(GID)}).status_code, 400)   # カートが空
+        VS.store().set_buy_cart(GID, ["tsum", "boku"])
+        j = self.c.post("/api/vp/fee/order", json={"gid": str(GID)}).get_json()
+        self.assertEqual(j["amount"], 4000)
+        o = A._orders[j["order"]]
+        self.assertEqual(o["product"]["games"], ["tsum", "boku"])
+        VS.store().set_buy_cart(GID, ["nyanko"])                               # 払う前にカートを変えても
+        o["state"] = "paid"
+        with A.app.test_request_context():
+            A._deliver_product(o)
+        self.assertEqual(VS.bought_games(VS.store().get(GID)), ["tsum", "boku"])   # 払った分だけ
         G.history_upsert(A._history_rows())
         self.assertEqual(VS.earnings(G, GID)["count"], 0)                      # 契約料は取り分・売上に数えない
 
@@ -1420,15 +1433,17 @@ class ReviewFixesBot(ProBot):
         async def go():
             _main, pro, _B, vp = self._bots()
             pro.dm = AsyncMock(return_value=True)
-            VS.store().set_plan(GID, "buy", 1000)
-            due = {"v": 1500}
+            VS.store().set_plan(GID, "buy", 0)
+            VS.store().set_buy_cart(GID, ["nyanko"])                          # 2026-12-09 買い切りはメニューごと（1つ2,000円）
+            due = {"v": 2500}
 
             def earn(_G, gid):
                 return {"due": due["v"] - int(VS.store().get(gid)["paid_out"]), "request": None}
             with patch.object(VS, "earnings", side_effect=earn), patch.object(vp, "owner_post", AsyncMock(return_value=True)):
                 a, b = _ia(), _ia()
                 await asyncio.gather(pro.pay_fee_from_earnings(a), pro.pay_fee_from_earnings(b))   # 二度押し
-            self.assertEqual(VS.store().get(GID)["paid_out"], 1000)           # 1回だけ引く
+            self.assertEqual(VS.store().get(GID)["paid_out"], 2000)           # 1回だけ引く
+            self.assertEqual(VS.bought_games(VS.store().get(GID)), ["nyanko"])
             texts = [x.response.send_message.call_args.args[0] for x in (a, b)]
             self.assertEqual(sum("取り分から払いました" in t for t in texts), 1)
             self.assertEqual(sum("いま払う契約料はありません" in t for t in texts), 1)
@@ -1681,3 +1696,53 @@ class JoinLog(unittest.TestCase):
         from discord_free import vegapro as vp
         self.assertIn("📥 入退室ログ（オン／オフ）", [c.label for c in vp.AdminPanel().children])
         self.assertIn("joinlog", vp.PERMS)
+
+
+class BuyPerMenu(unittest.TestCase):
+    """2026-12-09 買い切りはメニューごと（1つ2,000円）：買ったメニューだけ上乗せ自由・ほかは無料扱い・買い足せる。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.s = VS.PartnerStore(os.path.join(self.tmp.name, "p.json"))
+        self.s.add(GID, PARTNER, "P")
+        for g in ("nyanko", "tsum"):
+            self.s.set_markup(GID, g, 50, 0)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_cart_buy_and_add_more(self):
+        self.s.set_plan(GID, "buy", 0)
+        with self.assertRaises(ValueError):
+            self.s.set_buy_cart(GID, [])
+        pl = self.s.set_buy_cart(GID, ["nyanko", "x"])
+        self.assertEqual((pl["fee"], VS.buy_cart(self.s.get(GID))), (2000, ["nyanko"]))
+        self.assertEqual(self.s.markup_for(GID, "nyanko", 1000), 0)          # 先払い：払うまで上乗せなし
+        self.s.set_buy_cart(GID, ["tsum"])                                     # 払う前にカートを変えた
+        self.s.extend(GID, games=["nyanko"])                                   # 払ったのは注文に控えた nyanko だけ
+        p = self.s.get(GID)
+        self.assertEqual(VS.bought_games(p), ["nyanko"])
+        self.assertEqual(self.s.markup_for(GID, "nyanko", 1000), 500)        # 買ったメニューは自由
+        self.assertEqual(self.s.markup_for(GID, "tsum", 1000), 0)            # 買っていないメニューは無料と同じ
+        self.assertEqual(VS.buy_cart(p), ["tsum"])                            # 変えたカートは残る（次に払える）
+        self.s.extend(GID)                                                     # カートの分を払った
+        self.assertEqual(VS.bought_games(self.s.get(GID)), ["nyanko", "tsum"])
+        self.assertEqual(VS.buy_cart(self.s.get(GID)), [])
+        self.assertIn("購入済み", VS.contract_text(self.s.get(GID)))
+        with self.assertRaises(ValueError):
+            self.s.set_buy_cart(GID, ["nyanko"])                               # もう買ったものは選べない
+
+    def test_old_buy_record_means_all(self):
+        self.s._edit(GID, lambda p: p.update(plan={"kind": "buy", "fee": 8000, "bought": True}))
+        self.assertEqual(VS.bought_games(self.s.get(GID)), list(VS.KEYS))     # メニューごとにする前の買い切りは全部
+        self.assertEqual(VS.fee_quote(["nyanko", "boku"]), 4000)
+
+    def test_switch_rule(self):
+        from discord_free import vegapro as vp
+        self.s.set_plan(GID, "buy", 0)
+        self.assertTrue(vp.can_switch_plan(self.s.get(GID)))                  # まだ1つも買っていない
+        self.s.set_buy_cart(GID, ["puni"])
+        self.s.extend(GID)
+        self.assertFalse(vp.can_switch_plan(self.s.get(GID)))                 # 買ったあとはプランを変えない（買い足しはできる）
+        v = vp.buy_games_view(["tsum", "boku"])
+        self.assertEqual(len(v.children[0].options), 2)

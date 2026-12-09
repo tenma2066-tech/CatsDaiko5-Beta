@@ -650,6 +650,19 @@ def look_view() -> discord.ui.View:
     return v
 
 
+def buy_games_view(games: list) -> discord.ui.View:
+    """買い切りで買うメニューを選ぶ（いくつでも）。"""
+    v = discord.ui.View(timeout=600)
+    sel = discord.ui.Select(placeholder="買うメニューを選ぶ（いくつでも）", min_values=1, max_values=len(games), options=[
+        discord.SelectOption(label=f"{LABELS.get(k, k)}　{vegapro_store.FEE_DEFAULT.get(k, vegapro_store.FEE_EACH):,}円", value=k) for k in games])
+
+    async def cb(ia: discord.Interaction):
+        await ia.client.buy_select(ia, list(sel.values))
+    sel.callback = cb
+    v.add_item(sel)
+    return v
+
+
 def can_switch_plan(p, now: float | None = None) -> bool:
     """持ち主が自分でプランを変えてよいか：無料のとき・月額の期限（猶予）が終わっている／まだ払っていないとき・買い切りを払う前。
     払った期間の途中で安いプランの日数を高いプランに持ち越す、を防ぐ（途中の変更は TN SHOP の /vp-partner で）。"""
@@ -659,15 +672,15 @@ def can_switch_plan(p, now: float | None = None) -> bool:
         return True
     if pl["monthly"]:
         return pl["until"] <= now   # 払った期間が終わっていれば（先払いなので猶予なし）
-    return pl["kind"] == "buy" and not pl["bought"]
+    return pl["kind"] == "buy" and not vegapro_store.bought_games(p)   # 買い切りは、まだ1つも買っていなければ
 
 
 def plan_view(can_pay: bool, can_use_earn: bool, fee: int, can_switch: bool = False) -> discord.ui.View:
     v = discord.ui.View(timeout=600)
     if can_switch:   # 2026-12-09：持ち主が自分でプランを選ぶ
         sel = discord.ui.Select(placeholder="プランを選ぶ（選んだあと、お支払いへ）", options=[
-            discord.SelectOption(label=f"{vegapro_store.PLANS[k]['label']} {vegapro_store.PLANS[k]['fee']:,}円"
-                                       + ("/月" if vegapro_store.PLANS[k]["monthly"] else "（1回）"),
+            discord.SelectOption(label=(f"{vegapro_store.PLANS[k]['label']} 1メニュー {vegapro_store.FEE_EACH:,}円（1回）" if k == "buy" else
+                                        f"{vegapro_store.PLANS[k]['label']} {vegapro_store.PLANS[k]['fee']:,}円/月"),
                                  value=k, description=vegapro_store.PLANS[k]["desc"][:100]) for k in vegapro_store.SELF_PLANS])
 
         async def cb_sel(ia: discord.Interaction):
@@ -1381,7 +1394,13 @@ class VegaProBot(B.FreeBot):
         if key == "plan":
             earn = await asyncio.to_thread(vegapro_store.earnings, G, ia.guild_id)
             pl = vegapro_store.plan_of(p)
-            need = pl["monthly"] or (pl["kind"] == "buy" and not pl["bought"])
+            cart = vegapro_store.buy_cart(p)
+            need = pl["monthly"] or (pl["kind"] == "buy" and bool(cart))
+            rest = [k for k in vegapro_store.KEYS if k not in vegapro_store.bought_games(p)]
+            if pl["kind"] == "buy" and rest and not cart:   # 買い切り：まだ買っていないメニューを買い足す
+                return await ia.response.send_message(
+                    vegapro_store.contract_text(p) + f"\n\n➕ **メニューを買い足す**（1つ {vegapro_store.FEE_EACH:,}円・先払い）",
+                    view=buy_games_view(rest), ephemeral=True)
             return await ia.response.send_message(
                 vegapro_store.contract_text(p) + ("\n-# 月額は払うと30日延びます（期限の前に払っても、残りの日数に足します）。" if pl["monthly"] else "")
                 + "\n\n**プラン**\n" + vegapro_store.plans_text()
@@ -1467,6 +1486,11 @@ class VegaProBot(B.FreeBot):
         p = self.partners.get(ia.guild_id) or {}
         pl = vegapro_store.plan_of(p)
         self.audit(ia, "plan", vegapro_store.contract_text(p))
+        if kind == "buy":   # 2026-12-09 買い切りはメニューごと：まず買うメニューを選ぶ
+            return await ia.response.send_message(
+                f"💎 **買い切り**：買うメニューを選んでください（1つ {vegapro_store.FEE_EACH:,}円・全部で {vegapro_store.fee_quote(vegapro_store.KEYS):,}円）。\n"
+                "買ったメニューは上乗せが自由になります。買っていないメニューは 🆓 無料と同じ（上乗せなし）で売れます。あとから買い足せます。",
+                view=buy_games_view(list(vegapro_store.KEYS)), ephemeral=True)
         G = self.free.A.paypay_gateway
         earn = await asyncio.to_thread(vegapro_store.earnings, G, ia.guild_id)
         await ia.response.send_message(f"✅ **{pl['label']}** を選びました（先払い）。\n" + vegapro_store.contract_text(p)
@@ -1474,6 +1498,24 @@ class VegaProBot(B.FreeBot):
                                        view=plan_view(True, earn["due"] >= pl["fee"], pl["fee"]), ephemeral=True)
         await owner_post(self.main, f"📅 {NAME}：{p.get('name') or ia.guild_id} が **{pl['label']}** を選びました（先払い・お支払い待ち）。")
         await self.sync_panels(only=ia.guild_id)
+
+    async def buy_select(self, ia: discord.Interaction, games: list) -> None:
+        """買い切り：選んだメニューをカートに入れて、お支払いのボタンを出す。"""
+        if not self.is_partner_admin(ia.guild_id, ia.user.id):
+            return await ia.response.send_message(DENIED, ephemeral=True)
+        try:
+            pl = self.partners.set_buy_cart(ia.guild_id, games)
+        except ValueError:
+            return await ia.response.send_message("買えるメニューを選んでください（もう買ってあるものは選べません）。", ephemeral=True)
+        if pl is None:
+            return await ia.response.send_message(NOT_PARTNER, ephemeral=True)
+        p = self.partners.get(ia.guild_id) or {}
+        self.audit(ia, "plan", vegapro_store.contract_text(p))
+        earn = await asyncio.to_thread(vegapro_store.earnings, self.free.A.paypay_gateway, ia.guild_id)
+        await ia.response.send_message(vegapro_store.contract_text(p) + "\n下の「💳 払う」でお支払いが確認できた時点で、選んだメニューが使えるようになります。",
+                                       view=plan_view(True, earn["due"] >= pl["fee"], pl["fee"]), ephemeral=True)
+        await owner_post(self.main, f"💎 {NAME}：{p.get('name') or ia.guild_id} が買い切りで "
+                                    f"{'・'.join(vegapro_store.LABEL_JA.get(k, k) for k in vegapro_store.buy_cart(p))} を選びました（{pl['fee']:,}円・お支払い待ち）。")
 
     async def pay_fee_from_earnings(self, ia: discord.Interaction) -> None:
         if not self.is_partner_admin(ia.guild_id, ia.user.id):
@@ -1483,13 +1525,17 @@ class VegaProBot(B.FreeBot):
         async with self._fee_lock:   # 確かめる〜引く〜延ばす を1つずつ（二度押しで2回引かない）
             p = self.partners.get(ia.guild_id) or {}
             pl = vegapro_store.plan_of(p)
-            if not (pl["monthly"] or pl["kind"] == "buy") or (pl["kind"] == "buy" and pl["bought"]):
+            cart = vegapro_store.buy_cart(p)
+            if not (pl["monthly"] or (pl["kind"] == "buy" and cart)):
                 return await ia.response.send_message("いま払う契約料はありません。", ephemeral=True)
+            if pl["kind"] == "buy":
+                pl["fee"] = vegapro_store.fee_quote(cart)   # 買い切りはカートの金額（台帳が正）
             earn = await asyncio.to_thread(vegapro_store.earnings, G, ia.guild_id)
             if pl["fee"] <= 0 or earn["due"] < pl["fee"] or earn["request"]:
                 return await ia.response.send_message("取り分が足りないか、出金の申請中です。", ephemeral=True)
             await asyncio.to_thread(self.partners.record_payout, ia.guild_id, pl["fee"], "契約料に充当")
-            new = await asyncio.to_thread(self.partners.extend, ia.guild_id, vegapro_store.RENT_DAYS, "取り分から")
+            new = await asyncio.to_thread(self.partners.extend, ia.guild_id, vegapro_store.RENT_DAYS, "取り分から",
+                                          cart if pl["kind"] == "buy" else None)
         self.audit(ia, "fee", f"取り分から {pl['fee']:,}円")
         await ia.response.send_message("✅ 取り分から払いました。\n" + vegapro_store.contract_text({**p, "plan": new}), ephemeral=True)
         await self.send_receipt(ia.guild_id, pl["fee"], "取り分から", f"earn{int(time.time())}")

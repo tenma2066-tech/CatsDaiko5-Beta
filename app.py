@@ -4792,7 +4792,8 @@ def _deliver_product(order: dict):
         _persist_orders()
         return jsonify(order=order_id, state="done", result=result)
     if p["type"] == "vp_fee":   # 🤝 VEGA Pro の契約料：月額なら期限を延ばす・買い切りなら支払い済みにする（同じ注文は1回だけ：state で守る）
-        pl = vegapro_store.store().extend(str(p.get("gid") or ""), vegapro_store.RENT_DAYS, note=f"支払い {order_id[:8]}")
+        pl = vegapro_store.store().extend(str(p.get("gid") or ""), vegapro_store.RENT_DAYS, note=f"支払い {order_id[:8]}",
+                                          games=p.get("games") if p.get("kind") == "buy" and isinstance(p.get("games"), list) else None)
         result = {"product": "vp_fee", "gid": str(p.get("gid") or ""), "plan": pl or {}}
         with _orders_lock:
             order.update(state="done", result=result, diag=f"VEGA Pro 契約 {time.strftime('%m/%d %H:%M')}")
@@ -5126,9 +5127,13 @@ def vp_fee_order():
     pl = vegapro_store.plan_of(p)
     if not p or not (pl["monthly"] or pl["kind"] == "buy") or pl["fee"] <= 0:
         return jsonify(error="お支払いが必要な契約がありません。", code="bad_product"), 400
-    if pl["kind"] == "buy" and pl["bought"]:
-        return jsonify(error="買い切りは、もうお支払い済みです。", code="bad_product"), 400
-    label = f"{PRODUCT_LABELS['vp_fee']}（{pl['label']}・{'月額1か月' if pl['monthly'] else '買い切り'}・{p.get('name') or gid}）"
+    if pl["kind"] == "buy":   # 2026-12-09 買い切りはメニューごと：カートのメニューだけ・金額はカートから（台帳が正）
+        cart = vegapro_store.buy_cart(p)
+        if not cart:
+            return jsonify(error="買うメニューを選んでください（もう全部買ってあるかもしれません）。", code="bad_product"), 400
+        label = f"{PRODUCT_LABELS['vp_fee']}（{pl['label']}・{'・'.join(vegapro_store.LABEL_JA.get(k, k) for k in cart)}・{p.get('name') or gid}）"
+        return _create_product_order({"type": "vp_fee", "gid": gid, "kind": "buy", "games": cart}, vegapro_store.fee_quote(cart), label)
+    label = f"{PRODUCT_LABELS['vp_fee']}（{pl['label']}・月額1か月・{p.get('name') or gid}）"
     return _create_product_order({"type": "vp_fee", "gid": gid, "kind": pl["kind"]}, pl["fee"], label)
 
 

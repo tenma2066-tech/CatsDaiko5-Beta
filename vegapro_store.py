@@ -25,7 +25,8 @@ PCT_MAX = 100          # 上乗せ率の上限（%）
 YEN_MAX = 5000         # 1件あたりの上乗せ額の上限（円）
 POSTED_KEEP = 2000     # 実績に流した注文を覚えておく数（同じ注文を2回流さない）
 PAYOUT_MIN = 1000      # 出金を申請できる最低額（円・オーナーの指定）
-FEE_DEFAULT = {"nyanko": 2000, "tsum": 2000, "puni": 2000, "psp": 2000, "boku": 2000}   # 買い切りの目安（全部で10,000円・2026-12-09 オーナー「買い切りを10000にして」）
+FEE_EACH = 2000   # 2026-12-09 買い切りはメニューごと（オーナー「好きなメニューだけ買えるように・価格は均等に」）
+FEE_DEFAULT = {k: FEE_EACH for k in ("nyanko", "tsum", "puni", "psp", "boku")}   # 全部で10,000円（オーナー「買い切りを10000にして」）
 RENT_DEFAULT = 1500    # 月額の目安（円・1か月。買い切りのおよそ5か月分・2026-12-09）
 # 料金プラン（2026-12-09 オーナーが決めた形）。cap＝1件の上乗せの上限（円・None は PCT_MAX/YEN_MAX まで自由・0 は上乗せなし）。
 # payout＝出金を申請できる最低額（None は取り分なし）。rent は前の「月額」（そのまま使えるように残す）。
@@ -37,10 +38,11 @@ PLANS = {
     "max": {"label": "🚀 Max", "fee": 3500, "monthly": True, "cap": None, "payout": 1000,
             "desc": "月額3,500円。上乗せは自由。取り分は1,000円から出金。"},
     "buy": {"label": "💎 買い切り", "fee": 10000, "monthly": False, "cap": None, "payout": 1000,
-            "desc": "1回払えばずっと使える。上乗せは自由（自分の PayPay で受け取る形は準備中）。"},
+            "desc": "好きなメニューだけ1つ2,000円（全部で10,000円）。1回払えばずっと。買ったメニューは上乗せ自由。"},
     "rent": {"label": "📅 月額", "fee": 0, "monthly": True, "cap": None, "payout": 1000, "desc": "前の月額の契約。"},
 }
 PLAN_KINDS = tuple(PLANS)
+LABEL_JA = {"nyanko": "🐱 にゃんこ", "tsum": "🟢 ツムツム", "puni": "👻 ぷにぷに", "psp": "⚾ プロスピ", "boku": "👹 ボク殺3"}
 SELF_PLANS = ("plus", "max", "buy")   # 持ち主が自分で選べるプラン（無料に戻す・旧月額は TN SHOP だけ）
 RENT_DAYS = 30
 REMIND_DAYS = 3        # 月額の期限の何日前に知らせるか
@@ -107,10 +109,10 @@ def _stored_plan(pl: dict) -> dict:
     return {k: v for k, v in pl.items() if k not in ("monthly", "label", "grace")}
 
 
-def markup_cap(p: dict | None, now: float | None = None):
+def markup_cap(p: dict | None, now: float | None = None, game: str | None = None):
     """このサーバーの、1件の上乗せの上限（円）。None は自由（PCT_MAX・YEN_MAX まで）。0 は上乗せなし。
-    いま効いているプランで決める（先払い：払っていない・期限切れは無料＝上乗せなし）。"""
-    return PLANS[effective_kind(p, now)]["cap"]
+    いま効いているプランで決める（先払い：払っていない・期限切れは無料＝上乗せなし。買い切りは買ったメニューだけ自由）。"""
+    return PLANS[effective_kind(p, now, game)]["cap"]
 
 
 def payout_min(p: dict | None):
@@ -119,14 +121,31 @@ def payout_min(p: dict | None):
     return PLANS[plan_of(p)["kind"]]["payout"]
 
 
-def effective_kind(p: dict | None, now: float | None = None) -> str:
-    """いま効いているプラン（2026-12-09 先払い）：月額は払った期間の中だけ、買い切りは払ったあとだけ。それ以外は 🆓 無料。"""
+def bought_games(p: dict | None) -> list:
+    """買い切りで買ったメニュー。メニューごとにする前（12/9 より前）に買い切りを払った記録は、全部買ったものとする。"""
+    pl = plan_of(p)
+    g = pl.get("games")
+    if isinstance(g, list):
+        return [k for k in KEYS if k in g]
+    return list(KEYS) if pl["bought"] else []
+
+
+def buy_cart(p: dict | None) -> list:
+    """買い切りで、これから買う（お支払い待ちの）メニュー。"""
+    have = set(bought_games(p))
+    return [k for k in KEYS if k in (plan_of(p).get("cart") or []) and k not in have]
+
+
+def effective_kind(p: dict | None, now: float | None = None, game: str | None = None) -> str:
+    """いま効いているプラン（2026-12-09 先払い）：月額は払った期間の中だけ、買い切りは払ったメニューだけ。それ以外は 🆓 無料。
+    game を渡すと、そのメニューについて（買い切りは買ったメニューだけ "buy"）。"""
     pl = plan_of(p)
     now = time.time() if now is None else now
     if pl["monthly"]:
         return pl["kind"] if pl["until"] > now else "free"
     if pl["kind"] == "buy":
-        return "buy" if pl["bought"] else "free"
+        have = bought_games(p)
+        return "buy" if (game in have if game else bool(have)) else "free"
     return "free"
 
 
@@ -149,7 +168,14 @@ def contract_text(p: dict | None, now: float | None = None) -> str:
             return f"📅 {name} 月額 {pl['fee']:,}円（{day} まで・あと{max(0, int(left))}日）" + ("・自動更新オン" if (p or {}).get("autopay") else "")
         return f"📅 {name} 月額 {pl['fee']:,}円（{day} に期限切れ・いまは 🆓 無料。払うとすぐ戻ります）"
     if pl["kind"] == "buy":
-        return f"📅 {name}（お支払い済み）" if pl["bought"] else f"📅 {name} {pl['fee']:,}円（先払い：お支払いのあとに始まります・いまは 🆓 無料）"
+        have, cart = bought_games(p), buy_cart(p)
+        out = f"📅 {name}：" + ("・".join(LABEL_JA.get(k, k) for k in have) + " を購入済み" if have else "まだ購入なし（いまは 🆓 無料）")
+        if cart:
+            out += f"／お支払い待ち：{'・'.join(LABEL_JA.get(k, k) for k in cart)}（{fee_quote(cart):,}円・先払い）"
+        rest = [k for k in KEYS if k not in have]
+        if have and rest:
+            out += "\n-# 買っていないメニュー（" + "・".join(LABEL_JA.get(k, k) for k in rest) + "）は 🆓 無料と同じ（上乗せなし）。あとから買い足せます。"
+        return out
     return "📅 契約：🆓 無料（上乗せ・取り分なし）"
 
 
@@ -252,11 +278,19 @@ class PartnerStore:
             return plan_of(p)
         return self._edit(guild_id, fn)
 
-    def extend(self, guild_id, days: int = RENT_DAYS, note: str = "") -> dict | None:
-        """月額の期限を延ばす（切れていたら今から）。買い切りなら「支払い済み」にする。"""
+    def extend(self, guild_id, days: int = RENT_DAYS, note: str = "", games=None) -> dict | None:
+        """月額の期限を延ばす（切れていたら今から）。買い切りなら、払ったメニュー（games・無ければカート）を「購入済み」にする。"""
         def fn(p):
             pl = plan_of(p)
             if pl["kind"] == "buy":
+                if games is not None:
+                    add = [k for k in KEYS if k in games]      # お支払いの注文に控えたメニュー（払ったあとにカートを変えられても、払った分だけ）
+                elif pl.get("cart"):
+                    add = buy_cart(p)
+                else:
+                    add = list(KEYS)                            # メニューを決めずに払った・TN SHOP が手で付けた（前からのやり方）＝全部
+                pl["games"] = [k for k in KEYS if k in set(bought_games(p)) | set(add)]
+                pl["cart"] = [k for k in (pl.get("cart") or []) if k not in pl["games"]]
                 pl["bought"] = True
             else:
                 pl["until"] = max(pl["until"], time.time()) + int(days) * 86400
@@ -266,6 +300,21 @@ class PartnerStore:
             p.setdefault("fee_log", []).append({"at": time.time(), "days": int(days), "note": str(note)[:60]})
             p["fee_log"] = p["fee_log"][-100:]
             return dict(pl)
+        return self._edit(guild_id, fn)
+
+    def set_buy_cart(self, guild_id, games) -> dict | None:
+        """買い切り：これから買うメニュー（もう買ったものは除く・1つ以上）。金額は FEE_EACH × 個数。"""
+        def fn(p):
+            pl = plan_of(p)
+            if pl["kind"] != "buy":
+                raise ValueError("kind")
+            have = set(bought_games(p))
+            cart = [k for k in KEYS if k in set(games or []) and k not in have]
+            if not cart:
+                raise ValueError("games")
+            pl.update(cart=cart, fee=fee_quote(cart))
+            p["plan"] = _stored_plan(pl)
+            return plan_of(p)
         return self._edit(guild_id, fn)
 
     def mark(self, guild_id, key: str, value) -> bool:
@@ -613,9 +662,9 @@ class PartnerStore:
         p = self.active(guild_id)
         if not p or game not in selling(p):
             return 0
-        cap = markup_cap(p)
+        cap = markup_cap(p, game=game)
         if cap == 0:
-            return 0   # 🆓 無料プラン：上乗せ（取り分）なし。下限も足さない
+            return 0   # 🆓 無料プラン（買い切りで買っていないメニューも）：上乗せ（取り分）なし。下限も足さない
         yen = max(markup_of((p.get("markup") or {}).get(game), amount), markup_of(self.floor().get(game), amount))
         return yen if cap is None else min(yen, cap)   # ➕ Plus は1件200円まで
 
