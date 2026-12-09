@@ -59,6 +59,7 @@ import puni_service
 import qa_bot
 import admin_2fa
 import admin_ops
+import vegapro_store
 import human
 import review_ai
 import review_filter
@@ -3552,7 +3553,9 @@ def _history_rows() -> list:
                  "lines": json.dumps([{"label": str(b.get("label", ""))[:60], "count": b.get("count"), "unit": b.get("unit"),
                                        **({"coupon": True} if b.get("coupon") else {})}
                                       for b in (v.get("breakdown") or [])[:40] if isinstance(b, dict)], ensure_ascii=False),
-                 "coupon_kind": v.get("coupon_kind")} for k, v in _orders.items()]
+                 "coupon_kind": v.get("coupon_kind"),
+                 "partner": v.get("vp") or None, "markup": int(v.get("vp_markup") or 0) if v.get("vp") else None}
+                for k, v in _orders.items()]
 
 
 def _load_orders() -> None:
@@ -3916,6 +3919,39 @@ def _clean_run_body(data):
 
 
 
+def _vp_markup(key, amount: int) -> tuple[str, int]:
+    """🤝 VEGA Pro：注文に付いたサーバーID（body の vp）と、そのサーバーの上乗せ額。提携していない・お休み・売っていないものは ("", 0)。
+    金額はここで台帳の設定から計算する（お客さん側からは受け取らない）。台帳が読めなくても注文は止めない。"""
+    vp_raw = str(_json_body().get("vp") or "").strip()
+    if not key or not vp_raw.isdigit() or len(vp_raw) > 20:
+        return "", 0
+    try:
+        st = vegapro_store.store()
+        if not st.active(vp_raw):
+            return "", 0
+        return vp_raw, st.markup_for(vp_raw, key, amount)
+    except Exception:  # noqa: BLE001
+        _log_orders.exception("vegapro markup failed")
+        return "", 0
+
+
+def _vp_coupon_off(vp_id: str, code: str, amount: int) -> tuple[int, str]:
+    """サーバークーポンの値引き額（円）と、使えないときの理由。支払い額の COUPON_MAX_OFF% まで。"""
+    try:
+        c = vegapro_store.store().coupon(vp_id, code)
+        if not c or float(c.get("until") or 0) < time.time():
+            return 0, "このクーポンは使えません（見つからないか、期限が切れています）。"
+        if vegapro_store.coupon_used(paypay_gateway, vp_id, code) >= int(c.get("uses") or 0):
+            return 0, "このクーポンは、使える回数を使い切りました。"
+        if vegapro_store.earnings(paypay_gateway, vp_id)["due"] < vegapro_store.NEG_LIMIT:   # 値引きでマイナスが大きくなりすぎた
+            return 0, "このお店のクーポンは、いまお休み中です。"
+    except Exception:  # noqa: BLE001
+        _log_orders.exception("vegapro coupon failed")
+        return 0, "クーポンを確かめられませんでした。少し待ってからお試しください。"
+    off = int(c.get("yen") or 0) + amount * int(c.get("pct") or 0) // 100
+    return max(0, min(off, amount * vegapro_store.COUPON_MAX_OFF // 100)), ""
+
+
 _PERIOD_BUSY = ("paying", "starting", "started")   # 期間チケットの注文が「進行中」とみなす状態（失敗して止まったままの注文では塞がない）
 
 
@@ -3926,6 +3962,9 @@ def _place_order(job: dict, arguments: tuple, transfer_key, amount: int, breakdo
     _gc_orders()
     _reconcile_orders()
     coupon = unicodedata.normalize("NFKC", str(coupon_raw or "")).strip().upper().replace(" ", "")[:20]
+    vp_code = ""
+    if coupon.startswith("VP-"):   # 🤝 VEGA Pro のサーバークーポン（お店のクーポンとは別。値引きは提携サーバーの取り分から）
+        vp_code, coupon = coupon, ""
     base_amount = amount
     free_coupon = False
     coupon_kind = None
@@ -4017,6 +4056,22 @@ def _place_order(job: dict, arguments: tuple, transfer_key, amount: int, breakdo
         breakdown.append({"label": f"{payments.PAYPAY_OFF_LABEL}（{off_pct}%引き）", "count": 1,
                           "unit": discounted - amount, "coupon": True, "sale": True})
         amount = discounted
+    # 🤝 VEGA Pro（提携サーバー）：そのサーバーの上乗せを、割引をすべて済ませた金額に足す（0円の注文には足さない）。
+    # 金額はここ（お店の本体）でパートナーの設定から計算する。送られてくるのはサーバーIDだけ（金額は受け取らない）。
+    vp_id, vp_markup = ("", 0) if free_coupon else _vp_markup(_order_shop({"job": job}), amount)
+    if vp_id:
+        if vp_markup > 0:
+            breakdown.append({"label": "サーバー手数料", "count": 1, "unit": vp_markup})
+            amount += vp_markup
+        off, why = _vp_coupon_off(vp_id, vp_code, amount) if vp_code else (0, "")
+        if why:
+            return reject(jsonify(error=why, code="coupon_invalid"), 400)
+        if off > 0:   # 値引きは取り分から（取り分がマイナスになることもある。お店の基本料金は減らない）
+            breakdown.append({"label": f"サーバークーポン {vp_code}", "count": 1, "unit": -off, "coupon": True})
+            amount -= off
+            vp_markup -= off
+    elif vp_code:
+        return reject(jsonify(error="このクーポンは、このお店では使えません。", code="coupon_invalid"), 400)
     me = _owner()
     trimmed_coupons = []
     with _orders_lock:
@@ -4076,7 +4131,8 @@ def _place_order(job: dict, arguments: tuple, transfer_key, amount: int, breakdo
                                  "amount": amount, "created": time.time(),
                                  "job": job, "arguments": arguments, "transfer_key": transfer_key,
                                  "breakdown": breakdown, "skipped": skipped, "summary": summary,
-                                 "coupon": coupon or None, "base_amount": base_amount, "ip": _client_ip()}
+                                 "coupon": coupon or None, "base_amount": base_amount, "ip": _client_ip(),
+                                 **({"vp": vp_id, "vp_markup": vp_markup} if vp_id else {})}
     for c, k in trimmed_coupons:          # 閉じた古い注文が押さえていたクーポンは、使えるように戻す
         try:
             paypay_gateway.coupon_release(c, k)
@@ -4635,7 +4691,7 @@ def _qa_live(shop: str) -> dict:
 
 # ---------------------------------------------------------------- 10. チケット・支援BOX・ソースコード購入（docs/TICKETS.md）
 PRODUCT_LABELS = {"ticket_once": "1回なんでも無料チケット", "ticket_period": "期間無料チケット", "support": "支援BOX",
-                  "source": "ソースコード一式", "ai": "AIチャットの回数", "kuji": "TNくじ", "psp": "プロスピ代行", "psp_acct": "プロスピ初期アカウント", "promo": "有料宣伝", "vend": "自販機", "boku": "ボク殺3代行", "psp2": "プロスピ代行（新）"}
+                  "source": "ソースコード一式", "ai": "AIチャットの回数", "kuji": "TNくじ", "psp": "プロスピ代行", "psp_acct": "プロスピ初期アカウント", "promo": "有料宣伝", "vend": "自販機", "boku": "ボク殺3代行", "psp2": "プロスピ代行（新）", "vp_fee": "VEGA Pro の契約"}
 
 
 def _period_label(days: int) -> str:
@@ -4686,16 +4742,22 @@ def _create_product_order(product: dict, amount: int, summary: str, admin_free: 
         breakdown = [{"label": summary, "count": 1, "unit": amount}]
         base_amount = amount
         # PayPay が使えないあいだの全品割引。支援BOXは金額をお客さんが決める（お礼の気持ち）ので割り引かない
-        off_pct = payments.paypay_off_pct() if product.get("type") not in ("support", "ai", "kuji", "psp", "psp_acct", "promo", "vend", "boku", "psp2") else 0   # AI は値段を決めて案内している
+        off_pct = payments.paypay_off_pct() if product.get("type") not in ("support", "ai", "kuji", "psp", "psp_acct", "promo", "vend", "boku", "psp2", "vp_fee") else 0   # AI は値段を決めて案内している
         if off_pct and amount > 0:
             discounted = amount * (100 - off_pct) // 100
             breakdown.append({"label": f"{payments.PAYPAY_OFF_LABEL}（{off_pct}%引き）", "count": 1, "unit": discounted - amount,
                               "coupon": True, "sale": True})
             amount = discounted
+        vp_id, vp_markup = _vp_markup(vegapro_store.PRODUCT_KEY.get(str(product.get("type") or "")), amount)   # 🤝 VEGA Pro の上乗せ
+        if product.get("type") == "vp_fee":   # VEGA Pro の契約料：その提携サーバーの注文として扱う（上乗せなし）
+            vp_id, vp_markup = str(product.get("gid") or ""), 0
+        if vp_markup > 0:
+            breakdown.append({"label": "サーバー手数料", "count": 1, "unit": vp_markup})
+            amount += vp_markup
         _orders[order_id] = {"owner": me, "uid": _uid(me), "state": "unpaid", "amount": amount, "created": time.time(),
                              "job": None, "arguments": None, "transfer_key": None, "product": product,
                              "breakdown": breakdown, "skipped": [], "summary": summary, "coupon": None, "base_amount": base_amount,
-                             "ip": _client_ip()}
+                             "ip": _client_ip(), **({"vp": vp_id, "vp_markup": vp_markup} if vp_id else {})}
     _persist_orders()
     return jsonify(order=order_id, amount=amount, breakdown=breakdown)
 
@@ -4716,6 +4778,17 @@ def _deliver_product(order: dict):
         result = {"product": "psp_acct", "ref": p.get("ref"), "rank": p.get("rank")}
         with _orders_lock:
             order.update(state="done", result=result, diag=f"プロスピ垢 {time.strftime('%m/%d %H:%M')}")
+        try:
+            paypay_gateway.mark_used(order.get("link_code"))
+        except Exception:
+            _log_orders.exception("mark_used failed")
+        _persist_orders()
+        return jsonify(order=order_id, state="done", result=result)
+    if p["type"] == "vp_fee":   # 🤝 VEGA Pro の契約料：月額なら期限を延ばす・買い切りなら支払い済みにする（同じ注文は1回だけ：state で守る）
+        pl = vegapro_store.store().extend(str(p.get("gid") or ""), vegapro_store.RENT_DAYS, note=f"支払い {order_id[:8]}")
+        result = {"product": "vp_fee", "gid": str(p.get("gid") or ""), "plan": pl or {}}
+        with _orders_lock:
+            order.update(state="done", result=result, diag=f"VEGA Pro 契約 {time.strftime('%m/%d %H:%M')}")
         try:
             paypay_gateway.mark_used(order.get("link_code"))
         except Exception:
@@ -5036,6 +5109,20 @@ def psp_order():
     label = f"{PRODUCT_LABELS['psp']}（{psp.product_label(product, laps)}" + ("・エナジー有" if energy else "") + "）"
     return _create_product_order({"type": "psp", "ref": ref, "product_key": product, "laps": laps, "energy": energy},
                                  amount, label, admin_free=_bot_admin_free(data))
+
+
+@app.post("/api/vp/fee/order")
+def vp_fee_order():
+    """🤝 VEGA Pro の契約料（月額1か月分・買い切り）。提携サーバーの持ち主が Discord から払う。金額は台帳の契約が正。"""
+    gid = str(_json_body().get("gid") or "")
+    p = vegapro_store.store().get(gid) if gid.isdigit() else None
+    pl = vegapro_store.plan_of(p)
+    if not p or pl["kind"] not in ("rent", "buy") or pl["fee"] <= 0:
+        return jsonify(error="お支払いが必要な契約がありません。", code="bad_product"), 400
+    if pl["kind"] == "buy" and pl["bought"]:
+        return jsonify(error="買い切りは、もうお支払い済みです。", code="bad_product"), 400
+    label = f"{PRODUCT_LABELS['vp_fee']}（{'月額1か月' if pl['kind'] == 'rent' else '買い切り'}・{p.get('name') or gid}）"
+    return _create_product_order({"type": "vp_fee", "gid": gid, "kind": pl["kind"]}, pl["fee"], label)
 
 
 @app.post("/api/boku/order")

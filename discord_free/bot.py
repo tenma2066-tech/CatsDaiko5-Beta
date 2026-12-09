@@ -2045,6 +2045,21 @@ SETUP_LABELS = {"admin": "🛠 管理パネル（全部まとめて）", "ticket
                 "intro": "🙋 自己紹介", "market": "🛍️ 売りたいもの", "wanted": "🔎 買いたいもの", "vend": "🥤 ソースコード自販機", "guide": "📖 利用方法", "console": "🖥 Mac の遠隔操作（管理者だけのチャンネルに）"}
 
 
+# 一括パネル設置（/setup-all）：お客さん向けパネルの並び（カテゴリ → チャンネル名 → パネルの種類）。
+# サーバーにその種類のパネルがもうあれば何もしない。無ければ同じ名前のチャンネル → 無ければカテゴリ・チャンネルを作って置く。
+SETUP_LAYOUT = (
+    ("📌 はじめに", (("📖｜利用方法", "guide"), ("📢｜お知らせ", "news"), ("📡｜対応状況", "status"), ("✅｜認証", "verify"),
+                    ("🏆｜代行実績", "record"))),
+    ("🛒 代行", (("🐱｜にゃんこ代行", "nyanko"), ("🟢｜ツムツム代行", "tsum"), ("👻｜ぷにぷに代行", "puni"),
+                ("⚾｜プロスピ代行", "psp2"), ("👹｜ボク殺3代行", "boku"))),
+    ("🛍 ショップ", (("🛒｜購入", "shop"), ("🎰｜tnくじ", "kuji"), ("🥤｜ソースコード", "vend"), ("💬｜aiに相談", "ai"))),
+    ("🎫 サポート", (("🤖｜お問い合わせ", "qa"), ("🎫｜チケット", "ticket"))),
+    ("📣 相互宣伝", (("🤝｜相互宣伝", "promo_mutual"), ("💰｜有料宣伝", "promo_paid"), ("📩｜宣伝の相談", "promo_ticket"))),
+    ("💬 コミュニティ", (("🙋｜自己紹介", "intro"), ("🛍️｜売りたいもの", "market"), ("🔎｜買いたいもの", "wanted"))),
+    ("🎉 キャンペーン", (("🤝｜招待キャンペーン", "invite"), ("📣｜管理者募集", "recruit"))),
+)
+
+
 class PanelNotPrivate(Exception):
     """管理パネル・遠隔操作を、非公開でないチャンネルに置こうとした（2026-12-03 セキュリティ修正2）。"""
 
@@ -2061,6 +2076,27 @@ class PanelNotPrivate(Exception):
 
 
 PRIVATE_KINDS = frozenset(core.ADMIN_KINDS) | {"console", "xbot", "files", "muse"}   # 管理者とボットだけが見えるチャンネルにしか置かない
+
+
+def _pro_running() -> bool:
+    try:
+        from discord_free import vegapro
+        pro = vegapro.CURRENT.get("pro")
+        return bool(pro and pro.is_ready() and not pro.is_closed())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _extra(bot, interaction) -> dict:
+    """bot.order_extra があればそれ（VEGA Pro はサーバーID）、無ければ空。"""
+    fn = getattr(bot, "order_extra", None)
+    return fn(interaction) if callable(fn) else {}
+
+
+def _owns(bot, r: dict) -> bool:
+    """bot.owns_order があればそれで、無ければ（テストの代わりの入れ物など）「提携サーバーの注文でない」で決める。"""
+    fn = getattr(bot, "owns_order", None)
+    return fn(r) if callable(fn) else not r.get("vp")
 
 
 class FreeBot(discord.Client):
@@ -2167,6 +2203,13 @@ class FreeBot(discord.Client):
         self.add_view(admin.ScreenView())
         self.add_dynamic_items(ReviewButton, RetryButton, FixButton, OrderTicketButton, promo.ReviewButton, community.ListingButton, vend.AgainButton,
                                MuseButton)   # 感想・やり直しのボタン（再起動後・時間がたっても押せる）
+        if getattr(self, "IS_PRO", False) is False:
+            try:   # 🤝 VEGA Pro：申し込み・出金のボタンと /vegapro（トークンがあるときだけ）
+                from discord_free import vegapro as _vp
+                if _vp.token():
+                    _vp.install_main(self)
+            except Exception:  # noqa: BLE001  VEGA Pro の不具合で TN SHOP を止めない
+                log.exception("free: vegapro install failed")
 
         @self.tree.command(name="free-setup", description="無料代行パネルを、いまのチャンネルに置く（管理者だけ）")
         @app_commands.describe(game="このチャンネルで受け付けるゲーム")
@@ -2346,6 +2389,16 @@ class FreeBot(discord.Client):
             await interaction.response.send_message(admin.section_text(kinds[0], self), view=admin.VIEWS[kinds[0]](), ephemeral=True)
             for kind in kinds[1:]:
                 await interaction.followup.send(admin.section_text(kind, self), view=admin.VIEWS[kind](), ephemeral=True)
+
+        @self.tree.command(name="setup-all", description="お客さん向けのパネルをまとめて置く（無いカテゴリ・チャンネルは作る・管理者だけ）")
+        async def setup_all_cmd(interaction: discord.Interaction):
+            if interaction.user.id not in self.cfg.owners:
+                return await interaction.response.send_message(DENIED, ephemeral=True)
+            if interaction.guild is None:
+                return await interaction.response.send_message("サーバーの中で実行してください。", ephemeral=True)
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            text = await self.setup_all(interaction.guild)
+            await interaction.followup.send(text[:1900], ephemeral=True)
 
         @self.tree.command(name="panel-access", description="管理パネル・遠隔操作を見てよいロール・ボット（管理者だけ）")
         @app_commands.describe(role="許可する（または外す）ロール。管理者だけが持つロールにしてください",
@@ -2594,13 +2647,16 @@ class FreeBot(discord.Client):
         except discord.HTTPException:
             pass
 
-    async def dm(self, uid: int, text: str, view: discord.ui.View | None = None) -> bool:
+    async def dm(self, uid: int, text: str, view: discord.ui.View | None = None, fallback: bool = True) -> bool:
         """お客さんに DM を送る（DM を閉じている人には送れない。そのときは何もしない）。"""
         try:
             user = self.get_user(uid) or await self.fetch_user(uid)
             await user.send(text, view=view) if view else await user.send(text)
             return True
         except discord.HTTPException:
+            if fallback and not getattr(self, "IS_PRO", False) and _pro_running():   # 🤝 TN SHOP にいない人（提携サーバーのお客さん）には VEGA Pro から
+                from discord_free import vegapro
+                return await vegapro.CURRENT["pro"].dm(uid, text, view)
             return False
 
     async def after_restart(self) -> None:
@@ -3318,7 +3374,7 @@ class FreeBot(discord.Client):
             if status not in ("running", "queued") or not cap.get("id") or f"{jid}:{cap['id']}" in self._captcha_told:
                 continue
             o = self.free.order_of_job(jid)
-            if o and o.get("user"):
+            if o and o.get("user") and _owns(self, o):   # 提携サーバーの注文は VEGA Pro のボットが知らせる
                 out.append((jid, str(cap["id"]), str(cap.get("image") or ""), int(o["user"])))
         return out
 
@@ -3358,8 +3414,17 @@ class FreeBot(discord.Client):
             except Exception:  # noqa: BLE001
                 log.exception("free: order change handling failed (%s)", kind)
 
+    def order_extra(self, interaction) -> dict:
+        """商品注文（プロスピ・ボク殺3）の body に足すもの。TN SHOP では無し（VEGA Pro はサーバーIDを足す）。"""
+        return {}
+
+    def owns_order(self, r: dict) -> bool:
+        """お客さんへの DM・見張りを、このボットが受け持つ注文か。VEGA Pro（提携サーバー）の注文は VEGA Pro のボットが受け持つ
+        （お客さんは TN SHOP のサーバーにいないことが多く、こちらからは DM できない・二重に送らない）。"""
+        return not r.get("vp")
+
     async def on_order_change(self, kind: str, r: dict) -> None:
-        uid = int(r["user"]) if r.get("user") else None
+        uid = int(r["user"]) if r.get("user") and _owns(self, r) else None   # 提携サーバーの注文：DM はしない（管理者への通知はする）
         if kind == "done":
             if uid:
                 v = discord.ui.View(timeout=None)
@@ -3382,6 +3447,8 @@ class FreeBot(discord.Client):
                 v.add_item(status_button())
                 await self.dm(uid, watch.started_text(r), v)
         elif kind == "paid_new":
+            if r.get("vp") and not getattr(self, "IS_PRO", False) and _pro_running():
+                return   # 提携サーバーの注文の受付（DM・自動実行）は VEGA Pro が受け持つ（管理者への知らせも VEGA Pro から TN SHOP 側へ）
             res = r.get("result") or {}
             if r.get("product") == "psp" and isinstance(res, dict):
                 await self.psp_announce(r["order"], res, int(r["user"]) if r.get("user") else None)
@@ -3593,7 +3660,7 @@ class FreeBot(discord.Client):
             return
         n = 0
         for r in rows:
-            if r.get("state") in ("started", "starting") and r.get("job_id") and r.get("user"):
+            if r.get("state") in ("started", "starting") and r.get("job_id") and r.get("user") and _owns(self, r):
                 self.watch_job(int(r["user"]), str(r["job_id"]))
                 n += 1
         if n:
@@ -3985,6 +4052,43 @@ class FreeBot(discord.Client):
             self.settings.set("sub_info_msg", msg.id)
         await self.refresh_panels()
         return f"🏬 <#{ch.id}> に本店のご案内を置き、サブのパネルに「サブ店舗です」と本店への入口を足しました。"
+
+    async def setup_all(self, guild, kinds=None) -> str:
+        """一括パネル設置：SETUP_LAYOUT のお客さん向けパネルを、このサーバーにまとめて置く。
+        その種類のパネルがもうあるものはそのまま。無ければ同じ名前のチャンネル（無ければカテゴリ・チャンネルを作る）に置く。
+        作るチャンネルはみんなが見られて書き込めない（ボットは書ける）。管理者だけのパネルは置かない。"""
+        here = {kind for _k, cid, _m, kind in self.panels.entries() if guild.get_channel(cid) is not None}
+        ready = await asyncio.to_thread(self.free.pay_ready)
+        ro = {guild.default_role: discord.PermissionOverwrite(view_channel=True, send_messages=False, add_reactions=False),
+              guild.me: discord.PermissionOverwrite(view_channel=True, send_messages=True, embed_links=True, read_message_history=True,
+                                                    create_private_threads=True, send_messages_in_threads=True)}
+        placed, kept, failed = [], [], []
+        try:
+            for cat_name, rows in SETUP_LAYOUT:
+                cat = None
+                for ch_name, kind in rows:
+                    if kinds is not None and kind not in kinds:
+                        continue
+                    if kind in here:
+                        kept.append(kind)
+                        continue
+                    ch = next((c for c in guild.text_channels if self._norm_name(c.name) == self._norm_name(ch_name)), None)
+                    if ch is None:
+                        if cat is None:
+                            cat = next((c for c in guild.categories if self._norm_name(c.name) == self._norm_name(cat_name)), None) \
+                                or await guild.create_category(cat_name, reason="TN SHOP: 一括パネル設置")
+                        ch = await guild.create_text_channel(ch_name, category=cat, overwrites=ro, reason="TN SHOP: 一括パネル設置")
+                    try:
+                        await self._place(ch, kind, ready)
+                        placed.append(f"{ch.mention}（{SETUP_LABELS.get(kind) or core.GAME_LABELS.get(kind, kind)}）")
+                        here.add(kind)
+                    except (PanelNotPrivate, discord.HTTPException) as exc:
+                        failed.append(f"{ch_name}（{type(exc).__name__}）")
+        except discord.Forbidden:
+            failed.append("チャンネルを作る権限がありません（ボットに「チャンネルの管理」「ロールの管理」が要ります）")
+        return ((f"✅ 置いたもの（{len(placed)}）：" + "・".join(placed) + "\n" if placed else "✅ 足りないパネルはありませんでした。\n")
+                + (f"そのまま（もう置いてある）：{len(kept)}種類\n" if kept else "")
+                + (("⚠️ 置けなかったもの：" + "・".join(failed)) if failed else ""))
 
     async def clone_panels(self, dst_gid: int) -> str:
         """本店のお客さん向けパネルを、サブ店舗の同じ名前のチャンネルに置く（管理者だけのパネルは置かない）。
@@ -4452,7 +4556,7 @@ class FreeBot(discord.Client):
         free = self.free.unlimited(uid)   # 管理者（オーナー）はタダ
         s, d, _r = await asyncio.to_thread(self.free.shop._call, uid, "post", "/api/psp/order",
                                            {"product": product, "ref": ref, "laps": psp_mod.laps_of(product, laps),
-                                            "energy": psp_mod.PRODUCTS[product][3], "admin_free": free})
+                                            "energy": psp_mod.PRODUCTS[product][3], "admin_free": free, **_extra(self, interaction)})
         if s != 200 or not d.get("order"):
             await asyncio.to_thread(self.psp_creds.forget, ref)
             return await interaction.followup.send(f"⚠️ {d.get('error') or '注文を作れませんでした。'}", ephemeral=True)
@@ -4720,7 +4824,7 @@ class FreeBot(discord.Client):
         await asyncio.to_thread(self.psp2_creds.put, ref, uid, menu, trans_cd, password, target_energy)
         free = self.free.unlimited(uid)   # 管理者（オーナー）はタダ
         s, d, _r = await asyncio.to_thread(self.free.shop._call, uid, "post", "/api/psp2/order",
-                                           {"menu": menu, "ref": ref, "admin_free": free})
+                                           {"menu": menu, "ref": ref, "admin_free": free, **_extra(self, interaction)})
         if s != 200 or not d.get("order"):
             await asyncio.to_thread(self.psp2_creds.forget, ref)
             return await interaction.followup.send(f"⚠️ {d.get('error') or '注文を作れませんでした。'}", ephemeral=True)
@@ -4911,7 +5015,7 @@ class FreeBot(discord.Client):
         await asyncio.to_thread(self.boku_creds.put, ref, uid, kind, menus, user_id, password)
         free = self.free.unlimited(uid)   # 管理者（オーナー）はタダ
         s, d, _r = await asyncio.to_thread(self.free.shop._call, uid, "post", "/api/boku/order",
-                                           {"menus": list(menus), "kind": kind, "ref": ref, "admin_free": free})
+                                           {"menus": list(menus), "kind": kind, "ref": ref, "admin_free": free, **_extra(self, interaction)})
         if s != 200 or not d.get("order"):
             await asyncio.to_thread(self.boku_creds.forget, ref)
             return await interaction.followup.send(f"⚠️ {d.get('error') or '注文を作れませんでした。'}", ephemeral=True)
@@ -6614,5 +6718,13 @@ async def _serve(free: core.Free, cfg, panels: core.PanelStore, tickets: support
     discord_log_to_stderr()
     bot = FreeBot(free, cfg, panels, tickets, settings)
     await asyncio.to_thread(maclink.first_beat, {"bot": "starting"})   # VPS の緊急用ボットが動いていれば、先に切ってもらう
-    async with bot:
-        await bot.start(cfg.token)
+    pro = None
+    from discord_free import vegapro   # 🤝 VEGA Pro（VEGA_PRO_TOKEN があるときだけ。同じループで動かし、入れ物を共有する）
+    if vegapro.token():
+        pro = asyncio.create_task(vegapro.run(bot))
+    try:
+        async with bot:
+            await bot.start(cfg.token)
+    finally:
+        if pro:
+            pro.cancel()

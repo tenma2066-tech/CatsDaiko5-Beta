@@ -417,7 +417,8 @@ class Free:
                 "coupon_issued": o.get("coupon_issued"), "job_id": o.get("job_id"), "result": o.get("result"),
                 "pay": "Kyash" if lc.startswith("ky:") else ("PayPay" if lc else ""), "product": (o.get("product") or {}).get("type"),
                 "runnable": o.get("state") == "paid" and o.get("arguments") is not None,
-                "user": self.users.get(o.get("owner", "")), "shop": (o.get("job") or {}).get("mode")}
+                "user": self.users.get(o.get("owner", "")), "shop": (o.get("job") or {}).get("mode"),
+                "vp": str(o.get("vp") or ""), "vp_markup": int(o.get("vp_markup") or 0)}   # VEGA Pro の提携サーバー（無ければ空）
 
     def order(self, oid: str) -> dict | None:
         with self.A._orders_lock:

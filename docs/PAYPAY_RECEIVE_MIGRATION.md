@@ -2027,6 +2027,47 @@ python3 mint_paypay_token.py
   `xbot/xbot/logic.swap_invite`＋`browser._swap`：投稿・DM の返信・公開リプの**送る直前**に、文中の Discord 招待（discord.gg／discord.com/invite）を
   設定 `invite_override`（{url, until}）の URL に置き換える。期限を過ぎたら何もしない＝**自動で元に戻る**（予約投稿・返信ルールの元の文は変えていない）。
   設定は Mac の xbot の DB（URL はコードに書かない）。until＝2026-12-11 00:00（日本時間）。差し替え先はサブ店舗の招待（期限 12/15）。常駐を再起動して反映。
+- **2026-12-09 🤝 VEGA Pro（貸し出し用の自販機ボット）を追加**（オーナー「ほかの人にBOTを貸す可能性も考えて VEGA Pro という自販機BOTを。
+  決済は自分に流れる・ほかのサバの利用者が上乗せできる・代行は既存のものをコピー」。きっかけは X の DM でボット制作の相談が来たこと）。
+  別の Discord ボット（`VEGA_PRO_TOKEN`）を TN SHOP のボットと**同じプロセス・同じイベントループ**で動かす（`discord_free/vegapro.py`・FreeBot を継承。
+  代行の画面・注文・支払い・実行はそのまま共有）。支払いはすべてお店の Kyash / PayPay。提携サーバーは `vegapro_store.py`（データ用フォルダの `vegapro_partners.json`）。
+  **上乗せ**：app.py `_place_order` が、注文に付いたサーバーID（`vp`）から割引をすべて済ませた金額に「%＋円」を足す（0円の注文には足さない・金額はお客さん側から受け取らない）。
+  注文に `vp`・`vp_markup`、台帳の history に `partner`・`markup` 列（取り分の集計 `vegapro_store.earnings`）。提携サーバーの注文の DM（開始・完了・失敗・画像認証）は
+  VEGA Pro が送り、TN SHOP のボットは送らない（`FreeBot.owns_order`。管理者への失敗の通知は TN SHOP 側のまま）。完了は提携サーバーの実績チャンネルに1件ずつ（内容と値段）。
+  コマンド：`/vp-partner`（オーナー）・`/vp-panel`・`/vp-markup`・`/vp-records`・`/vp-status`（提携の持ち主）。トークンが無ければ何も起動しない。
+  手順は `docs/VEGA_PRO.md`。テスト `test_discord_vegapro.py`。
+- **2026-12-09 🤝 VEGA Pro：出金・導入の流れ・管理メニュー**（オーナー「基本料金は俺に流れ、上乗せ分が1000を超えたらその人が出金できる。
+  管理者専用メニューや置いた人の初期設定など細かいところも」）。取り分は**完了した注文で確定**（実行待ち・実行中は確定待ち）、
+  未受け取りが `PAYOUT_MIN`＝1,000円 以上で持ち主が出金を申請 → TN SHOP の通知チャンネル（無ければオーナーの DM）に
+  「✅ 送金済みにする／↩️ 取り消し」（`vpp:` の DynamicItem・TN SHOP のボットに登録）→ オーナーが手で送金して押す（自動送金はしない）。
+  導入：ボットが入ったらあいさつと「🚀 はじめる」→ サーバーの管理者が申し込み → TN SHOP 側の「✅ 承認して設定」（`vpd:`）→
+  カテゴリ「🛒 VEGA Pro」に代行3チャンネル（パネル）・代行実績・持ち主だけの管理チャンネルを自動で作る（`auto_setup`）。
+  持ち主の管理メニュー `AdminPanel`：取り分・出金／上乗せ（3ゲームまとめて）／売上／チャンネル・パネルを直す／受付の停止・再開。
+  オーナー用 `/vegapro`（TN SHOP 側・`install_main`）。`/vp-start` `/vp-menu`、`/vp-partner` に「解除」。テスト25件。
+- **2026-12-09 🤝 VEGA Pro にプロスピ・ボク殺3、売るものの選択、持ち主への知らせ**（オーナー「プロスピや僕殺3も。ほかの人に渡すので管理しやすく・使いやすく」）。
+  商品注文の上乗せ：app.py `_create_product_order` に `_vp_markup`（/run と共通化・`PRODUCT_KEY` psp/psp2→psp・boku）。ボット側は `FreeBot.order_extra`
+  （TN SHOP は空・VEGA Pro はサーバーID）。入金後（paid_new）は VEGA Pro が動いている間は VEGA Pro が受け持つ（`bot._pro_running`）。
+  VEGA Pro の notify・オーナーへの DM・パネルの更新は TN SHOP のボットへ回す（パネルの記録を消さないため）。TN SHOP の DM が届かない人には VEGA Pro から（`dm(fallback)`）。
+  感想は提携サーバーの実績チャンネルへ（X には出さない）。持ち主：「🎮 売るもの」（`set_games`・既定は全部）、管理チャンネルに 💰支払い・✅完了の知らせ、パネルの先頭にお店の名前。テスト43件。
+- **2026-12-09 🤝 VEGA Pro：契約（月額・買い切り）・サーバークーポン・パネルの見た目・お問い合わせ・週報・規約**（オーナー「それぞれ実装して。X のやり取りも見て」）。
+  X のトミヤさんとの会話を最初まで読み、要望「注文の上の見た目を変えたい」「実績に依頼内容と値段」、値段「にゃんこ1,500・ほか各2,000・まとめて8,000程度」を反映。
+  契約 `plan`（free/rent/buy・`set_plan`/`extend`/`contract_ok`・`active()` が契約も見る）、契約料の注文 `/api/vp/fee/order`（type=vp_fee・`_deliver_product` で延長・1回だけ）、
+  取り分から払う、期限3日前と切れたときの DM・切れたら受付停止、月曜朝の週報 DM（`housekeeping`・10分ごと）。
+  サーバークーポン `VP-xxxxxx`（app.py `_place_order` で受け取り・値引きは `vp_markup` から＝取り分がマイナスにもなる・支払い額の50%まで・回数は台帳の内訳から数える）。
+  取り分のマイナスは繰り越し（`earnings.due` を0で止めない）。パネルの見た目（見出し・説明・画像・色の埋め込み・置いたパネルを書きかえ）、📩 お問い合わせ（持ち主へ→TN SHOP に回す）、
+  利用規約の先頭に運営の明記、ボットの名前を「お店の名前｜自販機」。オーナー `/vp-partner` に契約の操作。テスト64件。
+- **2026-12-09 🤝 VEGA Pro：TN SHOP の管理者・持ち主・スタッフの区別、停止・下限・紹介・パネルの自動反映**（オーナー「1以外を実装。ほかサバ管理者と俺の区別も」）。
+  `vegapro_store.role`（owner/partner/staff）と `vegapro.PERMS`（ボタンごとに押せる立場・押せないと立場つきで断る）。スタッフ `set_staff`（10人・管理チャンネルの権限も付け外し）。
+  「👑 TN SHOP 管理者用」：契約を変える（お試し日数つき）・TN SHOP として受付を止める（`suspended`・持ち主は解除不可・`active()` が見る）・上乗せの下限（`floor`・全サーバー共通・`/vegapro-floor`）。
+  紹介コード `REF-` と報酬（紹介されたサーバーの完了した注文の基本料金の5%・180日・`referral_reward`）。パネルの先頭に停止の理由（`stop_reason`）・1分ごとに変わったパネルを書きかえ（`sync_panels`・起動直後は覚えるだけ）。
+  バックアップ：`vegapro_partners.json` は毎日の暗号化バックアップに入っていることを確認（テスト追加）。テスト81件。
+- **2026-12-09 🤝 VEGA Pro：貸し出しの運用機能15件＋TN SHOP の一括パネル設置**（オーナー「すべて実装。一括パネル設置で無いチャンネル・カテゴリは自動で」）。
+  招待リンク（`invite_url`）・注文ごとの明細と CSV（`statement`）・操作の記録（`audit`）・月額の3日の猶予（`GRACE_DAYS`）・取り分から自動更新（`autopay`）・
+  マイナス上限でクーポン停止（`NEG_LIMIT`・app.py `_vp_coupon_off`）・契約料の領収書（`send_receipt`・1回だけ）・一斉お知らせ（`/vegapro-notice`）・
+  基本料金の変更を全サーバーに知らせる（`price_watch`）・返金の依頼（`RefundDoneButton`）・サーバー単位のブロック・1日1回の点検（`daily_check`）・
+  貸し出しの規約への同意（`LEND_TERMS`・`agreed_at`）・解約と最終精算（`request_payout(final=True)`・ボットを外されたら受付停止）・紹介の自作自演は報酬なし。
+  TN SHOP 本体に `/setup-all`（`SETUP_LAYOUT`・無いカテゴリとチャンネルを作ってお客さん向けパネルを置く・あるものはそのまま）。
+  管理メニューは16ボタン（5段）。テスト102件。**まだ本番には入れていない**（push・再起動はオーナーの指示待ち）。再開の手順は docs/VEGA_PRO.md の先頭。
 
 ## 17. 未解決：トークンが1〜2時間で切れる問題（IP対策・判断待ち）
 
