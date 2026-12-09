@@ -2652,7 +2652,7 @@ class FreeBot(discord.Client):
                 log.exception("free: invite touch failed")
         if interaction.type not in (discord.InteractionType.component, discord.InteractionType.modal_submit):
             return
-        if self._handled(interaction):
+        if self._handled(interaction) or interaction.response.is_done():   # 本来の処理がもう返事をしていれば何もしない（2026-12-09）
             return
         try:
             v = discord.ui.View(timeout=None)

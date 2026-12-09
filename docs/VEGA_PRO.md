@@ -4,7 +4,7 @@
 
 ## 🔖 いまの状態と、続きのやり方（2026-12-09 時点）— 再開するときはまずここ
 - **2026-12-09 17:11 に本番へ反映済み**（オーナー「前のセッションの続きから」→ 全テスト成功 → push → 安全再起動）。本店のボットにはチケットの AI 返信と `/setup-all` が入った。
-  VEGA Pro 自体は `VEGA_PRO_TOKEN` が無いので、まだ起動していない。
+  **12/9 17:50 トークンを入れて VEGA Pro が起動（VEGA Pro#4485・提携 0）**。次はサブ店舗で通し確認。
 - **テスト**：`tools/run_tests.sh test_discord_vegapro.py`（125件）・`test_discord_vegasolo.py`・`test_discord_ticket_ai.py`。全体は `tools/run_tests.sh`（`test_discord_free.py` の
   `WebTerminal::test_real_terminal_size_and_ctrl_c` はたまに落ちる時間依存のテスト。単独で回し直すと通る）。
 - **オーナーの作業待ち**：①Developer Portal で「VEGA Pro」のアプリとボットのトークンを作る → TN SHOP で `/vegapro` →「🔑 VEGA Pro のトークンを入れる」（暗証番号＋6桁・自動で再起動）

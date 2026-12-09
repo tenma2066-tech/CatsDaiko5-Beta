@@ -2030,6 +2030,7 @@ python3 mint_paypay_token.py
 - **2026-12-09 17:11 VEGA Pro 一式を反映**（手元だけだったコミット4つ：VEGA Pro＋/setup-all・チケットの AI 返信・一本化モード＋レビュー15件・記録）。全テスト成功→push→安全再起動。VEGA Pro はトークン待ち。
 - **2026-12-09 VEGA Pro の値段を確定**（オーナー「大体でいい」）：買い切りの目安 8,000円（にゃんこ 1,200・ほか各 1,700）・月額の目安 1,500円（`RENT_DEFAULT`）・紹介 5%・180日のまま。
 - **2026-12-09 🔑 VEGA Pro のトークンをスマホから入れる入口**：`/vegapro`（VEGA Pro が動いていないとき）に「🔑 トークンを入れる」→ 入力欄（チャットに残らない）＋暗証番号＋6桁 → 台帳 `vegapro_token_set`（console）→ `vegapro.save_token`：形を確かめ、Discord（/users/@me）で本物のボットか・TN SHOP のボットと取り違えていないかを確かめてから `~/.catsdaiko5.env` の `VEGA_PRO_TOKEN` を置き換え（権限600）→ 安全再起動。トークンは監査ログにも出さない。
+- **2026-12-09 17:50 VEGA Pro 起動**（オーナーがトークンをチャットに貼った → `vegapro.save_token` で確かめて保存 → 安全再起動 → `vegapro: ready as VEGA Pro#4485`）。あわせて `on_interaction` が本来の処理の返事のあとに「古い画面」の案内を重ねて送ろうとして落ちる（InteractionResponded）のを `response.is_done()` で防いだ。
 - **2026-12-09 🤝 VEGA Pro（貸し出し用の自販機ボット）を追加**（オーナー「ほかの人にBOTを貸す可能性も考えて VEGA Pro という自販機BOTを。
   決済は自分に流れる・ほかのサバの利用者が上乗せできる・代行は既存のものをコピー」。きっかけは X の DM でボット制作の相談が来たこと）。
   別の Discord ボット（`VEGA_PRO_TOKEN`）を TN SHOP のボットと**同じプロセス・同じイベントループ**で動かす（`discord_free/vegapro.py`・FreeBot を継承。
