@@ -47,7 +47,7 @@
   - **🐦 X自動化（xbot）**（2026-12-06 に VPS から Mac へ・`discord_free/xbotmac.py`）：X の予約投稿・DM自動返信。常駐はボットが起動・見張る（設定 `xbot_on`）。操作は専用チャンネル「🐦｜x自動化」のパネル。Claude Haiku で DM の返信・ふつうの投稿（`xbot/xbot/ai.py`）。データ `~/catsdaiko-host/xbot/data`・ログ `~/catsdaiko-host/logs/xbot.log`。VPS の xbot は停止済み（戻すなら xbot/deploy/run.txt に `start`）。
   - **🤖 チケットの AI 自動返信**（2026-12-09・12/9 17:11 反映）：チケットを作られたら Haiku がまず答える（`qa.ticket_reply`・`/ticket-ai` でオン／オフ・既定オン）。VEGA Pro の📩お問い合わせにも。
   - **🥤 ソースコード自販機**（2026-12-06・`discord_free/vend.py`）：管理パネル「🥤 自販機」でファイル（Mac の data/vend/ に保存）かリンクを並べ、💻 ソースコードのパネルで買う（注文 type=vend）。
-  - **🤝 VEGA Pro**（2026-12-09・`discord_free/vegapro.py`＋`vegapro_store.py`）：ほかの人のサーバーに貸す代行の自販機ボット（別トークン `VEGA_PRO_TOKEN`・同じプロセスで動く）。代行3種＋プロスピ（新）＋ボク殺3。
+  - **🤝 VEGA Pro**（2026-12-09・`discord_free/vegapro.py`＋`vegapro_store.py`）：ほかの人のサーバーに貸す代行の自販機ボット（トークン `VEGA_PRO_TOKEN`・同じプロセスで動く）。代行3種＋プロスピ（新）＋ボク殺3。**いまの状態・料金プラン（先払い・買い切りはメニューごと）・残りの作業は `docs/VEGA_PRO.md` の先頭**。
     支払いはお店に入り、提携サーバーは料金に上乗せできる（app.py `_place_order` が `vp` から計算）。上乗せの取り分が1,000円以上で持ち主が出金を申請→TN SHOP 側のボタンでオーナーが「送金済み」（送金は手で）。
     導入は「🚀 はじめる」→オーナー承認→チャンネルと持ち主だけの管理メニューを自動で作る。オーナー用は TN SHOP 側の `/vegapro`。提携サーバーの注文の DM は VEGA Pro が送る（`owns_order`）。手順は `docs/VEGA_PRO.md`。
     **一本化モード**（`discord_free/vegasolo.py`・`VEGA_SOLO=1`）：VEGA のボット1つで本店（TN SHOP の全部）と提携サーバーの両方を動かす。**2026-12-09 19:00 から本番は一本化で動いている**（TN SHOP Bot は起動しない・パネル57枚はすべて VEGA が置き直し済み）。戻すときは `~/.catsdaiko5.env` の `VEGA_SOLO` を消して安全再起動（元の env は `~/.catsdaiko5.env.before-solo`）。
