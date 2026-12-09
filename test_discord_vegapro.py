@@ -332,9 +332,31 @@ class Flows(ProBot):
             with self.assertRaises(ValueError, msg=bad):
                 vp.parse_rule(bad)
 
+    def test_auto_approve(self):
+        """2026-12-09：既定は自動承認。申し込んだらすぐ提携になり、チャンネルを作り、オーナーには知らせるだけ（承認ボタンなし）。"""
+        async def go():
+            main, pro, _B, vp = self._bots()
+            VS.store().remove(GID)
+            pro.auto_setup = AsyncMock(return_value="作ったもの：#x")
+            pro.dm = AsyncMock()
+            pro.get_guild = lambda g: SimpleNamespace(id=g)
+            ia = _ia(uid=U1, manage=True)
+            with patch.object(vp, "owner_post", AsyncMock(return_value=True)) as post:
+                await pro.submit_application(ia, "トミヤ店", "よろしく")
+            p = VS.store().get(GID)
+            self.assertEqual((p["owner"], p["name"]), (U1, "トミヤ店"))
+            self.assertIsNone(VS.store().application(GID))                     # 申し込みは残らない
+            self.assertEqual(VS.plan_of(p)["kind"], "free")                       # 無料プランで始まる
+            self.assertIn("自動で承認", post.call_args.args[1])
+            self.assertEqual(len(post.call_args.args), 2)                         # 承認ボタンは付けない
+            pro.auto_setup.assert_awaited()
+            self.assertIn("登録しました", ia.followup.send.call_args.args[0])
+        asyncio.run(go())
+
     def test_apply_and_approve(self):
         async def go():
             main, pro, _B, vp = self._bots()
+            main.settings.set("vp_auto_approve", False)   # 手で承認する流れを試す（既定は自動承認）
             VS.store().remove(GID)
             # 管理者でない人は申し込めない／管理者はフォームが開く
             ia = _ia(uid=U1, manage=False)
@@ -1014,6 +1036,7 @@ class Roles(ProBot):
     def test_referral(self):
         async def go():
             main, pro, _B, vp = self._bots()
+            main.settings.set("vp_auto_approve", False)   # 手で承認する流れを試す（既定は自動承認）
             code = VS.store().ref_code(GID)
             self.assertEqual(VS.store().ref_code(GID), code)                    # 同じコードのまま
             self.assertEqual(VS.store().by_ref_code(code.lower()), str(GID))

@@ -308,6 +308,32 @@ def payout_view(gid, rid: str) -> discord.ui.View:
     return v
 
 
+async def approve_core(pro, gid: str, app_: dict) -> str:
+    """申し込みを承認して設定する（オーナーの ✅ と、自動承認の両方から）。戻り値は設定の結果の文。"""
+    store = vegapro_store.store()
+    store.add(gid, int(app_["applicant"]), app_["name"])
+    ref = str(app_.get("referrer") or "")
+    refp = store.get(ref) if ref else None
+    if refp and int(refp.get("owner") or 0) != int(app_["applicant"]):   # 自分で自分のサーバーを紹介しても報酬は出さない
+        store.set_referrer(gid, ref)   # 紹介した側に、この先の注文から報酬
+    if app_.get("agreed"):
+        store.set_flag(gid, "agreed_at", float(app_.get("at") or time.time()))
+    text = "（VEGA Pro が動いていないため、チャンネルは作れませんでした）"
+    if pro:
+        guild = pro.get_guild(int(gid))
+        text = await pro.auto_setup(guild) if guild else "（ボットがそのサーバーにいません）"
+        await pro.sync_guild(int(gid))
+        await pro.dm(int(app_["applicant"]), f"🎉 **{NAME} の申し込みが承認されました**（{app_['name']}）\n{text}\n"
+                                             "-# まずは管理メニューの「📖 はじめかた」をどうぞ。")
+    return text
+
+
+def auto_approve_on(main) -> bool:
+    """申し込みを自動で承認するか（2026-12-09 オーナー「他の人が入れてもすぐ動くように」・既定オン）。
+    最初は 🆓 無料プラン（上乗せ・取り分なし）なので、承認を待たずに始めても TN SHOP の損にならない。止めるのは設定 vp_auto_approve=False。"""
+    return main.settings.get("vp_auto_approve") is not False
+
+
 async def decide_application(ia: discord.Interaction, gid: str, ok: bool) -> None:
     if ia.user.id not in ia.client.cfg.owners:
         return await ia.response.send_message(B.DENIED, ephemeral=True)
@@ -325,19 +351,7 @@ async def decide_application(ia: discord.Interaction, gid: str, ok: bool) -> Non
             await pro.dm(int(app_["applicant"]), f"🙇 {NAME} の申し込み（{app_['name']}）は、今回は見送りになりました。")
         await _done_buttons(ia, f"❌ 見送りました（{app_['name']}）。")
         return
-    store.add(gid, int(app_["applicant"]), app_["name"])
-    ref = str(app_.get("referrer") or "")
-    refp = store.get(ref) if ref else None
-    if refp and int(refp.get("owner") or 0) != int(app_["applicant"]):   # 自分で自分のサーバーを紹介しても報酬は出さない
-        store.set_referrer(gid, ref)   # 紹介した側に、この先の注文から報酬
-    if app_.get("agreed"):
-        store.set_flag(gid, "agreed_at", float(app_.get("at") or time.time()))
-    text = "（VEGA Pro が動いていないため、チャンネルは作れませんでした）"
-    if pro:
-        guild = pro.get_guild(int(gid))
-        text = await pro.auto_setup(guild) if guild else "（ボットがそのサーバーにいません）"
-        await pro.sync_guild(int(gid))
-        await pro.dm(int(app_["applicant"]), f"🎉 **{NAME} の申し込みが承認されました**（{app_['name']}）\n{text}")
+    text = await approve_core(pro, gid, app_)
     quote = vegapro_store.fee_quote(vegapro_store.KEYS)
     await _done_buttons(ia, f"✅ 承認しました（{app_['name']}）\n{text}\n"
                             f"-# 契約はいま「無料」です。そのサーバーで `/vp-partner` の「契約：月額／買い切り」で決められます（買い切りの目安 {quote:,}円・月額の目安 {vegapro_store.RENT_DEFAULT:,}円）。")
@@ -1085,6 +1099,15 @@ class VegaProBot(B.FreeBot):
             await self.sync_guild(ia.guild_id)
             return await ia.followup.send("✅ 登録しました（お店の管理者なので承認は省きました）。\n" + text, ephemeral=True)
         await ia.response.defer(ephemeral=True, thinking=True)
+        if auto_approve_on(self.main):   # 自動で承認 → すぐにチャンネルとパネルを作る（オーナーには知らせるだけ）
+            app_ = self.partners.application(ia.guild_id) or {"applicant": ia.user.id, "name": shop.strip() or ia.guild.name}
+            self.partners.drop_application(ia.guild_id)
+            text = await approve_core(self, str(ia.guild_id), app_)
+            await owner_post(self.main, f"🆕 **{NAME} に新しいお店**（自動で承認）\nサーバー：{ia.guild.name}（{ia.guild_id}・{ia.guild.member_count or '?'}人）\n"
+                                        f"お店の名前：{shop[:40]}\n申し込んだ人：{ia.user}（{ia.user.id}）\nひとこと：{note[:200] or 'なし'}"
+                                        + (f"\n🤝 紹介：{(self.partners.get(referrer) or {}).get('name') or referrer}" if referrer else "")
+                                        + "\n-# 🆓 無料プランで始まります。止めるときはそのサーバーで「👑 TN SHOP 管理者用」→ 受付を止める。")
+            return await ia.followup.send("✅ 登録しました！\n" + text + "\n-# まずは管理メニューの「📖 はじめかた」をどうぞ。", ephemeral=True)
         sent = await owner_post(
             self.main, f"📝 **{NAME} の申し込み**\nサーバー：{ia.guild.name}（{ia.guild_id}・{ia.guild.member_count or '?'}人）\n"
                        f"お店の名前：{shop[:40]}\n申し込んだ人：{ia.user}（{ia.user.id}）\nひとこと：{note[:200] or 'なし'}"
