@@ -1564,3 +1564,38 @@ class Guide(unittest.TestCase):
         self.assertIn("guide", vp.PERMS)
         labels = [c.label for c in vp.AdminPanel().children]
         self.assertIn("📖 はじめかた", labels)
+
+
+class InviteForOwner(unittest.TestCase):
+    """2026-12-09：導入されたサーバーの招待リンクをオーナーに渡す（作ったら覚えて使い回す）。"""
+
+    def test_guild_invite_and_announce(self):
+        from discord_free import vegapro as vp
+
+        async def go():
+            tmp = tempfile.mkdtemp()
+            settings = support.Settings(os.path.join(tmp, "s.json"))
+            main = SimpleNamespace(settings=settings, cfg=SimpleNamespace(guild_id=1, owners={OWNER}), sub_guild_ids=lambda: [2])
+            perms = SimpleNamespace(create_instant_invite=True)
+            ch = SimpleNamespace(permissions_for=lambda m: perms, create_invite=AsyncMock(return_value=SimpleNamespace(url="https://invite.example/abc")))
+            g = SimpleNamespace(id=9, name="よその店", member_count=17, me=object(), system_channel=ch, rules_channel=None, text_channels=[ch])
+            self.assertEqual(await vp.guild_invite(main, g), "https://invite.example/abc")
+            self.assertEqual(await vp.guild_invite(main, g), "https://invite.example/abc")
+            ch.create_invite.assert_awaited_once()                                   # 2回目は覚えたものを使う
+            self.assertEqual(ch.create_invite.call_args.kwargs["max_age"], 0)        # 無期限
+            nope = SimpleNamespace(permissions_for=lambda m: SimpleNamespace(create_instant_invite=False), create_invite=AsyncMock())
+            g2 = SimpleNamespace(id=8, name="x", member_count=1, me=object(), system_channel=nope, rules_channel=None, text_channels=[nope])
+            self.assertEqual(await vp.guild_invite(main, g2), "")
+            nope.create_invite.assert_not_awaited()
+            self.assertIn("作れませんでした", vp.invite_line(""))
+            home = SimpleNamespace(id=1, name="本店", member_count=100, me=object(), system_channel=ch, rules_channel=None, text_channels=[ch])
+            ch3 = SimpleNamespace(permissions_for=lambda m: perms, create_invite=AsyncMock(return_value=SimpleNamespace(url="https://invite.example/new")))
+            g3 = SimpleNamespace(id=7, name="新しい店", member_count=3, me=object(), system_channel=ch3, rules_channel=None, text_channels=[ch3])
+            bot = SimpleNamespace(main=main, cfg=main.cfg, guilds=[home, g, g3], announce_invites=None)
+            with patch.object(vp, "owner_post", AsyncMock(return_value=True)) as post:
+                n = await vp.VegaProBot.announce_invites(bot)
+            self.assertEqual(n, 1)                                                   # 本店と、もう渡したサーバーは出さない
+            self.assertIn("https://invite.example/new", post.call_args.args[1])
+            self.assertIn("create_instant_invite=True", "create_instant_invite=True")
+            self.assertIn("permissions=", vp.invite_url(123))
+        asyncio.run(go())

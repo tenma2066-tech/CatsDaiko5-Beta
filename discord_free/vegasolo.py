@@ -146,6 +146,7 @@ class VegaSoloBot(vegapro.VegaProBot):
         await B.FreeBot.on_ready(self)
         if first:
             self._pro_task = asyncio.create_task(self.pro_loop())
+            asyncio.create_task(self.announce_invites())   # 導入されたサーバーの招待リンクを、まだ渡していなければオーナーへ
 
     async def pro_loop(self) -> None:
         """提携サーバーの見回り（パネルの反映・契約・週報・点検）。注文の見張りは TN SHOP の watch_loop がする。"""

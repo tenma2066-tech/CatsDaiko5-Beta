@@ -956,8 +956,35 @@ class NoticeModal(discord.ui.Modal, title="提携サーバーへの一斉お知�
 def invite_url(client_id: int) -> str:
     """VEGA Pro を入れる招待リンク（必要な権限を最初から付ける）。URL は discord.py に作らせる。"""
     perms = discord.Permissions(view_channel=True, send_messages=True, embed_links=True, attach_files=True, read_message_history=True,
-                                manage_channels=True, manage_roles=True, change_nickname=True, use_external_emojis=True)
+                                manage_channels=True, manage_roles=True, change_nickname=True, use_external_emojis=True,
+                                create_instant_invite=True)   # 2026-12-09 導入されたサーバーの招待リンクをオーナーに渡すため
     return discord.utils.oauth_url(client_id, permissions=perms, scopes=("bot", "applications.commands"))
+
+
+async def guild_invite(main, guild) -> str:
+    """導入されたサーバーの招待リンク（無期限・何回でも）。一度作ったら覚えて使い回す（設定 vp_invites）。作れなければ ""。
+    2026-12-09 オーナー「導入された鯖の招待リンクを俺に渡すようにして」。"""
+    known = dict(main.settings.get("vp_invites") or {})
+    if known.get(str(guild.id)):
+        return str(known[str(guild.id)])
+    me = getattr(guild, "me", None)
+    chans = [c for c in [getattr(guild, "system_channel", None), getattr(guild, "rules_channel", None),
+                         *(getattr(guild, "text_channels", None) or [])] if c is not None]
+    for ch in chans:
+        try:
+            if me is not None and not ch.permissions_for(me).create_instant_invite:
+                continue
+            inv = await ch.create_invite(max_age=0, max_uses=0, unique=False, reason=f"{NAME}: 運営（TN SHOP）が様子を見るための入口")
+        except (discord.HTTPException, AttributeError):
+            continue
+        known[str(guild.id)] = inv.url
+        main.settings.set("vp_invites", known)
+        return inv.url
+    return ""
+
+
+def invite_line(url: str) -> str:
+    return f"\n🔗 サーバーの招待リンク：{url}" if url else "\n🔗 招待リンクは作れませんでした（ボットに「招待を作成」の権限がありません）。"
 
 
 class VegaProBot(B.FreeBot):
@@ -1028,6 +1055,21 @@ class VegaProBot(B.FreeBot):
             except Exception:  # noqa: BLE001
                 log.exception("vegapro: resume failed")
             self._watch_task = asyncio.create_task(self.watch_loop())
+            asyncio.create_task(self.announce_invites())
+
+    async def announce_invites(self) -> int:
+        """起動時：まだ招待リンクを渡していない、導入されたサーバー（本店・サブ店舗以外）のリンクをまとめてオーナーに送る。"""
+        home = {int(self.cfg.guild_id or 0), *getattr(self.main, "sub_guild_ids", lambda: [])()}
+        known = dict(self.main.settings.get("vp_invites") or {})
+        lines = []
+        for g in self.guilds:
+            if g.id in home or str(g.id) in known:
+                continue
+            url = await guild_invite(self.main, g)
+            lines.append(f"・{g.name}（{g.id}・{g.member_count or '?'}人）" + (f"：{url}" if url else "：（作れませんでした）"))
+        if lines:
+            await owner_post(self.main, f"🔗 **{NAME} が入っているサーバーの招待リンク**\n" + "\n".join(lines))
+        return len(lines)
 
     async def on_guild_join(self, guild):
         """入れてもらったら：あいさつと「🚀 はじめる」を置き、オーナーに知らせる。"""
@@ -1036,8 +1078,9 @@ class VegaProBot(B.FreeBot):
         if not known:
             await self.welcome(guild)
         try:
+            url = await guild_invite(self.main, guild)
             await owner_post(self.main, f"🤝 **{NAME}** がサーバー「{guild.name}」（{guild.id}・{guild.member_count or '?'}人）に入りました。"
-                                        + ("" if known else "管理者が「🚀 はじめる」から申し込むと、ここに承認のボタンが届きます。"))
+                                        + ("" if known else "管理者が「🚀 はじめる」から申し込むと、ここに知らせが届きます。") + invite_line(url))
         except Exception:  # noqa: BLE001
             log.exception("vegapro: join notify failed")
 
@@ -1106,12 +1149,14 @@ class VegaProBot(B.FreeBot):
             await owner_post(self.main, f"🆕 **{NAME} に新しいお店**（自動で承認）\nサーバー：{ia.guild.name}（{ia.guild_id}・{ia.guild.member_count or '?'}人）\n"
                                         f"お店の名前：{shop[:40]}\n申し込んだ人：{ia.user}（{ia.user.id}）\nひとこと：{note[:200] or 'なし'}"
                                         + (f"\n🤝 紹介：{(self.partners.get(referrer) or {}).get('name') or referrer}" if referrer else "")
+                                        + invite_line(await guild_invite(self.main, ia.guild))
                                         + "\n-# 🆓 無料プランで始まります。止めるときはそのサーバーで「👑 TN SHOP 管理者用」→ 受付を止める。")
             return await ia.followup.send("✅ 登録しました！\n" + text + "\n-# まずは管理メニューの「📖 はじめかた」をどうぞ。", ephemeral=True)
         sent = await owner_post(
             self.main, f"📝 **{NAME} の申し込み**\nサーバー：{ia.guild.name}（{ia.guild_id}・{ia.guild.member_count or '?'}人）\n"
                        f"お店の名前：{shop[:40]}\n申し込んだ人：{ia.user}（{ia.user.id}）\nひとこと：{note[:200] or 'なし'}"
-                       + (f"\n🤝 紹介：{(self.partners.get(referrer) or {}).get('name') or referrer}" if referrer else ""),
+                       + (f"\n🤝 紹介：{(self.partners.get(referrer) or {}).get('name') or referrer}" if referrer else "")
+                       + invite_line(await guild_invite(self.main, ia.guild)),
             decide_view(ia.guild_id))
         await ia.followup.send(
             "✅ 申し込みました。お店の確認のあと、**チャンネルとパネルを自動で作り**、DM でお知らせします。" if sent else
