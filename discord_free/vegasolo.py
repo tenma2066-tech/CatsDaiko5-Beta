@@ -35,6 +35,17 @@ def solo_token(cfg_token: str) -> str:
     return vegapro.token() or cfg_token
 
 
+def bot_id_from_token(token: str) -> int:
+    """Discord のボットのトークンの先頭（「.」の前）は、ボットの ID を base64 にしたもの。読めなければ 0。"""
+    import base64
+    head = str(token or "").split(".", 1)[0]
+    try:
+        raw = base64.b64decode(head + "=" * (-len(head) % 4)).decode()
+        return int(raw) if raw.isdigit() else 0
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 class VegaSoloBot(vegapro.VegaProBot):
     """VEGA のボット1つで、本店（TN SHOP のやり方）と提携サーバー（VEGA Pro のやり方）の両方を受け持つ。"""
 
@@ -45,6 +56,12 @@ class VegaSoloBot(vegapro.VegaProBot):
         B.FreeBot.__init__(self, free, cfg, panels, tickets, settings)   # 入れ物は自分のもの（VegaProBot の「借りる」はしない）
         self.main = self
         self.partners = vegapro_store.store()
+        # 2026-12-09：前の TN SHOP のボットは、管理パネルを見てもよいボットにする（外すまで管理チャンネルにいるので、
+        # 入れておかないと「非公開でない」と判定されて管理パネルを置けない）
+        prev = bot_id_from_token(os.environ.get("DISCORD_SHOP_TOKEN") or "")
+        cur = [int(x) for x in settings.get("private_panel_bots") or []]
+        if prev and prev not in cur:
+            settings.set("private_panel_bots", [*cur, prev])
 
     # ---- 本店かどうか
     def is_home(self, guild_id) -> bool:
@@ -162,6 +179,7 @@ class VegaSoloBot(vegapro.VegaProBot):
                     msg = None
                 if msg is not None and msg.author.id == self.user.id:
                     continue
+                self.ensure_private(ch, kind)   # 置けない（非公開でない）なら、古いパネルを消さずに残す（2026-12-09 管理パネルが消えたため）
                 if msg is not None:
                     try:
                         await msg.delete()

@@ -471,6 +471,29 @@ async def _vegapro_token_set(bot, a):
     return f"🔑 VEGA Pro（{name}）のトークンを入れました。安全に再起動して VEGA Pro を動かします（1〜2分）。そのあと `/vegapro` で招待リンクが出ます。"
 
 
+@op("panel_place", "🧩 パネルをチャンネルに置き直す（チャンネルID・種類）", "server", "change",
+    args=(Arg("channel", "チャンネルID", max_len=25), Arg("kind", "パネルの種類（管理パネルは admin）", max_len=30)))
+async def _panel_place(bot, a):
+    # 2026-12-09：一本化で消えた管理用パネルを、起動時の操作から置き直すため。管理用は非公開を確かめてから（ensure_private）。
+    from discord_free import core
+    cid, kind = str(a.get("channel") or "").strip(), str(a.get("kind") or "").strip()
+    if not cid.isdigit() or (kind != "admin" and kind not in core.PANEL_KINDS):
+        raise Fail("チャンネルID（数字）と、パネルの種類を入れてください。")
+    ch = bot.get_channel(int(cid))
+    if ch is None:
+        raise Fail("そのチャンネルが見つかりません。")
+    try:
+        if kind == "admin":
+            n = await bot.tidy_admin(ch)
+            return f"<#{ch.id}> に管理パネルを {n}枚 置きました。"
+        await bot._place(ch, kind)
+    except Exception as exc:  # noqa: BLE001
+        if type(exc).__name__ == "PanelNotPrivate":
+            raise Fail(f"<#{ch.id}> は非公開ではないので置きませんでした。") from None
+        raise
+    return f"<#{ch.id}> に {kind} のパネルを置きました。"
+
+
 @op("refresh_all", "🔄 全パネルを今すぐ最新に", "server", "change")
 async def _refresh_all(bot, a):
     n = await bot.refresh_panels()

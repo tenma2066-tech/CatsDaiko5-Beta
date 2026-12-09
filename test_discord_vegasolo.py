@@ -139,3 +139,43 @@ class Solo(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SoloFixes(unittest.TestCase):
+    """2026-12-09 一本化の実地で見つかったこと：前のボットを許可・置けない管理パネルは消さない・置き直しの操作。"""
+
+    def test_bot_id_from_token(self):
+        import base64
+
+        from discord_free import vegasolo as V
+        tok = base64.b64encode(b"1576465828600356907").decode().rstrip("=") + ".abc.def"
+        self.assertEqual(V.bot_id_from_token(tok), 1576465828600356907)
+        self.assertEqual(V.bot_id_from_token("???"), 0)
+        self.assertEqual(V.bot_id_from_token(""), 0)
+
+    def test_migrate_keeps_private_panel_when_not_private(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, MagicMock
+
+        from discord_free import bot as B
+        from discord_free import vegasolo as V
+        old = MagicMock()
+        old.author.id = 999
+        old.delete = AsyncMock()
+        ch = SimpleNamespace(id=10, name="管理", fetch_message=AsyncMock(return_value=old))
+        panels = MagicMock()
+        panels.entries.return_value = [("10#admin_orders", 10, 77, "admin_orders")]
+
+        def deny(c, k):
+            raise B.PanelNotPrivate("管理", ["だれかが見られる"])
+        bot = SimpleNamespace(panels=panels, get_channel=lambda c: ch, user=SimpleNamespace(id=1),
+                              free=SimpleNamespace(pay_ready=lambda: True), ensure_private=deny, _place=AsyncMock())
+        moved, failed = asyncio.run(V.VegaSoloBot.migrate_panels(bot))
+        self.assertEqual((moved, failed), (0, 1))
+        old.delete.assert_not_called()                 # 古いパネルは消さない
+        panels.drop.assert_not_called()                # 覚えているパネルも消さない
+
+    def test_panel_place_op(self):
+        from discord_free import opsreg
+        self.assertEqual(opsreg.REG["panel_place"].kind, "change")
