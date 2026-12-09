@@ -3941,15 +3941,22 @@ def _vp_coupon_off(vp_id: str, code: str, amount: int) -> tuple[int, str]:
         c = vegapro_store.store().coupon(vp_id, code)
         if not c or float(c.get("until") or 0) < time.time():
             return 0, "このクーポンは使えません（見つからないか、期限が切れています）。"
-        if vegapro_store.coupon_used(paypay_gateway, vp_id, code) >= int(c.get("uses") or 0):
+        with _orders_lock:   # 払う前の注文（未払い・確認中）も数える：1回限りのクーポンを何人も同時に使えないように（期限切れで消えれば戻る）
+            me = _owner()   # 自分の払う前の注文は数えない（選び直し・作り直しで自分を締め出さない）
+            pending = sum(1 for o in _orders.values() if o.get("vp") == vp_id and o.get("state") in ("unpaid", "paying", "hold")
+                          and o.get("owner") != me
+                          and any(code in str(b.get("label", "")) for b in o.get("breakdown") or [] if isinstance(b, dict)))
+        if vegapro_store.coupon_used(paypay_gateway, vp_id, code) + pending >= int(c.get("uses") or 0):
             return 0, "このクーポンは、使える回数を使い切りました。"
-        if vegapro_store.earnings(paypay_gateway, vp_id)["due"] < vegapro_store.NEG_LIMIT:   # 値引きでマイナスが大きくなりすぎた
+        off = int(c.get("yen") or 0) + amount * int(c.get("pct") or 0) // 100
+        off = max(0, min(off, amount * vegapro_store.COUPON_MAX_OFF // 100))
+        e = vegapro_store.earnings(paypay_gateway, vp_id)
+        if e["due"] + e["waiting"] - off < vegapro_store.NEG_LIMIT:   # 値引きでマイナスが大きくなりすぎる（実行待ちの分も数える）
             return 0, "このお店のクーポンは、いまお休み中です。"
     except Exception:  # noqa: BLE001
         _log_orders.exception("vegapro coupon failed")
         return 0, "クーポンを確かめられませんでした。少し待ってからお試しください。"
-    off = int(c.get("yen") or 0) + amount * int(c.get("pct") or 0) // 100
-    return max(0, min(off, amount * vegapro_store.COUPON_MAX_OFF // 100)), ""
+    return off, ""
 
 
 _PERIOD_BUSY = ("paying", "starting", "started")   # 期間チケットの注文が「進行中」とみなす状態（失敗して止まったままの注文では塞がない）

@@ -209,7 +209,9 @@ class ProBot(unittest.TestCase):
             r_vp, r_shop = {"vp": str(GID)}, {"vp": ""}
             self.assertIsNone(pro.pending_review(U1))   # 感想の関門は TN SHOP だけ
             self.assertTrue(pro.owns_order(r_vp) and not pro.owns_order(r_shop))
-            self.assertTrue(main.owns_order(r_shop) and not main.owns_order(r_vp))
+            with patch.object(B, "_pro_running", return_value=True):
+                self.assertTrue(main.owns_order(r_shop) and not main.owns_order(r_vp))
+            self.assertTrue(main.owns_order(r_vp))                      # VEGA Pro が止まっている間は TN SHOP が受け持つ（知らせを落とさない）
             self.assertTrue(pro.is_partner_admin(GID, PARTNER) and pro.is_partner_admin(GID, OWNER))
             self.assertFalse(pro.is_partner_admin(GID, U1) or pro.is_partner_admin(OTHER, PARTNER))
         asyncio.run(go())
@@ -220,7 +222,9 @@ class ProBot(unittest.TestCase):
             main.dm = AsyncMock()
             main.give_customer_role = AsyncMock()
             main.notify = AsyncMock()
-            await main.on_order_change("done", {"order": "o1", "user": str(U1), "vp": str(GID), "summary": "x"})
+            from discord_free import bot as B2
+            with patch.object(B2, "_pro_running", return_value=True):
+                await main.on_order_change("done", {"order": "o1", "user": str(U1), "vp": str(GID), "summary": "x"})
             main.dm.assert_not_called()
             await main.on_order_change("done", {"order": "o2", "user": str(U1), "vp": "", "summary": "x"})
             main.dm.assert_called_once()
@@ -1223,7 +1227,7 @@ class LendingBot(ProBot):
             vp.install_main(main)
             self.assertTrue({"vegapro", "vegapro-notice", "vegapro-floor"} <= {c.name for c in main.tree.get_commands()})
             code = VS.store().ref_code(GID)
-            VS.store().apply(OTHER, "自作自演", PARTNER, f"［紹介 {GID}］［規約に同意］")   # 紹介した側と同じ人
+            VS.store().apply(OTHER, "自作自演", PARTNER, "［紹介 123456789012345678］", referrer=str(GID), agreed=True)   # 紹介した側と同じ人
             await vp.decide_application(_ia(uid=OWNER, client=main), str(OTHER), True)
             p = VS.store().get(OTHER)
             self.assertIsNone(p.get("referrer"))                               # 自分の紹介は報酬なし
@@ -1287,11 +1291,140 @@ class InquiryAI(ProBot):
             ia = _ia(uid=U1)
             with patch.object(vp.qa, "ticket_reply", return_value="x") as tr:
                 await pro.inquiry(ia, "値段は？")
+            self.assertIn("1分に1回", ia.response.send_message.call_args.args[0])   # 連投よけ
+            pro._inq_at.clear()
+            n = len(ch.send.call_args_list)
+            ia = _ia(uid=U1)
+            with patch.object(vp.qa, "ticket_reply", return_value="x") as tr:
+                await pro.inquiry(ia, "値段は？")
+            self.assertEqual(len(ch.send.call_args_list), n + 1)                    # 届くが、AI は答えない（オフ）
             tr.assert_not_called()
+            # DM の「この注文について相談」→ 注文のサーバーのお問い合わせへ（本人の注文だけ）
+            pro._inq_at.clear()
+            pro.free.order = lambda oid: {"order": oid, "user": str(U1), "vp": str(GID)}
+            ia = _ia(guild_id=None, uid=U1)
+            await pro.ticket_begin(ia, "order123456")
+            modal = ia.response.send_modal.call_args.args[0]
+            self.assertEqual((modal.gid, modal.order_id), (str(GID), "order123456"))
+            ia = _ia(guild_id=None, uid=PARTNER)
+            await pro.ticket_begin(ia, "order123456")
+            self.assertEqual(ia.response.send_modal.call_args.args[0].gid, "")       # 他人の注文では行き先を出さない
+            ia = _ia(guild_id=None, uid=U1)
+            await pro.inquiry(ia, "まだですか", str(GID), "order123456")
+            self.assertIn("注文 order123", ch.send.call_args_list[-1].args[0])
             ia = _ia(uid=U1)
             VS.store().set_staff(GID, [U1])
             await pro.admin_action(ia, "ai")
             self.assertIn("⛔", ia.response.send_message.call_args.args[0])    # スタッフは切りかえられない
+        asyncio.run(go())
+
+
+class ReviewFixes(OrderMarkup):
+    """コードレビューで見つかったお金まわりの穴（2026-12-09）。"""
+
+    def test_remove_and_readd_keeps_paid_out(self):
+        st = VS.store()
+        st.record_payout(GID, 10000)
+        st.remove(GID)
+        st.add(GID, PARTNER, "P")
+        self.assertEqual(st.get(GID)["paid_out"], 10000)                    # 解除→再登録で、渡した分をもう一度出金できない
+
+    def test_single_use_coupon_counts_pending_orders(self):
+        code = VS.store().create_coupon(GID, yen=10, uses=1)
+        a, b = A.app.test_client(), A.app.test_client()
+        r1 = a.post("/run", json={"chars": "1-5", "items": ["XP"], "vp": str(GID), "coupon": code}, environ_base={"REMOTE_ADDR": "discord:1"})
+        self.assertEqual(r1.status_code, 200, r1.get_json())
+        r2 = b.post("/run", json={"chars": "1-5", "items": ["XP"], "vp": str(GID), "coupon": code}, environ_base={"REMOTE_ADDR": "discord:2"})
+        self.assertEqual(r2.status_code, 400, r2.get_json())                 # 別の人は、払う前の注文があるうちは使えない
+        r3 = a.post("/run", json={"items": ["XP"], "vp": str(GID), "coupon": code}, environ_base={"REMOTE_ADDR": "discord:1"})
+        self.assertEqual(r3.status_code, 200, r3.get_json())                  # 本人の選び直しは通る
+
+    def test_negative_limit_counts_waiting(self):
+        VS.store().set_markup(GID, "nyanko", 0, 0)
+        code = VS.store().create_coupon(GID, pct=50, uses=1000)
+        n = 0
+        for i in range(60):                                                    # 275円 の半額 137円引き ×n → −3,000円で止まる
+            c = A.app.test_client()
+            r = c.post("/run", json={"chars": "1-5", "items": ["XP"], "vp": str(GID), "coupon": code}, environ_base={"REMOTE_ADDR": f"discord:{i}"})
+            if r.status_code != 200:
+                self.assertIn("お休み中", r.get_json()["error"])
+                break
+            A._orders[r.get_json()["order"]]["state"] = "paid"               # 払ったが、まだ完了していない
+            G.history_upsert(A._history_rows())
+            n += 1
+        self.assertLess(n, 30)
+        e = VS.earnings(G, GID)
+        self.assertGreaterEqual(e["due"] + e["waiting"], VS.NEG_LIMIT - 137)
+
+    def test_extend_clears_expired_flag_and_application_fields(self):
+        st = VS.store()
+        st.set_plan(GID, "rent", 100)
+        st.mark(GID, "expired_told", 1)
+        st.extend(GID, 30)
+        self.assertNotIn("expired_told", st.get(GID)["plan"])
+        a = st.apply(OTHER, "店", U1, "x" * 300, referrer=str(GID), agreed=True)
+        self.assertEqual((a["referrer"], a["agreed"], len(a["note"])), (str(GID), True, 200))   # 長いひとことでも紹介・同意が消えない
+        st.set_active(GID, False)
+        st.set_flag(GID, "closing", 1)
+        st.set_active(GID, True)
+        self.assertNotIn("closing", st.get(GID))
+
+
+class ReviewFixesBot(ProBot):
+    def test_double_fee_and_bought(self):
+        async def go():
+            _main, pro, _B, vp = self._bots()
+            pro.dm = AsyncMock(return_value=True)
+            VS.store().set_plan(GID, "buy", 1000)
+            due = {"v": 1500}
+
+            def earn(_G, gid):
+                return {"due": due["v"] - int(VS.store().get(gid)["paid_out"]), "request": None}
+            with patch.object(VS, "earnings", side_effect=earn), patch.object(vp, "owner_post", AsyncMock(return_value=True)):
+                a, b = _ia(), _ia()
+                await asyncio.gather(pro.pay_fee_from_earnings(a), pro.pay_fee_from_earnings(b))   # 二度押し
+            self.assertEqual(VS.store().get(GID)["paid_out"], 1000)           # 1回だけ引く
+            texts = [x.response.send_message.call_args.args[0] for x in (a, b)]
+            self.assertEqual(sum("取り分から払いました" in t for t in texts), 1)
+            self.assertEqual(sum("いま払う契約料はありません" in t for t in texts), 1)
+        asyncio.run(go())
+
+    def test_payout_button_defers_and_existing_partner_guard(self):
+        async def go():
+            main, pro, _B, vp = self._bots()
+            req = VS.store().request_payout(GID, 1000, "pp", PARTNER)
+            ia = _ia(uid=OWNER, client=main)
+            ia.message = None
+            await vp.decide_payout(ia, str(GID), req["id"], True)
+            ia.response.defer.assert_awaited_once()                             # 先に返事（「失敗」にならない）
+            self.assertEqual(VS.store().get(GID)["paid_out"], 1000)
+            ia = _ia(uid=U1, manage=True)                                       # 登録済みのサーバーに、開いたままのフォームから送る
+            await pro.submit_application(ia, "のっとり", "")
+            self.assertIn("もう登録されています", ia.response.send_message.call_args.args[0])
+            self.assertEqual(VS.store().get(GID)["owner"], PARTNER)
+            VS.store().apply(GID, "のっとり", U1)
+            ia = _ia(uid=OWNER, client=main)
+            ia.message = None
+            await vp.decide_application(ia, str(GID), True)
+            self.assertEqual(VS.store().get(GID)["owner"], PARTNER)             # 承認しても持ち主は変わらない
+        asyncio.run(go())
+
+    def test_dm_retry_uses_order_server_and_panel_stop_with_look(self):
+        async def go():
+            _main, pro, B, vp = self._bots()
+            pro.free.recent_orders = lambda uid, n: [{"vp": str(GID)}]
+            dm = _ia(guild_id=None, uid=U1)
+            self.assertEqual(pro.ctx_gid(dm), str(GID))
+            self.assertFalse(await pro._refuse(dm, "nyanko"))                    # DM の「直して注文し直す」が通る
+            self.assertEqual(pro.order_extra(dm), {"vp": str(GID)})
+            pro.free.recent_orders = lambda uid, n: [{"vp": ""}]
+            dm = _ia(guild_id=None, uid=U1)
+            self.assertTrue(await pro._refuse(dm, "nyanko"))
+            VS.store().set_look(GID, "nyanko", "見出し", "説明", "", None)
+            VS.store().set_active(GID, False)
+            content, embed, _v = vp.panel_message("nyanko", True, VS.store().get(GID))
+            self.assertIn("受付を停止", content)                                 # 見た目を変えたパネルにも停止が出る
+            self.assertEqual(embed.description, "説明")
         asyncio.run(go())
 
 

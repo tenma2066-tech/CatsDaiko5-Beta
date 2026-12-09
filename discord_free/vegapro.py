@@ -20,7 +20,6 @@ import dataclasses
 import io
 import logging
 import os
-import re
 import time
 import unicodedata
 
@@ -172,18 +171,18 @@ def panel_message(key: str, pay: bool, p: dict) -> tuple[str, discord.Embed | No
     """置くパネル：持ち主が見た目を決めていれば埋め込み（見出し・説明・画像・色）、無ければいつもの文。"""
     text, view = panel_for(key, pay, p.get("name") or "")
     stop = stop_reason(key, p)
-    if stop:   # 受付を止めているあいだは、パネルの先頭に大きく出す（押しても注文には進まない）
-        text = f"# ⏸ ただいま受付を停止しています\n-# {stop}\n" + text
+    head = f"# ⏸ ただいま受付を停止しています\n-# {stop}\n" if stop else ""   # 止めているあいだは先頭に大きく出す（見た目を変えたパネルにも）
     look = (p.get("looks") or {}).get(key) or {}
     if not any(look.get(k) for k in ("title", "desc", "image")) and look.get("color") is None:
-        return text, None, view
+        return head + text, None, view
+    body = text.split("\n", 1)[-1] if p.get("name") else text   # お店の名前の行は content に出すので、説明からは外す
     e = discord.Embed(title=(look.get("title") or LABELS[key] + " 代行")[:256],
-                      description=(look.get("desc") or text.split("\n", 1)[-1])[:4000],
+                      description=(look.get("desc") or body)[:4000],
                       color=int(look["color"]) if look.get("color") is not None else 0x5865F2)
     if look.get("image"):
         e.set_image(url=look["image"])
     e.set_footer(text="値段は基本料金です。このサーバーの手数料を足した合計は、確認の画面で出ます。")
-    return (f"### 🛒 {p['name']}" if p.get("name") else ""), e, view
+    return head + (f"### 🛒 {p['name']}" if p.get("name") else ""), e, view
 
 
 def stop_reason(key: str, p: dict) -> str:
@@ -314,17 +313,19 @@ async def decide_application(ia: discord.Interaction, gid: str, ok: bool) -> Non
     await ia.response.defer(ephemeral=True, thinking=True)
     pro = CURRENT.get("pro")
     store.drop_application(gid)
+    if ok and store.get(gid):   # もう登録されている（別の経路で登録済み）→ 持ち主を入れかえない
+        return await _done_buttons(ia, "このサーバーは、もう登録されています（申し込みは片づけました）。")
     if not ok:
         if pro:
             await pro.dm(int(app_["applicant"]), f"🙇 {NAME} の申し込み（{app_['name']}）は、今回は見送りになりました。")
         await _done_buttons(ia, f"❌ 見送りました（{app_['name']}）。")
         return
     store.add(gid, int(app_["applicant"]), app_["name"])
-    m = re.search(r"［紹介 ([0-9]{15,22})］", str(app_.get("note") or ""))
-    refp = store.get(m.group(1)) if m else None
+    ref = str(app_.get("referrer") or "")
+    refp = store.get(ref) if ref else None
     if refp and int(refp.get("owner") or 0) != int(app_["applicant"]):   # 自分で自分のサーバーを紹介しても報酬は出さない
-        store.set_referrer(gid, m.group(1))   # 紹介した側に、この先の注文から報酬
-    if "［規約に同意］" in str(app_.get("note") or ""):
+        store.set_referrer(gid, ref)   # 紹介した側に、この先の注文から報酬
+    if app_.get("agreed"):
         store.set_flag(gid, "agreed_at", float(app_.get("at") or time.time()))
     text = "（VEGA Pro が動いていないため、チャンネルは作れませんでした）"
     if pro:
@@ -340,11 +341,12 @@ async def decide_application(ia: discord.Interaction, gid: str, ok: bool) -> Non
 async def decide_payout(ia: discord.Interaction, gid: str, rid: str, ok: bool) -> None:
     if ia.user.id not in ia.client.cfg.owners:
         return await ia.response.send_message(B.DENIED, ephemeral=True)
+    await ia.response.defer(ephemeral=True, thinking=True)
     req = vegapro_store.store().settle_payout(gid, rid, ok)
     if req:
         vegapro_store.store().audit(gid, ia.user.id, "owner", "payout", f"{'送金済み' if ok else '取り消し'} {int(req['yen']):,}円")
     if not req:
-        return await ia.response.send_message("この申請は、もう処理済みです。", ephemeral=True)
+        return await ia.followup.send("この申請は、もう処理済みです。", ephemeral=True)
     p = vegapro_store.store().get(gid) or {}
     pro = CURRENT.get("pro")
     if pro:
@@ -601,8 +603,12 @@ class InquiryPanel(discord.ui.View):
 class InquiryModal(discord.ui.Modal, title="お問い合わせ"):
     body = discord.ui.TextInput(label="内容（引継ぎコード・パスワードは書かないでください）", style=discord.TextStyle.paragraph, max_length=800)
 
+    def __init__(self, gid: str = "", order_id: str = ""):
+        super().__init__()
+        self.gid, self.order_id = gid, order_id   # DM から開いたとき：どのサーバーの注文か
+
     async def on_submit(self, ia: discord.Interaction):
-        await ia.client.inquiry(ia, str(self.body.value))
+        await ia.client.inquiry(ia, str(self.body.value), self.gid, self.order_id)
 
 
 class ForwardButton(discord.ui.DynamicItem[discord.ui.Button], template=r"vpf:(?P<g>[0-9]{15,22})"):
@@ -902,16 +908,9 @@ class VegaProBot(B.FreeBot):
         self.add_view(B.Psp2Panel())          # ⚾ プロスピ（新エンジン）
         self.add_view(B.BokuPanel())          # 👹 ボク殺3
         self.add_view(InquiryPanel())         # 📩 お問い合わせ
-        self.add_dynamic_items(B.ReviewButton, B.RetryButton, B.FixButton, ApplyButton, ForwardButton)
+        self.add_dynamic_items(B.ReviewButton, B.RetryButton, B.FixButton, B.OrderTicketButton, ApplyButton, ForwardButton)
         self._commands()
-        await self.tree.sync()
-        for gid in list(self.partners.all()):   # 提携サーバーにはすぐ出す（グローバルは反映に時間がかかる）
-            try:
-                g = discord.Object(id=int(gid))
-                self.tree.copy_global_to(guild=g)
-                await self.tree.sync(guild=g)
-            except (discord.HTTPException, ValueError):
-                log.warning("vegapro: command sync failed (%s)", gid)
+        await self.tree.sync()   # 全サーバー共通で出す（サーバーごとにも写すと、同じコマンドが2つずつ見える）
 
     async def on_ready(self):
         log.warning("vegapro: ready as %s（提携 %d）", self.user, len(self.partners.all()))
@@ -981,8 +980,10 @@ class VegaProBot(B.FreeBot):
         referrer = self.partners.by_ref_code(ref) if ref.strip() else None
         if ref.strip() and not referrer:
             return await ia.response.send_message("⚠️ その紹介コードは見つかりませんでした。確かめてもう一度お試しください（空欄でも申し込めます）。", ephemeral=True)
-        await asyncio.to_thread(self.partners.apply, ia.guild_id, shop.strip() or ia.guild.name, ia.user.id,
-                                note + (f"［紹介 {referrer}］" if referrer else "") + "［規約に同意］")
+        if self.partners.get(ia.guild_id):   # 開いたままのフォームから、登録のあとに送られた → 持ち主を入れかえない
+            return await ia.response.send_message("このサーバーは、もう登録されています。", ephemeral=True)
+        await asyncio.to_thread(self.partners.apply, ia.guild_id, shop.strip() or ia.guild.name, ia.user.id, note,
+                                referrer or "", True)
         if ia.user.id in self.cfg.owners:   # オーナー自身が自分で入れたサーバー：そのまま承認して設定
             await ia.response.defer(ephemeral=True, thinking=True)
             self.partners.drop_application(ia.guild_id)
@@ -990,22 +991,18 @@ class VegaProBot(B.FreeBot):
             text = await self.auto_setup(ia.guild)
             await self.sync_guild(ia.guild_id)
             return await ia.followup.send("✅ 登録しました（お店の管理者なので承認は省きました）。\n" + text, ephemeral=True)
+        await ia.response.defer(ephemeral=True, thinking=True)
         sent = await owner_post(
             self.main, f"📝 **{NAME} の申し込み**\nサーバー：{ia.guild.name}（{ia.guild_id}・{ia.guild.member_count or '?'}人）\n"
                        f"お店の名前：{shop[:40]}\n申し込んだ人：{ia.user}（{ia.user.id}）\nひとこと：{note[:200] or 'なし'}"
                        + (f"\n🤝 紹介：{(self.partners.get(referrer) or {}).get('name') or referrer}" if referrer else ""),
             decide_view(ia.guild_id))
-        await ia.response.send_message(
+        await ia.followup.send(
             "✅ 申し込みました。お店の確認のあと、**チャンネルとパネルを自動で作り**、DM でお知らせします。" if sent else
             "⚠️ 申し込みは受け付けましたが、お店に届けられませんでした。少し待ってから、もう一度お試しください。", ephemeral=True)
 
     async def sync_guild(self, gid: int) -> None:
-        try:
-            g = discord.Object(id=int(gid))
-            self.tree.copy_global_to(guild=g)
-            await self.tree.sync(guild=g)
-        except (discord.HTTPException, ValueError):
-            log.warning("vegapro: guild sync failed (%s)", gid)
+        return None   # コマンドは全サーバー共通で出している（サーバーごとに写すと二重に見える）
 
     async def auto_setup(self, guild) -> str:
         """カテゴリ・ゲームごとのパネル・実績・管理用（持ち主だけ）のチャンネルを作る（あるものは使い直す）。戻り値は結果の文。"""
@@ -1026,6 +1023,7 @@ class VegaProBot(B.FreeBot):
             cat = guild.get_channel(int(st.get("category") or 0))
             if not isinstance(cat, discord.CategoryChannel):
                 cat = await guild.create_category(CATEGORY, reason=f"{NAME}: 初期設定")
+                self.partners.set_setup(guild.id, category=cat.id)   # 作るたびに覚える（途中で失敗しても、やり直しで重複して作らない）
                 made.append(CATEGORY)
             chans = dict(st.get("channels") or {})
             pay = await asyncio.to_thread(self.free.pay_ready)
@@ -1035,8 +1033,9 @@ class VegaProBot(B.FreeBot):
                     kept.append(ch.mention)
                     continue
                 ch = await guild.create_text_channel(GAME_CH[g], category=cat, overwrites=ro, reason=f"{NAME}: 代行のパネル")
-                await self.send_panel(ch, g, pay, p, guild.id)
                 chans[g] = ch.id
+                self.partners.set_setup(guild.id, channels=dict(chans))
+                await self.send_panel(ch, g, pay, p, guild.id)
                 made.append(ch.mention)
             rec = guild.get_channel(int(p.get("records_channel") or 0))
             if not isinstance(rec, discord.TextChannel):
@@ -1046,12 +1045,14 @@ class VegaProBot(B.FreeBot):
             inq = guild.get_channel(int(st.get("inquiry_channel") or 0))
             if not isinstance(inq, discord.TextChannel):
                 inq = await guild.create_text_channel(INQUIRY_CH, category=cat, overwrites=ro, reason=f"{NAME}: お問い合わせ")
+                self.partners.set_setup(guild.id, inquiry_channel=inq.id)
                 await inq.send("## 📩 お問い合わせ\nご注文・お支払い・進み具合で困ったときは、下のボタンからどうぞ（あなたにしか見えないフォームです）。",
                                view=InquiryPanel())
                 made.append(inq.mention)
             adm = guild.get_channel(int(st.get("admin_channel") or 0))
             if not isinstance(adm, discord.TextChannel):
                 adm = await guild.create_text_channel(ADMIN_CH, category=cat, overwrites=private, reason=f"{NAME}: 持ち主の管理メニュー")
+                self.partners.set_setup(guild.id, admin_channel=adm.id)
                 await self.post_admin_panel(adm, guild.id)
                 made.append(adm.mention)
             self.partners.set_setup(guild.id, category=cat.id, admin_channel=adm.id, inquiry_channel=inq.id, channels=chans)
@@ -1208,13 +1209,17 @@ class VegaProBot(B.FreeBot):
         if not self.is_partner_admin(ia.guild_id, ia.user.id):
             return await ia.response.send_message(DENIED, ephemeral=True)
         G = self.free.A.paypay_gateway
-        p = self.partners.get(ia.guild_id) or {}
-        pl = vegapro_store.plan_of(p)
-        earn = await asyncio.to_thread(vegapro_store.earnings, G, ia.guild_id)
-        if pl["fee"] <= 0 or earn["due"] < pl["fee"] or earn["request"]:
-            return await ia.response.send_message("取り分が足りないか、出金の申請中です。", ephemeral=True)
-        await asyncio.to_thread(self.partners.record_payout, ia.guild_id, pl["fee"], "契約料に充当")
-        new = await asyncio.to_thread(self.partners.extend, ia.guild_id, vegapro_store.RENT_DAYS, "取り分から")
+        self._fee_lock = getattr(self, "_fee_lock", None) or asyncio.Lock()
+        async with self._fee_lock:   # 確かめる〜引く〜延ばす を1つずつ（二度押しで2回引かない）
+            p = self.partners.get(ia.guild_id) or {}
+            pl = vegapro_store.plan_of(p)
+            if pl["kind"] not in ("rent", "buy") or (pl["kind"] == "buy" and pl["bought"]):
+                return await ia.response.send_message("いま払う契約料はありません。", ephemeral=True)
+            earn = await asyncio.to_thread(vegapro_store.earnings, G, ia.guild_id)
+            if pl["fee"] <= 0 or earn["due"] < pl["fee"] or earn["request"]:
+                return await ia.response.send_message("取り分が足りないか、出金の申請中です。", ephemeral=True)
+            await asyncio.to_thread(self.partners.record_payout, ia.guild_id, pl["fee"], "契約料に充当")
+            new = await asyncio.to_thread(self.partners.extend, ia.guild_id, vegapro_store.RENT_DAYS, "取り分から")
         self.audit(ia, "fee", f"取り分から {pl['fee']:,}円")
         await ia.response.send_message("✅ 取り分から払いました。\n" + vegapro_store.contract_text({**p, "plan": new}), ephemeral=True)
         await self.send_receipt(ia.guild_id, pl["fee"], "取り分から", f"earn{int(time.time())}")
@@ -1289,13 +1294,31 @@ class VegaProBot(B.FreeBot):
             pass
 
     # ---- お問い合わせ
-    async def inquiry(self, ia: discord.Interaction, body: str) -> None:
-        p = self.partners.get(ia.guild_id) if ia.guild_id else None
+    async def ticket_begin(self, interaction: discord.Interaction, order_id: str = ""):
+        """提携サーバーにチケットは作らない：「この注文について相談」などは、そのサーバーのお問い合わせへ（DM からは注文のサーバーへ）。"""
+        gid = str(interaction.guild_id or "")
+        if not gid and order_id:
+            o = self.free.order(order_id)
+            if o and o.get("user") and int(o["user"]) == interaction.user.id:   # 本人の注文のときだけ
+                gid = str(o.get("vp") or "")
+        await interaction.response.send_modal(InquiryModal(gid, order_id))
+
+    async def inquiry(self, ia: discord.Interaction, body: str, gid: str = "", order_id: str = "") -> None:
+        gid = str(ia.guild_id or gid or "")
+        p = self.partners.get(gid) if gid else None
         cid = int(((p or {}).get("setup") or {}).get("admin_channel") or 0)
         if not cid:
             return await ia.response.send_message("いまはお問い合わせを受け付けていません。", ephemeral=True)
+        self._inq_at = getattr(self, "_inq_at", {})
+        if time.time() - self._inq_at.get(ia.user.id, 0) < 60:   # 連投よけ（AI の費用・管理チャンネルが埋まるのを防ぐ）
+            return await ia.response.send_message("お問い合わせは1分に1回までです。少し待ってからお試しください。", ephemeral=True)
+        self._inq_at[ia.user.id] = time.time()
+        if len(self._inq_at) > 2000:
+            self._inq_at = dict(list(self._inq_at.items())[-500:])
+        if order_id:
+            body = f"（注文 {order_id[:8]} について）\n{body}"
         v = discord.ui.View(timeout=None)
-        v.add_item(ForwardButton(str(ia.guild_id)))
+        v.add_item(ForwardButton(gid))
         try:
             ch = self.get_channel(cid) or await self.fetch_channel(cid)
             await ch.send(f"📩 **お問い合わせ**：{ia.user.mention}（{ia.user}）\n>>> {body[:800]}", view=v,
@@ -1321,13 +1344,14 @@ class VegaProBot(B.FreeBot):
             return await ia.response.send_message(denied_text("repair", role), ephemeral=True)
         p = self.partners.get(gid) or {}
         text = (ia.message.content if ia.message else "")[:1500]
+        await ia.response.defer(ephemeral=True, thinking=True)   # お店への知らせに時間がかかっても「失敗」にしない
         ok = await owner_post(self.main, f"📩 **{NAME}（{p.get('name') or gid}）から回ってきたお問い合わせ**\n{text}")
         if ok and ia.message:
             try:
                 await ia.message.edit(content=text + "\n-# 🔁 TN SHOP に回しました。", view=None)
             except discord.HTTPException:
                 pass
-        await ia.response.send_message("🔁 TN SHOP に回しました。" if ok else "⚠️ 回せませんでした。", ephemeral=True)
+        await ia.followup.send("🔁 TN SHOP に回しました。" if ok else "⚠️ 回せませんでした。", ephemeral=True)
 
     async def show_terms(self, interaction: discord.Interaction):
         """利用規約：先頭に「このサーバーでは TN SHOP が代行する」ことを書き足す。"""
@@ -1356,11 +1380,17 @@ class VegaProBot(B.FreeBot):
                 if pl["kind"] == "rent" and pl["until"] > 0:
                     left = pl["until"] - now
                     if p.get("autopay") and 0 < left <= 86400 and pl["fee"] > 0:   # 自動更新：期限の前日に取り分から
-                        earn = await asyncio.to_thread(vegapro_store.earnings, G, gid)
-                        if earn["due"] >= pl["fee"] and not earn["request"]:
-                            self.partners.record_payout(gid, pl["fee"], "契約料に充当（自動更新）")
-                            self.partners.extend(gid, vegapro_store.RENT_DAYS, "自動更新")
-                            self.partners.audit(gid, 0, "", "fee", f"自動更新 {pl['fee']:,}円")
+                        self._fee_lock = getattr(self, "_fee_lock", None) or asyncio.Lock()
+                        paid = False
+                        async with self._fee_lock:   # ボタンの「取り分から払う」と同時に引かない
+                            cur = vegapro_store.plan_of(self.partners.get(gid))
+                            earn = await asyncio.to_thread(vegapro_store.earnings, G, gid)
+                            if cur["until"] == pl["until"] and earn["due"] >= pl["fee"] and not earn["request"]:
+                                self.partners.record_payout(gid, pl["fee"], "契約料に充当（自動更新）")
+                                self.partners.extend(gid, vegapro_store.RENT_DAYS, "自動更新")
+                                self.partners.audit(gid, 0, "", "fee", f"自動更新 {pl['fee']:,}円")
+                                paid = True
+                        if paid:
                             await self.send_receipt(gid, pl["fee"], "取り分から自動更新", f"auto{gid}{int(pl['until'])}")
                             continue
                     if 0 < left <= vegapro_store.REMIND_DAYS * 86400 and not (p.get("plan") or {}).get("reminded"):
@@ -1503,12 +1533,13 @@ class VegaProBot(B.FreeBot):
         v = discord.ui.View(timeout=None)
         v.add_item(RefundDoneButton("ok", str(ia.guild_id), order_id))
         v.add_item(RefundDoneButton("no", str(ia.guild_id), order_id))
+        await ia.response.defer(ephemeral=True, thinking=True)   # お店への知らせに時間がかかっても「失敗」にしない
         sent = await owner_post(self.main, f"↩️ **{NAME} 返金の依頼**：{p.get('name') or ia.guild_id}（{vegapro_store.ROLES.get(role)} {ia.user}）\n"
                                            f"注文 `{order_id}`：{str(o.get('summary') or '')[:80]}・{int(o.get('amount') or 0):,}円"
                                            f"（取り分 {int(o.get('vp_markup') or 0):+,}円）\n理由：{why[:400]}\n"
                                            "-# 返金は管理パネル「🧾 注文・売上」から。終わったら下のボタンで持ち主に知らせます。", v)
         self.audit(ia, "refund", f"{order_id[:8]} {why[:60]}")
-        await ia.response.send_message("✅ TN SHOP に返金の依頼を送りました。結果は DM でお知らせします。" if sent else "⚠️ 送れませんでした。", ephemeral=True)
+        await ia.followup.send("✅ TN SHOP に返金の依頼を送りました。結果は DM でお知らせします。" if sent else "⚠️ 送れませんでした。", ephemeral=True)
 
     async def save_block(self, ia: discord.Interaction, uids: list, on: bool) -> None:
         role = self.role(ia.guild_id, ia.user.id)
@@ -1519,11 +1550,12 @@ class VegaProBot(B.FreeBot):
                 continue   # TN SHOP の管理者・持ち主・スタッフはブロックしない
             self.partners.set_blocked(ia.guild_id, u, on)
         self.audit(ia, "block" if on else "unblock", "・".join(str(u) for u in uids))
+        await ia.response.defer(ephemeral=True, thinking=True)   # お店への知らせに時間がかかっても「失敗」にしない
         if on:
             p = self.partners.get(ia.guild_id) or {}
             await owner_post(self.main, f"🚫 {NAME}（{p.get('name') or ia.guild_id}）で、{ia.user} が " + "・".join(f"<@{u}>（{u}）" for u in uids)
                              + " をブロックしました（そのサーバーだけ。全体で止めるなら TN SHOP の管理パネルから）。")
-        await ia.response.send_message(("🚫 ブロックしました：" if on else "✅ ブロックを解きました：") + "・".join(f"<@{u}>" for u in uids),
+        await ia.followup.send(("🚫 ブロックしました：" if on else "✅ ブロックを解きました：") + "・".join(f"<@{u}>" for u in uids),
                                        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     async def close_partner(self, ia: discord.Interaction, confirm: str, dest: str) -> None:
@@ -1538,6 +1570,7 @@ class VegaProBot(B.FreeBot):
         self.audit(ia, "close", dest or "")
         earn = await asyncio.to_thread(vegapro_store.earnings, G, ia.guild_id)
         line = ""
+        await ia.response.defer(ephemeral=True, thinking=True)   # お店への知らせに時間がかかっても「失敗」にしない
         if earn["due"] > 0 and dest.strip() and not earn["request"]:
             req = self.partners.request_payout(ia.guild_id, earn["due"], dest, ia.user.id, final=True)
             await owner_post(self.main, f"💸 **{NAME} 解約の精算**：{earn['due']:,}円 → `{req['dest']}`", payout_view(ia.guild_id, req["id"]))
@@ -1546,7 +1579,7 @@ class VegaProBot(B.FreeBot):
             line = f"\n残りの取り分 {earn['due']:,}円 があります。受け取り先を書いて、もう一度「🚪 解約」を押すと精算を申請します。"
         p = self.partners.get(ia.guild_id) or {}
         await owner_post(self.main, f"🚪 **{NAME} 解約**：{p.get('name') or ia.guild_id}（{ia.user}）。受付を止めました。{line}")
-        await ia.response.send_message("🚪 解約しました。受付を止めました（パネルは「停止中」になります）。" + line
+        await ia.followup.send("🚪 解約しました。受付を止めました（パネルは「停止中」になります）。" + line
                                        + "\n-# ボットはサーバーから外してかまいません。また使うときは TN SHOP にご連絡ください。", ephemeral=True)
         await self.sync_panels(only=ia.guild_id)
 
@@ -1663,6 +1696,7 @@ class VegaProBot(B.FreeBot):
         except ValueError as exc:
             return await ia.response.send_message(f"⚠️ {exc}", ephemeral=True)
         p = self.partners.get(ia.guild_id) or {}
+        await ia.response.defer(ephemeral=True, thinking=True)   # お店への知らせに時間がかかっても「失敗」にしない
         sent = await owner_post(
             self.main, f"💸 **{NAME} の出金申請**：{p.get('name') or ia.guild_id}\n金額：**{req['yen']:,}円**\n"
                        f"受け取り先：`{req['dest']}`\n申請した人：{ia.user}（{ia.user.id}）" + (f"\nひとこと：{memo[:80]}" if memo else "")
@@ -1671,8 +1705,8 @@ class VegaProBot(B.FreeBot):
         self.audit(ia, "withdraw", f"{req['yen']:,}円 → {req['dest']}")
         if not sent:
             await asyncio.to_thread(self.partners.settle_payout, ia.guild_id, req["id"], False)
-            return await ia.response.send_message("⚠️ お店に届けられませんでした。少し待ってから、もう一度お試しください。", ephemeral=True)
-        await ia.response.send_message(f"✅ **{req['yen']:,}円** の出金を申請しました（受け取り先：{req['dest']}）。送金したら DM でお知らせします。",
+            return await ia.followup.send("⚠️ お店に届けられませんでした。少し待ってから、もう一度お試しください。", ephemeral=True)
+        await ia.followup.send(f"✅ **{req['yen']:,}円** の出金を申請しました（受け取り先：{req['dest']}）。送金したら DM でお知らせします。",
                                        ephemeral=True)
 
     # TN SHOP のサーバー向けの自動の処理（チャンネル・ロールの締め付け、コンソール、自己紹介など）は、提携サーバーではしない
@@ -1721,6 +1755,17 @@ class VegaProBot(B.FreeBot):
             pass
 
     # ---- 注文：提携サーバーだけ・サーバーIDを付けて出す（上乗せはお店の本体が足す）
+    def ctx_gid(self, interaction) -> str:
+        """この操作がどのサーバーのものか。サーバーの中ならそのサーバー。DM（失敗の知らせの「直して注文し直す」など）なら、
+        本人のいちばん新しい注文のサーバー（提携サーバーの注文でなければ空）。"""
+        if interaction.guild_id:
+            return str(interaction.guild_id)
+        try:
+            rows = self.free.recent_orders(interaction.user.id, 5)
+        except Exception:  # noqa: BLE001
+            return ""
+        return str(rows[0].get("vp") or "") if rows else ""
+
     def sell_problem(self, guild_id, key: str) -> str:
         """そのサーバーで、その代行を受け付けられないときの理由（受け付けられるなら空）。"""
         p = self.partners.active(guild_id) if guild_id else None
@@ -1729,8 +1774,9 @@ class VegaProBot(B.FreeBot):
         return "" if key in vegapro_store.selling(p) else NOT_SELLING
 
     async def _refuse(self, interaction, key: str) -> bool:
-        why = self.sell_problem(interaction.guild_id, key)
-        if not why and interaction.guild_id and self.partners.blocked(interaction.guild_id, interaction.user.id):
+        gid = self.ctx_gid(interaction)
+        why = self.sell_problem(gid, key)
+        if not why and gid and self.partners.blocked(gid, interaction.user.id):
             why = B.BLOCKED_MSG.replace("「🎫 チケット」から管理者に", "「📩 お問い合わせ」から")
         if why:
             await interaction.response.send_message(why, ephemeral=True)
@@ -1763,7 +1809,8 @@ class VegaProBot(B.FreeBot):
 
     def order_extra(self, interaction) -> dict:
         """プロスピ・ボク殺3の注文にもサーバーIDを付ける（上乗せはお店の本体が足す）。"""
-        return {"vp": str(interaction.guild_id)} if interaction.guild_id and self.partners.active(interaction.guild_id) else {}
+        gid = self.ctx_gid(interaction)
+        return {"vp": gid} if gid and self.partners.active(gid) else {}
 
     def boku_pending_review(self, uid: int):
         return None   # 感想の関門は TN SHOP だけ
@@ -1810,9 +1857,10 @@ class VegaProBot(B.FreeBot):
         return True
 
     async def quote_and_confirm(self, interaction: discord.Interaction, wizard, body: dict):
-        if not interaction.guild_id or not self.partners.active(interaction.guild_id):
+        gid = self.ctx_gid(interaction)
+        if not gid or not self.partners.active(gid):
             return await interaction.response.send_message(NOT_PARTNER, ephemeral=True)
-        body["vp"] = str(interaction.guild_id)   # 同じ dict が支払い画面・クーポンの再見積もりにも渡る
+        body["vp"] = gid   # 同じ dict が支払い画面・クーポンの再見積もりにも渡る
         await super().quote_and_confirm(interaction, wizard, body)
 
     # ---- 注文の変化：お客さんへの DM と、完了の実績（管理者への通知は TN SHOP のボットがする）

@@ -212,6 +212,7 @@ class PartnerStore:
             else:
                 pl["until"] = max(pl["until"], time.time()) + int(days) * 86400
             pl["reminded"] = 0
+            pl.pop("expired_told", None)   # 次に切れたときも知らせる
             p["plan"] = pl
             p.setdefault("fee_log", []).append({"at": time.time(), "days": int(days), "note": str(note)[:60]})
             p["fee_log"] = p["fee_log"][-100:]
@@ -395,9 +396,13 @@ class PartnerStore:
         gid = str(int(guild_id))
         with self._lock:
             ps = self._load()["partners"]
-            p = ps.get(gid) or {"created": time.time(), "markup": {g: {"pct": 0, "yen": 0} for g in KEYS}, "games": list(KEYS),
-                                "records_channel": 0, "paid_out": 0, "payouts": []}
+            p = ps.get(gid)
+            if p is None:
+                tomb = (self._load().get("tomb") or {}).pop(gid, None) or {}   # 前に解除したサーバー：渡した額を引き継ぐ
+                p = {"created": time.time(), "markup": {g: {"pct": 0, "yen": 0} for g in KEYS}, "games": list(KEYS),
+                     "records_channel": 0, "paid_out": int(tomb.get("paid_out") or 0), "payouts": list(tomb.get("payouts") or [])}
             p.update(owner=int(owner_id), name=str(name or p.get("name") or "")[:60], active=True)
+            p.pop("closing", None)
             ps[gid] = p
             self._save()
             return json.loads(json.dumps(p))
@@ -408,6 +413,8 @@ class PartnerStore:
             if not p:
                 return False
             p["active"] = bool(on)
+            if on:
+                p.pop("closing", None)   # 再開したら「解約の途中」の印も外す（見回り・お知らせの対象に戻す）
             self._save()
             return True
 
@@ -462,8 +469,13 @@ class PartnerStore:
     def remove(self, guild_id) -> bool:
         """提携を解除する（記録ごと消す。取り分の精算が済んでから）。"""
         with self._lock:
-            if self._load()["partners"].pop(str(guild_id), None) is None:
+            d = self._load()
+            p = d["partners"].pop(str(guild_id), None)
+            if p is None:
                 return False
+            # 渡した額は残す（同じサーバーをもう一度登録したとき、前に渡した分をもう一度出金できないように）
+            d.setdefault("tomb", {})[str(guild_id)] = {"paid_out": int(p.get("paid_out") or 0), "payouts": (p.get("payouts") or [])[-50:],
+                                                        "removed": time.time()}
             self._save()
             return True
 
@@ -516,10 +528,11 @@ class PartnerStore:
             return dict(req)
 
     # ---- 導入の申し込み（ボットを入れたサーバーの管理者が申し込み → オーナーが承認すると提携になる）
-    def apply(self, guild_id, name: str, applicant: int, note: str = "") -> dict:
+    def apply(self, guild_id, name: str, applicant: int, note: str = "", referrer: str = "", agreed: bool = False) -> dict:
         with self._lock:
             d = self._load()
-            a = {"name": str(name or "")[:60], "applicant": int(applicant), "at": time.time(), "note": str(note or "")[:200]}
+            a = {"name": str(name or "")[:60], "applicant": int(applicant), "at": time.time(), "note": str(note or "")[:200],
+                 "referrer": str(referrer or ""), "agreed": bool(agreed)}
             d["apps"][str(int(guild_id))] = a
             self._save()
             return dict(a)
@@ -628,7 +641,7 @@ def sales(ledger, guild_id, since: float) -> dict:
 
 
 def coupon_used(ledger, guild_id, code: str) -> int:
-    """サーバークーポンが、支払い済み以降の注文で使われた回数（内訳の行にコードが入る）。"""
+    """サーバークーポンが、支払い済み以降の注文で使われた回数（内訳の行にコードが入る）。払う前の注文は app.py が足す。"""
     code = str(code or "").strip().upper()
     if not code:
         return 0

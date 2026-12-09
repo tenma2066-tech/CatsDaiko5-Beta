@@ -2210,6 +2210,7 @@ class FreeBot(discord.Client):
                     _vp.install_main(self)
             except Exception:  # noqa: BLE001  VEGA Pro の不具合で TN SHOP を止めない
                 log.exception("free: vegapro install failed")
+        self._extra_setup = getattr(self, "extra_setup", None)   # 🤝 一本化モード（vegasolo）：VEGA Pro のボタン・コマンドを足す
 
         @self.tree.command(name="free-setup", description="無料代行パネルを、いまのチャンネルに置く（管理者だけ）")
         @app_commands.describe(game="このチャンネルで受け付けるゲーム")
@@ -2445,6 +2446,10 @@ class FreeBot(discord.Client):
                 return await free_setup.callback(interaction, app_commands.Choice(name=core.GAME_LABELS[v], value=v))
             await setup_table[v].callback(interaction)
 
+        if callable(getattr(self, "_extra_setup", None)):
+            self._extra_setup()
+        if getattr(self, "SOLO", False):   # 一本化モード：vp- は全サーバー、TN SHOP の管理用は本店・サブ店舗だけ
+            return await self.solo_sync()
         if self.cfg.guild_id:
             guild = discord.Object(id=self.cfg.guild_id)
             self.tree.copy_global_to(guild=guild)
@@ -3430,7 +3435,7 @@ class FreeBot(discord.Client):
     def owns_order(self, r: dict) -> bool:
         """お客さんへの DM・見張りを、このボットが受け持つ注文か。VEGA Pro（提携サーバー）の注文は VEGA Pro のボットが受け持つ
         （お客さんは TN SHOP のサーバーにいないことが多く、こちらからは DM できない・二重に送らない）。"""
-        return not r.get("vp")
+        return not r.get("vp") or not _pro_running()   # VEGA Pro が止まっている間は、こちらで受け持つ（知らせを落とさない）
 
     async def on_order_change(self, kind: str, r: dict) -> None:
         uid = int(r["user"]) if r.get("user") and _owns(self, r) else None   # 提携サーバーの注文：DM はしない（管理者への通知はする）
@@ -5985,7 +5990,10 @@ class FreeBot(discord.Client):
         await interaction.followup.send(f"チケットを作りました → {ch.mention}", ephemeral=True)
         await self.notify(f"🎫 **チケットが作られました**：{ch.mention}（{subject[:80]}）")
         if getattr(self, "ticket_ai_on", lambda: False)():   # 🤖 AI（Haiku）がまず答える。待たせないよう裏で（失敗したら何も書かない）
-            self._ticket_ai_task = asyncio.create_task(self.ticket_ai_reply(ch, user.id, subject, body))
+            self._ticket_ai_tasks = getattr(self, "_ticket_ai_tasks", set())   # 参照を持っておく（途中で片づけられないように）
+            t = asyncio.create_task(self.ticket_ai_reply(ch, user.id, subject, body))
+            self._ticket_ai_tasks.add(t)
+            t.add_done_callback(self._ticket_ai_tasks.discard)
 
     def ticket_ai_on(self) -> bool:
         return self.settings.get("ticket_ai") is not False   # 既定はオン（/ticket-ai で切りかえ）
@@ -6744,11 +6752,18 @@ def discord_log_to_stderr() -> None:
 
 async def _serve(free: core.Free, cfg, panels: core.PanelStore, tickets: support.TicketStore, settings: support.Settings):
     discord_log_to_stderr()
-    bot = FreeBot(free, cfg, panels, tickets, settings)
+    from discord_free import vegapro, vegasolo   # 🤝 VEGA Pro／一本化モード
+    solo = vegasolo.enabled()
+    if solo:   # VEGA のボット1つで、本店（TN SHOP のやり方）と提携サーバーの両方を動かす（TN SHOP のボットは起動しない）
+        import dataclasses
+        cfg = dataclasses.replace(cfg, token=vegasolo.solo_token(cfg.token))
+        bot = vegasolo.VegaSoloBot(free, cfg, panels, tickets, settings)
+        log.warning("free: 一本化モード（VEGA_SOLO）で起動します")
+    else:
+        bot = FreeBot(free, cfg, panels, tickets, settings)
     await asyncio.to_thread(maclink.first_beat, {"bot": "starting"})   # VPS の緊急用ボットが動いていれば、先に切ってもらう
     pro = None
-    from discord_free import vegapro   # 🤝 VEGA Pro（VEGA_PRO_TOKEN があるときだけ。同じループで動かし、入れ物を共有する）
-    if vegapro.token():
+    if vegapro.token() and not solo:   # 🤝 VEGA Pro（VEGA_PRO_TOKEN があるときだけ。同じループで動かし、入れ物を共有する）
         pro = asyncio.create_task(vegapro.run(bot))
     try:
         async with bot:
