@@ -27,7 +27,21 @@ POSTED_KEEP = 2000     # 実績に流した注文を覚えておく数（同じ�
 PAYOUT_MIN = 1000      # 出金を申請できる最低額（円・オーナーの指定）
 FEE_DEFAULT = {"nyanko": 1200, "tsum": 1700, "puni": 1700, "psp": 1700, "boku": 1700}   # 買い切りの目安（全部で8,000円＝X で伝えた「8000円程度」・2026-12-09 オーナー「大体でいい」）
 RENT_DEFAULT = 1500    # 月額の目安（円・1か月。買い切りのおよそ5か月分・2026-12-09）
-PLAN_KINDS = ("free", "rent", "buy")   # 無料（試し・身内）／月額（借りる）／買い切り
+# 料金プラン（2026-12-09 オーナーが決めた形）。cap＝1件の上乗せの上限（円・None は PCT_MAX/YEN_MAX まで自由・0 は上乗せなし）。
+# payout＝出金を申請できる最低額（None は取り分なし）。rent は前の「月額」（そのまま使えるように残す）。
+PLANS = {
+    "free": {"label": "🆓 無料", "fee": 0, "monthly": False, "cap": 0, "payout": None,
+             "desc": "導入は無料。上乗せ（取り分）はありません。"},
+    "plus": {"label": "➕ Plus", "fee": 1500, "monthly": True, "cap": 200, "payout": 2000,
+             "desc": "月額1,500円。上乗せは1件200円まで。取り分は2,000円から出金。"},
+    "max": {"label": "🚀 Max", "fee": 3500, "monthly": True, "cap": None, "payout": 1000,
+            "desc": "月額3,500円。上乗せは自由。取り分は1,000円から出金。"},
+    "buy": {"label": "💎 買い切り", "fee": 8000, "monthly": False, "cap": None, "payout": 1000,
+            "desc": "1回払えばずっと使える。上乗せは自由（自分の PayPay で受け取る形は準備中）。"},
+    "rent": {"label": "📅 月額", "fee": 0, "monthly": True, "cap": None, "payout": 1000, "desc": "前の月額の契約。"},
+}
+PLAN_KINDS = tuple(PLANS)
+SELF_PLANS = ("plus", "max", "buy")   # 持ち主が自分で選べるプラン（無料に戻す・旧月額は TN SHOP だけ）
 RENT_DAYS = 30
 REMIND_DAYS = 3        # 月額の期限の何日前に知らせるか
 COUPON_MAX_OFF = 50    # サーバークーポンで下げられるのは、支払い額の何%まで
@@ -39,7 +53,9 @@ NEG_LIMIT = -3000      # 取り分のマイナスがこれより下なら、サ�
 AUDIT_KEEP = 300
 LEND_TERMS = ("## 📜 VEGA Pro 貸し出しの規約\n"
               "1. 代行・支払いの受け取りは TN SHOP が行います。サーバーの持ち主は窓口として、上乗せ分を取り分として受け取ります。\n"
-              "2. 取り分は注文が完了したときに確定し、1,000円以上で出金を申請できます。クーポンの値引き・返金はマイナスとして差し引きます。\n"
+              "2. プランは 🆓無料（上乗せ・取り分なし）／➕Plus 月額1,500円（上乗せは1件200円まで・取り分は2,000円から出金）／"
+              "🚀Max 月額3,500円（上乗せ自由・1,000円から出金）／💎買い切り。取り分は注文が完了したときに確定します。"
+              "クーポンの値引き・返金はマイナスとして差し引きます。\n"
               "3. 月額は期限から3日の猶予のあと受付を止めます。買い切りは、このサービスが続くかぎり使えます。\n"
               "4. 不正な注文・虚偽の宣伝・規約違反があったときは、TN SHOP が受付を止めることがあります（取り分の扱いは TN SHOP が判断します）。\n"
               "5. 解約は管理メニューからいつでもできます。残りの取り分は精算します（1,000円未満でも出金できます）。月額の返金はありません。\n"
@@ -78,14 +94,33 @@ def plan_of(p: dict | None) -> dict:
     pl["until"] = float(pl.get("until") or 0)
     pl["grace"] = pl["until"] + GRACE_DAYS * 86400 if pl["until"] else 0
     pl["bought"] = bool(pl.get("bought"))
+    if pl["kind"] not in PLANS:
+        pl["kind"] = "free"
+    pl["monthly"] = PLANS[pl["kind"]]["monthly"]
+    pl["label"] = PLANS[pl["kind"]]["label"]
     return pl
+
+
+def _stored_plan(pl: dict) -> dict:
+    """保存するのは元の値だけ（monthly・label・grace は plan_of が毎回つくる）。"""
+    return {k: v for k, v in pl.items() if k not in ("monthly", "label", "grace")}
+
+
+def markup_cap(p: dict | None):
+    """このサーバーの、1件の上乗せの上限（円）。None は自由（PCT_MAX・YEN_MAX まで）。0 は上乗せなし。"""
+    return PLANS[plan_of(p)["kind"]]["cap"]
+
+
+def payout_min(p: dict | None):
+    """出金を申請できる最低額（円）。None は取り分なし（無料プラン）。"""
+    return PLANS[plan_of(p)["kind"]]["payout"]
 
 
 def contract_ok(p: dict | None, now: float | None = None) -> bool:
     """契約の上で、お客さんの注文を受け付けてよいか（無料／買い切り済み／月額の期限内）。"""
     pl = plan_of(p)
     now = time.time() if now is None else now
-    if pl["kind"] == "rent":
+    if pl["monthly"]:
         return pl["grace"] > now   # 期限が切れても猶予のあいだは受け付ける
     if pl["kind"] == "buy":
         return pl["bought"]
@@ -95,19 +130,25 @@ def contract_ok(p: dict | None, now: float | None = None) -> bool:
 def contract_text(p: dict | None, now: float | None = None) -> str:
     pl = plan_of(p)
     now = time.time() if now is None else now
-    if pl["kind"] == "rent":
+    name = pl["label"]
+    if pl["monthly"]:
         if pl["until"] <= 0:
-            return f"📅 月額 {pl['fee']:,}円（まだお支払いがありません・受付は止まっています）"
+            return f"📅 {name} 月額 {pl['fee']:,}円（まだお支払いがありません・受付は止まっています）"
         left = (pl["until"] - now) / 86400
         day = time.strftime("%m/%d", time.localtime(pl["until"]))
         if left > 0:
-            return f"📅 月額 {pl['fee']:,}円（{day} まで・あと{max(0, int(left))}日）" + ("・自動更新オン" if (p or {}).get("autopay") else "")
+            return f"📅 {name} 月額 {pl['fee']:,}円（{day} まで・あと{max(0, int(left))}日）" + ("・自動更新オン" if (p or {}).get("autopay") else "")
         if pl["grace"] > now:
-            return f"📅 月額 {pl['fee']:,}円（{day} に期限切れ・**{time.strftime('%m/%d', time.localtime(pl['grace']))} まで猶予中**）"
-        return f"📅 月額 {pl['fee']:,}円（{day} に期限切れ・受付は止まっています）"
+            return f"📅 {name} 月額 {pl['fee']:,}円（{day} に期限切れ・**{time.strftime('%m/%d', time.localtime(pl['grace']))} まで猶予中**）"
+        return f"📅 {name} 月額 {pl['fee']:,}円（{day} に期限切れ・受付は止まっています）"
     if pl["kind"] == "buy":
-        return "📅 買い切り（お支払い済み）" if pl["bought"] else f"📅 買い切り {pl['fee']:,}円（お支払い待ち・受付は止まっています）"
-    return "📅 契約：無料"
+        return f"📅 {name}（お支払い済み）" if pl["bought"] else f"📅 {name} {pl['fee']:,}円（お支払い待ち・受付は止まっています）"
+    return "📅 契約：🆓 無料（上乗せ・取り分なし）"
+
+
+def plans_text() -> str:
+    """プランの一覧（持ち主に見せる）。"""
+    return "\n".join(f"・**{v['label']}**：{v['desc']}" for k, v in PLANS.items() if k != "rent")
 
 
 def markup_of(rule, amount: int) -> int:
@@ -193,15 +234,15 @@ class PartnerStore:
     def set_plan(self, guild_id, kind: str, fee: int = 0) -> dict | None:
         if kind not in PLAN_KINDS:
             raise ValueError("kind")
-        fee = max(0, min(int(fee or 0), 1_000_000))
+        fee = max(0, min(int(fee or 0), 1_000_000)) or PLANS[kind]["fee"]   # 金額を入れなければプランの値段
         if kind != "free" and fee <= 0:
             raise ValueError("fee")
 
         def fn(p):
             pl = plan_of(p)
             pl.update(kind=kind, fee=fee)
-            p["plan"] = pl
-            return dict(pl)
+            p["plan"] = _stored_plan(pl)
+            return plan_of(p)
         return self._edit(guild_id, fn)
 
     def extend(self, guild_id, days: int = RENT_DAYS, note: str = "") -> dict | None:
@@ -214,7 +255,7 @@ class PartnerStore:
                 pl["until"] = max(pl["until"], time.time()) + int(days) * 86400
             pl["reminded"] = 0
             pl.pop("expired_told", None)   # 次に切れたときも知らせる
-            p["plan"] = pl
+            p["plan"] = _stored_plan(pl)
             p.setdefault("fee_log", []).append({"at": time.time(), "days": int(days), "note": str(note)[:60]})
             p["fee_log"] = p["fee_log"][-100:]
             return dict(pl)
@@ -497,8 +538,11 @@ class PartnerStore:
         yen = int(yen)
         if final and yen < 1:
             raise ValueError("精算する取り分はありません。")
-        if not final and yen < PAYOUT_MIN:
-            raise ValueError(f"出金は {PAYOUT_MIN:,}円 からです。")
+        low = payout_min(self.get(guild_id))
+        if not final and low is None:
+            raise ValueError("無料プランには取り分がありません（出金は Plus・Max・買い切りで）。")
+        if not final and yen < low:
+            raise ValueError(f"出金は {low:,}円 からです。")
         dest = str(dest or "").strip()[:100]
         if not dest:
             raise ValueError("受け取り先を入れてください。")
@@ -562,7 +606,11 @@ class PartnerStore:
         p = self.active(guild_id)
         if not p or game not in selling(p):
             return 0
-        return max(markup_of((p.get("markup") or {}).get(game), amount), markup_of(self.floor().get(game), amount))
+        cap = markup_cap(p)
+        if cap == 0:
+            return 0   # 🆓 無料プラン：上乗せ（取り分）なし。下限も足さない
+        yen = max(markup_of((p.get("markup") or {}).get(game), amount), markup_of(self.floor().get(game), amount))
+        return yen if cap is None else min(yen, cap)   # ➕ Plus は1件200円まで
 
     # ---- 実績に流した注文（2回流さない）
     def posted(self, order_id: str) -> bool:
@@ -617,7 +665,8 @@ def earnings(ledger, guild_id) -> dict:
     requested = int(req["yen"]) if req else 0
     due = done + referral - paid - requested   # マイナスもある（サーバークーポンの値引き・渡したあとの返金）。次の取り分から差し引く
     return {"total": done, "count": count, "waiting": waiting, "paid_out": paid, "requested": requested, "due": due, "referral": referral,
-            "request": req, "can_withdraw": due >= PAYOUT_MIN and not req}
+            "request": req, "payout_min": payout_min(p),
+            "can_withdraw": payout_min(p) is not None and due >= payout_min(p) and not req}
 
 
 def referral_reward(ledger, guild_id) -> int:

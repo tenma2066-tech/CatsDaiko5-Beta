@@ -5124,11 +5124,11 @@ def vp_fee_order():
     gid = str(_json_body().get("gid") or "")
     p = vegapro_store.store().get(gid) if gid.isdigit() else None
     pl = vegapro_store.plan_of(p)
-    if not p or pl["kind"] not in ("rent", "buy") or pl["fee"] <= 0:
+    if not p or not (pl["monthly"] or pl["kind"] == "buy") or pl["fee"] <= 0:
         return jsonify(error="お支払いが必要な契約がありません。", code="bad_product"), 400
     if pl["kind"] == "buy" and pl["bought"]:
         return jsonify(error="買い切りは、もうお支払い済みです。", code="bad_product"), 400
-    label = f"{PRODUCT_LABELS['vp_fee']}（{'月額1か月' if pl['kind'] == 'rent' else '買い切り'}・{p.get('name') or gid}）"
+    label = f"{PRODUCT_LABELS['vp_fee']}（{pl['label']}・{'月額1か月' if pl['monthly'] else '買い切り'}・{p.get('name') or gid}）"
     return _create_product_order({"type": "vp_fee", "gid": gid, "kind": pl["kind"]}, pl["fee"], label)
 
 

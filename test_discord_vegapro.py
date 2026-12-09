@@ -17,6 +17,13 @@ from discord_shop.bot import Config
 GID, OTHER, PARTNER, OWNER, U1 = 700000000000000001, 700000000000000002, 111111111111111111, 333333333333333333, 222222222222222222
 
 
+
+def make_max(st, gid=None):
+    """2026-12-09 料金プラン：上乗せ・取り分は有料プランだけ。これまでのテストは 🚀 Max（上乗せ自由・出金1,000円〜）で試す。"""
+    gid = GID if gid is None else gid
+    st.set_plan(gid, "max", 0)
+    st.extend(gid, 30)
+
 class Store(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -36,6 +43,7 @@ class Store(unittest.TestCase):
     def test_partner_lifecycle(self):
         self.assertEqual(self.s.markup_for(GID, "nyanko", 1000), 0)          # 未登録
         self.s.add(GID, PARTNER, "トミヤのサーバー")
+        make_max(self.s)
         self.assertEqual(self.s.markup_for(GID, "nyanko", 1000), 0)          # 既定は上乗せなし
         self.assertEqual(self.s.set_markup(GID, "nyanko", 20, 100), {"pct": 20, "yen": 100})
         self.assertEqual(self.s.markup_for(GID, "nyanko", 1000), 300)
@@ -58,6 +66,7 @@ class Store(unittest.TestCase):
 
     def test_reads_changes_from_disk_and_posted(self):
         self.s.add(GID, PARTNER)
+        make_max(self.s)
         other = VS.PartnerStore(self.s.path)
         other.set_markup(GID, "puni", 0, 30)
         os.utime(self.s.path, (1, 1))   # 書き換えを確実に別の時刻にする
@@ -88,6 +97,7 @@ class OrderMarkup(unittest.TestCase):
             p.start()
         self.c = A.app.test_client()
         VS.store().add(GID, PARTNER, "P")
+        make_max(VS.store())
         VS.store().set_markup(GID, "nyanko", 10, 50)
 
     def tearDown(self):
@@ -183,6 +193,7 @@ class ProBot(unittest.TestCase):
         self.env = patch.dict(os.environ, {"PAYPAY_DATA_DIR": self.tmp.name})
         self.env.start()
         VS.store().add(GID, PARTNER, "P")
+        make_max(VS.store())
 
     def tearDown(self):
         self.env.stop()
@@ -675,6 +686,7 @@ class Contracts(OrderMarkup):
     """契約（無料・月額・買い切り）、契約料の注文、サーバークーポン。"""
 
     def test_plan_and_active(self):
+        VS.store()._edit(GID, lambda p: p.pop("plan", None))   # 契約のテストは、まっさらな契約から
         st = VS.store()
         self.assertTrue(st.active(GID))                                       # 既定は無料
         st.set_plan(GID, "rent", 3000)
@@ -762,6 +774,7 @@ class ProExtras(ProBot):
             vp.parse_color("red")
 
     def test_owner_plan_actions(self):
+        VS.store()._edit(GID, lambda p: p.pop("plan", None))   # 契約のテストは、まっさらな契約から
         async def go():
             _main, pro, _B, _vp = self._bots()
             g = SimpleNamespace(id=GID, name="G")
@@ -882,6 +895,7 @@ class ProExtras(ProBot):
         asyncio.run(go())
 
     def test_housekeeping(self):
+        VS.store()._edit(GID, lambda p: p.pop("plan", None))   # 契約のテストは、まっさらな契約から
         async def go():
             _main, pro, _B, vp = self._bots()
             pro.dm = AsyncMock(return_value=True)
@@ -1048,6 +1062,7 @@ class ReferralMoney(OrderMarkup):
     def test_reward_from_referred_orders(self):
         st = VS.store()
         st.add(OTHER, U1, "紹介された店")
+        make_max(st, OTHER)
         st.set_markup(OTHER, "nyanko", 0, 100)
         st.set_referrer(OTHER, GID)
         j = self.run_({"chars": "1-5", "items": ["XP"], "vp": str(OTHER)}).get_json()   # 275 + 100
@@ -1460,3 +1475,50 @@ class TokenSave(unittest.TestCase):
     def test_op_is_guarded(self):
         from discord_free import opsreg
         self.assertEqual(opsreg.REG["vegapro_token_set"].kind, "console")               # 暗証番号＋6桁
+
+
+class Plans(unittest.TestCase):
+    """2026-12-09 料金プラン：🆓無料（上乗せなし）・➕Plus（月1,500円・1件200円まで・出金2,000円〜）・🚀Max（月3,500円・自由・1,000円〜）・💎買い切り。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.s = VS.PartnerStore(os.path.join(self.tmp.name, "p.json"))
+        self.s.add(GID, PARTNER, "P")
+        self.s.set_markup(GID, "nyanko", 50, 0)                              # 1,000円の注文なら 500円
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_caps(self):
+        self.assertEqual(self.s.markup_for(GID, "nyanko", 1000), 0)          # 🆓 無料：足さない
+        self.s.set_floor("nyanko", 0, 30)
+        self.assertEqual(self.s.markup_for(GID, "nyanko", 1000), 0)          # 無料は下限も足さない
+        self.s.set_plan(GID, "plus", 0)
+        self.s.extend(GID, 30)
+        self.assertEqual(VS.plan_of(self.s.get(GID))["fee"], 1500)            # 金額を入れなければプランの値段
+        self.assertEqual(self.s.markup_for(GID, "nyanko", 1000), 200)        # ➕ Plus：200円まで
+        self.s.set_plan(GID, "max", 0)
+        self.assertEqual(VS.plan_of(self.s.get(GID))["fee"], 3500)
+        self.assertEqual(self.s.markup_for(GID, "nyanko", 1000), 500)        # 🚀 Max：自由
+        self.assertNotIn("label", self.s.get(GID)["plan"])                   # 作り直せる値は保存しない
+
+    def test_payout_min(self):
+        self.assertIsNone(VS.payout_min(self.s.get(GID)))
+        with self.assertRaises(ValueError):
+            self.s.request_payout(GID, 5000, "paypay-id", PARTNER)          # 無料は取り分なし
+        self.s.set_plan(GID, "plus", 0)
+        self.assertEqual(VS.payout_min(self.s.get(GID)), 2000)
+        with self.assertRaises(ValueError):
+            self.s.request_payout(GID, 1500, "paypay-id", PARTNER)          # Plus は 2,000円から
+        self.s.set_plan(GID, "max", 0)
+        self.assertEqual(VS.payout_min(self.s.get(GID)), 1000)
+
+    def test_switch_rules(self):
+        from discord_free import vegapro as vp
+        self.assertTrue(vp.can_switch_plan(self.s.get(GID)))                 # 無料
+        self.s.set_plan(GID, "plus", 0)
+        self.assertTrue(vp.can_switch_plan(self.s.get(GID)))                 # まだ払っていない
+        self.s.extend(GID, 30)
+        self.assertFalse(vp.can_switch_plan(self.s.get(GID)))                # 払った期間の途中は変えられない
+        self.assertFalse(VS.contract_ok(self.s.get(GID), time.time() + 40 * 86400))   # 期限＋猶予のあとは受付停止
+        self.assertTrue(vp.can_switch_plan(self.s.get(GID), time.time() + 40 * 86400))
