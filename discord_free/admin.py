@@ -30,7 +30,10 @@ DENIED = "この操作は管理者だけができます。"
 TITLES = {"admin_orders": "🧾 注文・売上", "admin_users": "👥 お客さん", "admin_server": "🛡 サーバー",
           "admin_info": "📡 対応状況・システム"}
 SHOP_JA = {"nyanko": "🐱 にゃんこ", "tsum": "🟢 ツムツム", "puni": "👻 ぷにぷに", "ticket": "🎫 チケット", "support": "💝 支援",
-           "source": "📦 ソース", "ai": "🤖 AIチャット", "kuji": "🎰 くじ"}
+           "source": "📦 ソース", "ai": "🤖 AIチャット", "kuji": "🎰 くじ",
+           # 2026-12-09：売上の内訳で内部の名前（boku など）のまま出ていたものを足した
+           "boku": "👹 ボク殺3", "psp": "⚾ プロスピ", "psp2": "⚾ プロスピ（新）", "psp_acct": "⚾ プロスピ初期垢",
+           "promo": "📣 有料宣伝", "vend": "🥤 自販機", "vp_fee": "🤝 VEGA Pro 契約"}
 PAID_STATES = ("paid", "starting", "started", "done")
 
 

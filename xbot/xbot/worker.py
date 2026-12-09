@@ -74,6 +74,7 @@ def run_post(s, row):
         with Browser() as b:
             shot = b.post(text, images, dry)
         state = "dry" if dry else "posted"
+        store.update_status(logged_in=True, login_checked=time.time())   # 投稿できた＝ログインできている（2026-12-09 表示が古いままだった）
         if rep:
             nxt = _finish_repeat(row, state, shot, None, text)
             store.log("info", "post", f"#{row['id']}（定期）を{'下書きモードで確認しました（投稿していません）' if dry else '投稿しました'}。次は {logic.fmt_jst(nxt)}")
@@ -266,7 +267,8 @@ def _run_dms(s, manual, yield_to_post, started):
         else:
             store.log("warn", "dm", f"DMの確認が{DM_RUN_MAX_SEC // 60}分を超えたので、今回はここまでにしました")
     store.update_status(last_dm_check=time.time(), dm_checked=counts["chats"], dm_replied=counts["replied"],
-                        dm_requests=counts["requests"], dm_accepted=counts["accepted"], dm_handoff=counts["handoff"])
+                        dm_requests=counts["requests"], dm_accepted=counts["accepted"], dm_handoff=counts["handoff"],
+                        logged_in=True, login_checked=time.time())   # DM を見られた＝ログインできている
     if manual or counts["replied"] or counts["accepted"]:
         req = (f"リクエスト {counts['requests']}件" + (f"（許可 {counts['accepted']}件）" if not dry else "（下書きモードなので許可していません）")) if s.get("dm_accept_requests", True) else "リクエストは自動許可オフ"
         store.log("info", "dm", f"DMを確認しました：会話 {counts['chats']}件、{req}、{'下書き' if dry else '返信'} {counts['replied']}件"
