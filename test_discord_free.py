@@ -2881,7 +2881,7 @@ class OpsRegistry(unittest.TestCase):
         from discord_free import paypay_login
         self._two_step()
         bot = self._pp_bot()
-        flow = type("F", (), {"start": lambda self, p, pw: True, "wait": AsyncMock(return_value="sms"), "state": "sms",
+        flow = type("F", (), {"start": lambda self, p, pw, account="": True, "wait": AsyncMock(return_value="sms"), "state": "sms",
                               "locked_minutes": lambda self: 0})()
         with patch.object(paypay_login, "FLOW", flow), patch("discord_free.console.audit") as audit:
             r = asyncio.run(R.call(bot, "pp_login_start", {"phone": "09012345678", "password": "himitsu"}, who=7, via="vps"))
@@ -2895,6 +2895,34 @@ class OpsRegistry(unittest.TestCase):
         cat = {c["name"]: c for c in R.catalog()}
         self.assertTrue(cat["pp_login_start"]["auth"])                         # VPS の画面には「二段構えが要る」と伝える
         self.assertTrue(cat["con_cmd"]["auth"] and cat["pp_send"]["auth"] and not cat["sales"]["auth"])
+
+    def test_login_uses_selected_account_and_web_is_shop_only(self):
+        """2026-12-10：ログインは「🔀 操作する口座」で選んだ口座に入る（お店の口座を置き換えない）。ウェブログイン・連携はお店の口座だけ。"""
+        import asyncio
+        from unittest.mock import AsyncMock
+
+        import paypay_gateway as G
+        from discord_free import opsreg as R
+        from discord_free import paypay_login
+        bot = self._pp_bot()
+        seen = {}
+
+        def start(self, p, pw, account=""):
+            seen["account"] = account
+            return True
+        flow = type("F", (), {"start": start, "wait": AsyncMock(return_value="sms"), "state": "sms", "locked_minutes": lambda self: 0,
+                              "give": lambda self, link, account=None: seen.setdefault("give", account) is not None or True,
+                              "cancel": lambda self, account=None: seen.setdefault("cancel", account) is not None or True})()
+        with patch.object(paypay_login, "FLOW", flow), patch("discord_free.console.audit"), \
+                patch.object(G, "connected_accounts", return_value=["vp:5"]):
+            r = asyncio.run(R.call(bot, "pp_login_start", {"phone": "09012345678", "password": "x"}, who=7, account="vp:5"))
+            self.assertTrue(r["ok"])
+            self.assertEqual(seen["account"], "vp:5")                          # 選んだ口座にログイン
+            asyncio.run(R.call(bot, "pp_login_cancel", {}, who=7, account="vp:5"))
+            self.assertEqual(seen["cancel"], "vp:5")
+            r = asyncio.run(R.call(bot, "opa_list", {}, who=7, account="vp:5"))
+            self.assertFalse(r["ok"])
+            self.assertIn("お店の口座だけ", r["text"])                         # 連携はお店の口座だけ
 
     def test_failure_is_reported_not_raised(self):
         import asyncio

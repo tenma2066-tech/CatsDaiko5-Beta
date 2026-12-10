@@ -2341,7 +2341,8 @@ class PPOpsView(discord.ui.View):
     async def _history(self, ia):
         await _thinking(ia)
         try:
-            rows = await ppops.history(3)
+            with paypay_gateway.use_account(_acct_of(ia)):   # 2026-12-10 選んでいる口座の明細（前はいつもお店の明細だった）
+                rows = await ppops.history(3)
         except ppops.OpError as exc:
             return await _send(ia, f"⚠️ {exc.message}")
         v = discord.ui.View(timeout=900)
@@ -2351,7 +2352,7 @@ class PPOpsView(discord.ui.View):
             await i2.response.send_modal(DetailModal(rows))
         b.callback = detail
         v.add_item(b)
-        await _send(ia, ppops.history_text(rows, 15) + f"\n\n（最近の{len(rows)}件。全部は添付の CSV）", title="🧾 PayPay の明細",
+        await _send(ia, ppops.history_text(rows, 15) + f"\n\n（最近の{len(rows)}件。全部は添付の CSV）", title=f"🧾 PayPay の明細（{_acct_label(_acct_of(ia))}）",
                     view=v, file=discord.File(io.BytesIO(ppops.history_csv(rows)), "paypay_meisai.csv"))
 
     async def _limits(self, ia):
@@ -2402,6 +2403,11 @@ class MoneyModal(AuthModal):
         n, err = core.parse_value(str(self.yen.value), 1, 1_000_000)
         if err:
             return await _send(interaction, f"⚠️ 金額は {err}")
+        acct = _acct_of(interaction)
+        with paypay_gateway.use_account(acct):   # 2026-12-10 上限・相手の検索・出金先は、選んでいる口座で（実行も同じ口座）
+            await self._submit(interaction, st, n, acct)
+
+    async def _submit(self, interaction, st, n: int, acct: str):
         over = ppops.check_limit(st, n)
         if over:
             return await _send(interaction, f"⛔ {over}（上限は「⚙️ 上限」で変えられます）")
@@ -2432,6 +2438,7 @@ class MoneyModal(AuthModal):
             return await _send(interaction, f"⚠️ {exc.message}")
         from discord_free import opsreg
         name = MoneyConfirm.OPS[self.kind]
+        text += f"\n💳 **口座：{_acct_label(acct)}**" + ("（サーバー主の PayPay から出ます）" if acct else "")
         await _send(interaction, "⚠️ " + text + "\nよろしいですか？",
                     view=MoneyConfirm(self.kind, n, target, opsreg.grant(interaction.user.id, name)))
 
@@ -2486,7 +2493,8 @@ class LinkModal(discord.ui.Modal):
     async def on_submit(self, ia: discord.Interaction):
         await ia.response.defer(ephemeral=True, thinking=True)
         try:
-            info = await ppops.link_info(str(self.url.value))
+            with paypay_gateway.use_account(_acct_of(ia)):   # 選んでいる口座で調べる（取り消し・受け取りも同じ口座で動く）
+                info = await ppops.link_info(str(self.url.value))
         except ppops.OpError as exc:
             return await _send(ia, f"⚠️ {exc.message}")
         amt = f"{info['amount']:,}円" if isinstance(info["amount"], int) else "金額不明"
@@ -2650,7 +2658,8 @@ class ScanModal(AuthModal):
             return await _con_fail(ia, why)
         await ia.response.defer(ephemeral=True, thinking=True)
         try:
-            info = await ppops.scan_info(text)
+            with paypay_gateway.use_account(_acct_of(ia)):   # 選んでいる口座で調べる（支払いも同じ口座で動く）
+                info = await ppops.scan_info(text)
         except ppops.OpError as exc:
             return await _send(ia, f"⚠️ {exc.message}")
         over = ppops.scan_guard(st, int(info["amount"]))

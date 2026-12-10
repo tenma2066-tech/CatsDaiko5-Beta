@@ -897,8 +897,16 @@ async def _pp_scan_preview(bot, a):
 
 
 # ---- 🔗 外部サービスとのアカウント連携（discord_free/opa.py・paypay_gateway.opa_*）
+def _shop_account_only(a, what: str) -> None:
+    """連携用のウェブログイン・外部サービスとの連携は、お店（オーナー）の口座にしかない仕組み（ウェブのセッションは1つだけ）。
+    「🔀 操作する口座」で提携サーバーの口座を選んでいるときは断る（2026-12-10・口座が混ざらないように）。"""
+    if a.get("_account"):
+        raise Fail(f"{what}は、お店の口座だけの機能です。「🔀 操作する口座」を「🏠 お店（自分）」に戻してから使ってください。")
+
+
 @op("opa_preview", "🔗 連携リンクの中身を見る（連携しない）", "paypay", args=(Arg("url", "連携リンク", max_len=1200),))
 async def _opa_preview(bot, a):
+    _shop_account_only(a, "外部サービスとの連携")
     import paypay_gateway
     from discord_free import opa
     try:
@@ -920,12 +928,14 @@ async def _pp_notices(bot, a):
 
 @op("opa_diag", "🧪 連携の診断", "paypay")
 async def _opa_diag(bot, a):
+    _shop_account_only(a, "連携の診断")
     import paypay_gateway
     return paypay_gateway.opa_diag_text()
 
 
 @op("opa_web_check", "🔗 連携ログインの状態", "paypay")
 async def _opa_web_check(bot, a):
+    _shop_account_only(a, "連携ログイン")
     import paypay_gateway
     if not paypay_gateway.web_session():
         return ("🔗 連携用の**ウェブログインは未設定**です。\n"
@@ -937,6 +947,7 @@ async def _opa_web_check(bot, a):
 
 @op("opa_list", "🔗 連携中のサービス", "paypay")
 async def _opa_list(bot, a):
+    _shop_account_only(a, "外部サービスとの連携")
     import paypay_gateway
     from discord_free import opa
     try:
@@ -950,6 +961,7 @@ async def _opa_list(bot, a):
     args=(Arg("api_key", "連携先のキー", max_len=80), Arg("scope", "許可する権限（カンマ区切り）", max_len=400),
           Arg("iss", "連携先", required=False, max_len=120), Arg("request_token", "連携トークン", required=False, max_len=1300)))
 async def _opa_link(bot, a):
+    _shop_account_only(a, "外部サービスとの連携")
     import paypay_gateway
     from discord_free import opa
     scopes = [x.strip() for x in str(a.get("scope") or "").split(",") if x.strip()]
@@ -1300,7 +1312,8 @@ async def _pp_login_state(bot, a):
 async def _pp_login_start(bot, a):
     from discord_free import paypay_login
     flow = paypay_login.FLOW
-    if not flow.start(paypay_login.clean_phone(a["phone"]), a["password"]):
+    # 2026-12-10：「🔀 操作する口座」で選んだ口座にログインする（前はいつもお店の口座＝持ち主の番号で入るとお店の口座が置き換わった）
+    if not flow.start(paypay_login.clean_phone(a["phone"]), a["password"], a.get("_account") or ""):
         wait = flow.locked_minutes()
         if wait:
             raise Fail(f"パスワード違いが続いたので、あと約{wait}分は試せません（PayPay のアカウントがロックされないようにするためです）。")
@@ -1315,7 +1328,7 @@ async def _pp_login_sms(bot, a):
     from discord_free import paypay_login
     if not paypay_login.link_ok(a["link"]):
         raise Fail("SMS のリンクの形ではないようです。数字のコードではなく、リンクをまるごと貼ってください。", {"state": "sms"})
-    if not paypay_login.FLOW.give(a["link"], ""):   # お店のログインだけ
+    if not paypay_login.FLOW.give(a["link"], a.get("_account") or ""):   # いま選んでいる口座のログインだけ（ほかの口座のログインに入れない）
         raise Fail("期限が切れました。ログインからやり直してください。")
     state = await paypay_login.FLOW.wait(120)
     return login_state_text(state), {"state": state}
@@ -1324,7 +1337,7 @@ async def _pp_login_sms(bot, a):
 @op("pp_login_cancel", "✖ PayPay ログインをやめる", "paypay", "change")
 async def _pp_login_cancel(bot, a):
     from discord_free import paypay_login
-    paypay_login.FLOW.cancel("")
+    paypay_login.FLOW.cancel(a.get("_account") or "")
     return "ログインをやめました。やり直すときはログインから。"
 
 
@@ -1361,6 +1374,7 @@ def web_login_text(state: str) -> str:
 @op("pp_weblogin_start", "🔑 連携用にウェブもログイン", "paypay", "change", vps_auth=True,
     args=(Arg("phone", "PayPay の電話番号", max_len=13), Arg("password", "PayPay のパスワード（保存しません）", max_len=256)))
 async def _pp_weblogin_start(bot, a):
+    _shop_account_only(a, "連携用のウェブログイン")
     from discord_free import paypay_login
     flow = paypay_login.WEBFLOW
     if not flow.start(paypay_login.clean_phone(a["phone"]), a["password"]):
@@ -1375,6 +1389,7 @@ async def _pp_weblogin_start(bot, a):
 @op("pp_weblogin_otp", "📩 数字コードを入れる", "paypay", "change", vps_auth=True,
     args=(Arg("code", "SMS に届いた数字コード", max_len=10),))
 async def _pp_weblogin_otp(bot, a):
+    _shop_account_only(a, "連携用のウェブログイン")
     from discord_free import paypay_login
     if not paypay_login.otp_ok(a["code"]):
         raise Fail("数字コードの形ではないようです（4〜8桁の数字）。SMS の数字を入れてください。", {"state": "sms"})
@@ -1386,6 +1401,7 @@ async def _pp_weblogin_otp(bot, a):
 
 @op("pp_weblogin_cancel", "✖ 連携ログインをやめる", "paypay", "change")
 async def _pp_weblogin_cancel(bot, a):
+    _shop_account_only(a, "連携用のウェブログイン")
     from discord_free import paypay_login
     paypay_login.WEBFLOW.cancel()
     return "連携ログインをやめました。"

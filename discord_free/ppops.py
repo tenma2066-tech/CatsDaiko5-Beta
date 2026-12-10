@@ -118,12 +118,21 @@ def _day(now: float) -> str:
     return time.strftime("%Y-%m-%d", time.localtime(now))
 
 
-def spent_today(settings, now: float | None = None) -> int:
-    """今日の合計。確定（done）だけでなく、予約中（reserved）・結果不明（unsure）も数える（上限を超えて二重に出ないように）。
-    状態の無い古い記録は確定として数える。"""
+def _acct() -> str:
+    """いま操作している PayPay の口座（空＝お店）。上限は口座ごとに数える（2026-12-10）。"""
+    try:
+        return G.active_account() or ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def spent_today(settings, now: float | None = None, account: str | None = None) -> int:
+    """今日の合計（いま操作している口座の分だけ）。確定（done）だけでなく、予約中（reserved）・結果不明（unsure）も数える
+    （上限を超えて二重に出ないように）。状態の無い古い記録は確定として数える。口座の印の無い古い記録はお店の分。"""
     now = time.time() if now is None else now
     day = _day(now)
-    return sum(int(x.get("yen", 0)) for x in settings.get("pp_spent") or [] if x.get("day") == day)
+    acct = _acct() if account is None else account
+    return sum(int(x.get("yen", 0)) for x in settings.get("pp_spent") or [] if x.get("day") == day and (x.get("acct") or "") == acct)
 
 
 def check_limit(settings, yen: int, now: float | None = None) -> str:
@@ -161,7 +170,7 @@ def reserve(settings, kind: str, yen: int, now: float | None = None) -> tuple[st
             return "", over
         rid = uuid.uuid4().hex
         rows = _rows(settings, now)
-        rows.append({"id": rid, "day": _day(now), "kind": kind, "yen": int(yen), "at": now, "order": "", "status": "reserved"})
+        rows.append({"id": rid, "day": _day(now), "kind": kind, "yen": int(yen), "at": now, "order": "", "status": "reserved", "acct": _acct()})
         settings.set("pp_spent", rows)
         return rid, ""
 
@@ -202,7 +211,7 @@ def record_spend(settings, kind: str, yen: int, now: float | None = None, order_
     with _spend_lock:
         rows = _rows(settings, now)
         rows.append({"id": uuid.uuid4().hex, "day": _day(now), "kind": kind, "yen": int(yen), "at": now,
-                     "order": str(order_id or ""), "status": "done"})
+                     "order": str(order_id or ""), "status": "done", "acct": _acct()})
         settings.set("pp_spent", rows)
 
 
@@ -218,7 +227,7 @@ def undo_spend(settings, kind: str, yen: int, order_id: str = "", now: float | N
         rows = list(settings.get("pp_spent") or [])
         for i in range(len(rows) - 1, -1, -1):
             r = rows[i]
-            if (r.get("kind") == kind and r.get("day") == day and int(r.get("yen", 0)) == int(yen)
+            if (r.get("kind") == kind and r.get("day") == day and int(r.get("yen", 0)) == int(yen) and (r.get("acct") or "") == _acct()
                     and r.get("order") and r["order"] == str(order_id) and r.get("status", "done") == "done"):
                 rows.pop(i)
                 settings.set("pp_spent", rows)
