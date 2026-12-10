@@ -75,7 +75,7 @@ class DirectOrders(unittest.TestCase):
         st.set_plan(GID, "buy")
         st.set_buy_cart(GID, ["nyanko"])
         st.extend(GID)                              # 買い切り確定（nyanko を購入）
-        st.set_markup(GID, "nyanko", 50, 100)       # 上乗せを付けても直結では無視される
+        st.set_markup(GID, "nyanko", 50, 100)       # 直結でも上乗せは付く（B 方式・全額が持ち主へ）
 
     def tearDown(self):
         for p in reversed(self.patches):
@@ -90,10 +90,11 @@ class DirectOrders(unittest.TestCase):
         VS.store().set_flag(GID, "pp_connected", True)
         self.assertEqual(VS.pp_direct_account(VS.store().get(GID), "nyanko", GID), "vp:%d" % GID)
         j = self.run_({"chars": "1-5", "items": ["XP"], "vp": str(GID)}).get_json()
-        self.assertEqual(j["amount"], 275)                               # 上乗せなし（直結）
         o = A._orders[j["order"]]
         self.assertEqual(o["pp_account"], "vp:%d" % GID)
-        self.assertEqual(o.get("vp_markup"), 0)
+        self.assertGreater(o.get("vp_markup"), 0)                        # 直結でも上乗せは付く（B 方式）
+        self.assertEqual(j["amount"], 275 + o["vp_markup"])               # 基本料金＋上乗せの全額を持ち主へ
+        self.assertTrue(any(b["label"] == "サーバー手数料" for b in j["breakdown"]))
         rows = [r for r in A._history_rows() if r["order_id"] == j["order"]]
         self.assertEqual(rows[0]["direct"], 1)                            # オーナーの売上から除く印
 
@@ -169,7 +170,7 @@ class ReviewFixes1210(DirectOrders):
         self.assertEqual((r.status_code, r.get_json()["code"]), (400, "coupon_invalid"))   # お店のクーポンは使えない
         with patch.object(A.admin_ops, "sale_pct", return_value=20):
             j = self.run_({"chars": "1-5", "items": ["XP"], "vp": str(GID)}).get_json()
-        self.assertEqual(j["amount"], 275)                                                   # お店のセールも付けない
+        self.assertEqual(j["amount"], 275 + A._orders[j["order"]]["vp_markup"])             # お店のセールも付けない（上乗せは割引前で計算）
         self.assertFalse(any(b.get("sale") for b in j["breakdown"]))
 
     def test_vp_from_outside_is_not_direct(self):
@@ -204,6 +205,8 @@ class ReviewFixes1210(DirectOrders):
         with patch.object(admin_ops, "_db", G._ledger):
             G.record_billing_paid(oid, "bill:T1", 275)
             self.assertEqual(admin_ops.paid_rows(), [])                                       # お店の売上表に出ない
+        e = VS.earnings(G, GID)
+        self.assertEqual((e["total"], e["count"]), (0, 0))                                    # 直結の上乗せは取り分（出金）に数えない（二重払い防止）
 
 
 class AccountInherit(Accounts):

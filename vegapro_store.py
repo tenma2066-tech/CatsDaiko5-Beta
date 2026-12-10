@@ -727,14 +727,14 @@ def store() -> PartnerStore:
 
 def earnings(ledger, guild_id) -> dict:
     """パートナーの取り分（上乗せの合計）。台帳の history の partner・markup 列から数える。
-    - total：完了した注文の上乗せ（確定）／count：その件数
+    - total：完了した注文の上乗せ（確定）／count：その件数。直結（direct=1）の注文は全額が持ち主の PayPay に入っているので数えない
     - waiting：支払い済みで、まだ完了していない注文の上乗せ（確定待ち。失敗・返金がありうるので出金には入れない）
     - paid_out：受け取り済み／requested：申請中／due：まだ受け取っていない確定分（申請中は除く・マイナスもある）
     - can_withdraw：due が PAYOUT_MIN 円以上で、申請が出ていない"""
     gid = str(guild_id)
     with ledger._ledger() as db:
         def total(states):
-            row = db.execute(f"SELECT COALESCE(SUM(markup),0), COUNT(*) FROM history WHERE partner=? AND markup IS NOT NULL AND COALESCE(shop,'') != 'vp_fee' "
+            row = db.execute(f"SELECT COALESCE(SUM(markup),0), COUNT(*) FROM history WHERE partner=? AND markup IS NOT NULL AND COALESCE(shop,'') != 'vp_fee' AND COALESCE(direct,0) = 0 "
                              f"AND state IN ({','.join('?' * len(states))})", (gid, *states)).fetchone()
             return int(row[0] or 0), int(row[1] or 0)
         done, count = total(DONE_STATES)

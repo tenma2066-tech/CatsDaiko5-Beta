@@ -1027,13 +1027,14 @@ PIXEL_NOTICE = ("⚠️ **接続のときのお願い**\n"
                 "・接続は TN SHOP の Mac を通して行います（お店の既存の仕組みと同じ）。\n"
                 "・PayPay のログインのとき、画面に **Pixel（確認用の端末）** が表示されることがあります。驚かないでください。\n"
                 "・電話番号・パスワードは**保存しません**（接続に使うだけ）。SMS のリンクはそのとき入れてください。\n"
-                "・接続できると、**買い切りで買ったメニューの売上**は、お店ではなく**あなたの PayPay に直接**入ります。")
+                "・接続できると、**買い切りで買ったメニューの売上（基本料金＋上乗せの全額）**は、お店ではなく**あなたの PayPay に直接**入ります。\n"
+                "・値段は「⚙️ 上乗せを変える」で決めます（基本料金に足した額がお客さんの支払い）。接続するまでは、お店が受け取り、上乗せ分があなたの取り分になります。")
 
 
 def pay_connect_text(p: dict, G, guild_id) -> str:
     aid = vegapro_store.pp_account_id(guild_id)
     connected = bool(p.get("pp_connected")) and G.mobile_saved(aid)
-    head = ("✅ **接続済み**：買い切りメニューの売上は、あなたの PayPay に直接入ります。" if connected
+    head = ("✅ **接続済み**：買い切りメニューの売上（上乗せ込みの全額）は、あなたの PayPay に直接入ります。" if connected
             else "🔌 **未接続**：下の「🔑 ログインして接続」から、あなたの PayPay をつないでください。")
     menus = "・".join(LABELS[k] for k in vegapro_store.bought_games(p)) or "（なし）"
     return head + f"\n買い切りで持っているメニュー：{menus}\n\n" + PIXEL_NOTICE

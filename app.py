@@ -4082,13 +4082,13 @@ def _place_order(job: dict, arguments: tuple, transfer_key, amount: int, breakdo
     # 金額はここ（お店の本体）でパートナーの設定から計算する。送られてくるのはサーバーIDだけ（金額は受け取らない）。
     vp_id, vp_markup = ("", 0) if free_coupon else _vp_markup(_order_shop({"job": job}), amount)
     vp_direct = _vp_direct_account(vp_id, _order_shop({"job": job})) if vp_id else ""
-    if vp_direct:   # ①買い切り直結：売上はすべて持ち主の PayPay へ。お店の上乗せ・サーバークーポンは付けない
+    if vp_direct:   # ①買い切り直結：基本料金＋上乗せの全額を持ち主の PayPay へ（B 方式・12/10）。サーバークーポンは付けない
         if coupon:   # お店（TN SHOP）のクーポンは、お店が受け取らない売上には使えない
             return reject(jsonify(error="このメニューはこのサーバーのお店の販売なので、TN SHOP のクーポンは使えません。", code="coupon_invalid"), 400)
         if amount != base_amount:   # お店のセール・割引も付けない（持ち主の売上が減らないように）
             amount = base_amount
             breakdown = [b for b in breakdown if not b.get("coupon")]
-        vp_markup = 0
+            vp_id, vp_markup = _vp_markup(_order_shop({"job": job}), amount)   # 上乗せは割引前の金額で計算し直す
         vp_code = ""
     if vp_id:
         if vp_markup > 0:
@@ -4785,9 +4785,7 @@ def _create_product_order(product: dict, amount: int, summary: str, admin_free: 
         if product.get("type") == "vp_fee":   # VEGA Pro の契約料：その提携サーバーの注文として扱う（上乗せなし・直結しない）
             vp_id, vp_markup, vp_direct = str(product.get("gid") or ""), 0, ""
         else:
-            vp_direct = _vp_direct_account(vp_id, vp_key) if vp_id else ""
-            if vp_direct:   # ①買い切り直結：持ち主の PayPay へ・上乗せなし
-                vp_markup = 0
+            vp_direct = _vp_direct_account(vp_id, vp_key) if vp_id else ""   # ①買い切り直結：上乗せ込みの全額を持ち主の PayPay へ
         if vp_markup > 0:
             breakdown.append({"label": "サーバー手数料", "count": 1, "unit": vp_markup})
             amount += vp_markup
