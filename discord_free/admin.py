@@ -210,8 +210,8 @@ def _day_start(days_ago: int = 0) -> float:
 def sales(G, since: float) -> dict:
     """台帳の記録（history）から、支払い済みの売上・件数と、無料で実行した件数を出す。"""
     with G._ledger() as db:
-        rows = db.execute(f"SELECT shop, amount FROM history WHERE created >= ? AND state IN ({','.join('?' * len(PAID_STATES))})",
-                          (since, *PAID_STATES)).fetchall()
+        rows = db.execute(f"SELECT shop, amount FROM history WHERE created >= ? AND COALESCE(direct,0)=0 "
+                          f"AND state IN ({','.join('?' * len(PAID_STATES))})", (since, *PAID_STATES)).fetchall()
     paid = [(r["shop"], int(r["amount"] or 0)) for r in rows if int(r["amount"] or 0) > 0]
     per: dict[str, int] = {}
     for shop, amount in paid:
@@ -353,7 +353,7 @@ def pause_text() -> str:
 
 # ---------------------------------------------------------------- ボタンの動き
 async def _run_op(ia, name: str, args: dict | None = None, *, title: str = "", pin: str = "", code: str = "",
-                  defer: bool | None = None, ticket: str = ""):
+                  defer: bool | None = None, ticket: str = "", account: str = ""):
     """操作の台帳（opsreg）を通して実行し、結果を押した人にだけ見せる。VPS の管理画面も同じ台帳を呼ぶ。
     見るだけの操作は見出しつき（埋め込み）、変える操作はふつうの文で返す。返事をしてから、パネルを作り直す。
     defer：先に「考え中」にするか（既定は見るだけの操作だけ。設定の変更はすぐ終わるので、そのまま返事をする）。"""
@@ -363,7 +363,7 @@ async def _run_op(ia, name: str, args: dict | None = None, *, title: str = "", p
         defer = o is None or o.kind == "view"
     if defer and not ia.response.is_done():
         await _thinking(ia)
-    r = await opsreg.call(ia.client, name, args, who=ia.user.id, via="discord", pin=pin, code=code, ticket=ticket, refresh_later=True)
+    r = await opsreg.call(ia.client, name, args, who=ia.user.id, via="discord", pin=pin, code=code, ticket=ticket, refresh_later=True, account=account)
     if not r["ok"]:
         await _send(ia, "⚠️ " + r["text"])
         if o is not None and o.needs_auth and console.locked_minutes(ia.client.settings):
@@ -882,6 +882,56 @@ def paypay_recent_text(limit: int = 15) -> str:
     return "\n".join(rows) or "取引はまだありません。"
 
 
+def _acct_of(ia) -> str:
+    """いま選んでいる PayPay アカウント（空＝お店）。"""
+    return getattr(ia.client, "_pp_acct", {}).get(ia.user.id, "")
+
+
+def _acct_label(account: str) -> str:
+    if not account:
+        return "🏠 お店（自分）"
+    try:
+        from discord_free import vegapro
+        p = vegapro.vegapro_store.store().get(account.split(":", 1)[1]) if account.startswith("vp:") else None
+        return f"🤝 {(p or {}).get('name') or account}"
+    except Exception:  # noqa: BLE001
+        return account
+
+
+class AccountSelect(discord.ui.Select):
+    """PayPay の口座を選ぶ。"""
+
+    def __init__(self, current: str):
+        import paypay_gateway as G
+        opts = [discord.SelectOption(label="🏠 お店（自分）", value="__self__", default=not current)]
+        for aid in G.connected_accounts()[:24]:
+            opts.append(discord.SelectOption(label=_acct_label(aid)[:100], value=aid, default=aid == current))
+        super().__init__(placeholder="操作する口座を選ぶ…", options=opts, min_values=1, max_values=1)
+
+    async def callback(self, ia: discord.Interaction):
+        if not _guard(ia):
+            return await ia.response.send_message(DENIED, ephemeral=True)
+        acct = "" if self.values[0] == "__self__" else self.values[0]
+        store = getattr(ia.client, "_pp_acct", None)
+        if store is None:
+            store = ia.client._pp_acct = {}
+        if acct:
+            store[ia.user.id] = acct
+        else:
+            store.pop(ia.user.id, None)
+        await ia.response.send_message(f"🔀 これからの PayPay の操作は **{_acct_label(acct)}** で行います（残高・送金・明細など）。", ephemeral=True)
+
+
+async def _pp_account(ia):
+    import paypay_gateway as G
+    if not G.connected_accounts():
+        return await ia.response.send_message("ほかの人の PayPay は、まだ1つも接続されていません。"
+                                              "（接続されると、ここに出ます。）", ephemeral=True)
+    v = discord.ui.View(timeout=300)
+    v.add_item(AccountSelect(_acct_of(ia)))
+    await ia.response.send_message(f"いまの口座：**{_acct_label(_acct_of(ia))}**\n操作する口座を選んでください。", view=v, ephemeral=True)
+
+
 class PayPayView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
@@ -894,12 +944,13 @@ class PayPayView(discord.ui.View):
         _btn(self, "💸 送金・出金・受け取り・明細", "free:adm:pp:ops", "pp_ops", discord.ButtonStyle.success, row=3)
         _btn(self, "✅ 受付をオン", "free:adm:pp:on", "pp_on", discord.ButtonStyle.success, row=2)
         _btn(self, "⛔ 受付をオフ", "free:adm:pp:off", "pp_off", discord.ButtonStyle.danger, row=2)
+        _btn(self, "🔀 操作する口座", "free:adm:pp:acct", "pp_account", discord.ButtonStyle.secondary, row=2)
         _btn(self, "🔗 連携用にウェブもログイン", "free:adm:pp:weblogin", "pp_weblogin", discord.ButtonStyle.secondary, row=1)
         _btn(self, "🧪 連携ログインの診断", "free:adm:pp:webdiag", "pp_webdiag", discord.ButtonStyle.secondary, row=2)
 
 
 async def _pp_bal(ia):
-    await _run_op(ia, "pp_balance", title="💴 PayPay の残高")
+    await _run_op(ia, "pp_balance", title=f"💴 PayPay の残高（{_acct_label(_acct_of(ia))}）", account=_acct_of(ia))
 
 
 def balance_text(r: dict) -> str:
@@ -916,11 +967,11 @@ def balance_text(r: dict) -> str:
 
 
 async def _pp_hist(ia):
-    await _run_op(ia, "pp_recent", title="📜 PayPay 最近の取引（新しい順）")
+    await _run_op(ia, "pp_recent", title=f"📜 最近の取引（{_acct_label(_acct_of(ia))}）", account=_acct_of(ia))
 
 
 async def _pp_check(ia):
-    await _run_op(ia, "pp_check")
+    await _run_op(ia, "pp_check", account=_acct_of(ia))
     await ia.client.refresh_panels({"admin_paypay"})
 
 
@@ -941,7 +992,7 @@ class FindTxnModal(discord.ui.Modal, title="取引番号で照合"):
     yen = discord.ui.TextInput(label="金額（円）", max_length=7)
 
     async def on_submit(self, interaction: discord.Interaction):
-        await _run_op(interaction, "pp_find", {"txn": str(self.txn.value), "yen": str(self.yen.value)}, defer=True)
+        await _run_op(interaction, "pp_find", {"txn": str(self.txn.value), "yen": str(self.yen.value)}, defer=True, account=_acct_of(interaction))
 
 
 async def _pp_find(ia):
@@ -1165,7 +1216,7 @@ async def _ky_status(ia):
 ACTIONS["ky_status"] = _ky_status
 TITLES["admin_paypay"] = "🟥 PayPay"
 VIEWS["admin_paypay"] = PayPayView
-ACTIONS.update({"pp_bal": _pp_bal, "pp_hist": _pp_hist, "pp_check": _pp_check, "pp_on": _pp_on, "pp_off": _pp_off,
+ACTIONS.update({"pp_bal": _pp_bal, "pp_hist": _pp_hist, "pp_check": _pp_check, "pp_on": _pp_on, "pp_off": _pp_off, "pp_account": _pp_account,
                 "pp_find": _pp_find})
 
 
@@ -2403,7 +2454,7 @@ class MoneyConfirm(discord.ui.View):
             args["passcode"] = self.target.get("passcode", "")
         elif self.kind == "send":
             args.update(paypay_id=self.target["term"], name=self.target.get("name", ""))
-        r = await opsreg.call(ia.client, self.OPS[self.kind], args, who=ia.user.id, ticket=self.ticket)
+        r = await opsreg.call(ia.client, self.OPS[self.kind], args, who=ia.user.id, ticket=self.ticket, account=_acct_of(ia))
         await ia.followup.send(r["text"] if r["ok"] else "⚠️ " + r["text"], ephemeral=True)
 
     @discord.ui.button(label="やめる", style=discord.ButtonStyle.secondary)
@@ -2458,9 +2509,9 @@ class LinkConfirm(discord.ui.View):
         await ia.response.edit_message(content="▶️ 実行しています…", view=None)
         from discord_free import opsreg
         if self.kind == "cancel":
-            r = await opsreg.call(ia.client, "pp_link_cancel", {"url": self.url}, who=ia.user.id)
+            r = await opsreg.call(ia.client, "pp_link_cancel", {"url": self.url}, who=ia.user.id, account=_acct_of(ia))
         else:
-            r = await opsreg.call(ia.client, "pp_link_accept", {"url": self.url, "passcode": self.passcode}, who=ia.user.id)
+            r = await opsreg.call(ia.client, "pp_link_accept", {"url": self.url, "passcode": self.passcode}, who=ia.user.id, account=_acct_of(ia))
         await ia.followup.send(r["text"] if r["ok"] else "⚠️ " + r["text"], ephemeral=True)
 
     @discord.ui.button(label="やめる", style=discord.ButtonStyle.secondary)

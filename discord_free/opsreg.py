@@ -146,7 +146,7 @@ def _fail(title: str, text: str) -> dict:
 
 
 async def call(bot, name: str, raw_args: dict | None = None, *, who: str | int = "", via: str = "discord",
-               pin: str = "", code: str = "", ticket: str = "", refresh_later: bool = False) -> dict:
+               pin: str = "", code: str = "", ticket: str = "", refresh_later: bool = False, account: str = "") -> dict:
     """台帳の操作を実行する。戻り値は {ok, title, text, kind, refresh}。お金・遠隔操作は、ここで二段構えを確かめる。
     refresh_later=True なら、パネルの作り直しはせず refresh に入れて返す（Discord は先に返事をしてから作り直す＝3秒の制限に収める）。"""
     o = REG.get(name)
@@ -174,8 +174,15 @@ async def call(bot, name: str, raw_args: dict | None = None, *, who: str | int =
     who_label = f"<@{who}>" if str(who).isdigit() and int(who) > 0 else (str(who) or "管理者")
     run_args = {**args, "_who": who_label + ("（VPS から）" if via == "vps" else ""), "_uid": int(who) if str(who).isdigit() else 0}
     data: dict = {}
+    # 口座の指定があるときは、この操作のあいだだけ、その口座に切りかえる。
+    import paypay_gateway as _G
+    acct = _G._norm_account(account)
+    if acct and o.group == "paypay" and acct not in _G.connected_accounts():
+        return _fail(o.label, "その PayPay アカウントは接続されていません。")
+    run_args["_account"] = acct
     try:
-        text = await o.run(bot, run_args)
+        with _G.use_account(acct):
+            text = await o.run(bot, run_args)
         if isinstance(text, tuple):
             text, data = text
     except Fail as exc:

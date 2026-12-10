@@ -361,14 +361,20 @@ class LoginStore(unittest.TestCase):
     def test_store_saves_web_session_when_mobile_ok(self):
         import discord_free.paypay_login as L
         calls = {}
+        import contextlib
+
+        @contextlib.contextmanager
+        def _use_account(aid=""):
+            yield
         fake_g = SimpleNamespace(
+            use_account=_use_account,
             mobile_account=lambda: None,
-            set_mobile_account=lambda *a: calls.setdefault("mobile", a),
+            set_mobile_account=lambda *a, **k: calls.setdefault("mobile", a),
             mobile_verify=AsyncMock(return_value={"ok": True, "balance": 100}),
             web_verify=AsyncMock(return_value={"ok": True}),
             set_web_session=lambda c: calls.setdefault("web", c),
             clear_web_session=lambda: calls.setdefault("web_cleared", True),
-            clear_mobile_account=lambda: None, _write_mobile=lambda d: None)
+            clear_mobile_account=lambda *a, **k: None, _write_mobile=lambda d: None)
         fake_pay = SimpleNamespace(paypay_billing=lambda: True, set_switches=lambda s: None, switches=lambda: {}, forget=lambda: None)
         out = {"access_token": "a" * 30, "refresh_token": "b" * 30, "device_uuid": "d", "web_cookies": {"ppweb": "V1"}}
         with patch.dict("sys.modules", {"paypay_gateway": fake_g, "payments": fake_pay}):

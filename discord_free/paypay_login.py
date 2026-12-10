@@ -51,28 +51,32 @@ def _saved_web_token(G) -> bool:
         return False
 
 
-def store(out: dict) -> dict:
-    """発行したトークンを取り込んで確かめる。戻り値 {ok, balance, reason}。
-    PayPay の受付がオフのあいだは、お店の「PayPay」スイッチも切っておく（接続しただけで Kyash 払いの割引が止まらないように）。"""
+def store(out: dict, account: str = "") -> dict:
+    """発行したトークンを取り込んで確かめる。戻り値 {ok, balance, reason}。account を渡すと、その口座
+    （提携サーバーの持ち主の PayPay）に取り込む＝お店（オーナー）の受付スイッチ・連携用ログインには触れない。
+    account が空のときは、お店の「PayPay」スイッチも切っておく（接続しただけで Kyash 払いの割引が止まらないように）。"""
     import payments
     import paypay_gateway as G
-    if not payments.paypay_billing():
+    if not account and not payments.paypay_billing():
         payments.set_switches({**payments.switches(), "paypay": False})
-    try:
-        before = G.mobile_account()
-    except Exception:  # noqa: BLE001  前の接続が読めない（鍵が違う等）→ 無かったものとして進める
-        before = None
-    G.set_mobile_account(out["access_token"], out["refresh_token"], out["device_uuid"])
-    res = {"ok": False, "reason": "確認できませんでした"}
-    for i in range(VERIFY_TRIES):   # 発行した直後の一時的な通信エラーで、せっかくのトークンを捨てない
-        res = asyncio.run(G.mobile_verify())
-        if res.get("ok"):
-            break
-        if i + 1 < VERIFY_TRIES:
-            time.sleep(3)
-    if not res.get("ok"):   # 新しいトークンが使えない → 前の接続に戻す（前も無ければ空にする）
-        G._write_mobile(before) if before else G.clear_mobile_account()
-    elif out.get("web_cookies") and not (_saved_web_token(G)):   # モバイルが使えたときだけ（連携用ログインのトークンがあるときは上書きしない）
+    with G.use_account(account):
+        try:
+            before = G.mobile_account()
+        except Exception:  # noqa: BLE001  前の接続が読めない（鍵が違う等）→ 無かったものとして進める
+            before = None
+        G.set_mobile_account(out["access_token"], out["refresh_token"], out["device_uuid"], account=account)
+        res = {"ok": False, "reason": "確認できませんでした"}
+        for i in range(VERIFY_TRIES):   # 発行した直後の一時的な通信エラーで、せっかくのトークンを捨てない
+            res = asyncio.run(G.mobile_verify(account=account))
+            if res.get("ok"):
+                break
+            if i + 1 < VERIFY_TRIES:
+                time.sleep(3)
+        if not res.get("ok"):   # 新しいトークンが使えない → 前の接続に戻す（前も無ければ空にする）
+            G._write_mobile(before) if before else G.clear_mobile_account(account=account)
+    if account:   # 提携サーバーの持ち主の口座：お店の受付・連携用ログインは変えない
+        return res
+    if res.get("ok") and out.get("web_cookies") and not (_saved_web_token(G)):   # モバイルが使えたときだけ（連携用ログインのトークンがあるときは上書きしない）
         try:
             wv = asyncio.run(G.web_verify(out["web_cookies"]))   # 保存の前に、その場で「本人ログイン」か検証（一発を無駄にしない）
             res["web"] = bool(wv.get("ok"))
@@ -92,7 +96,7 @@ class Flow:
 
     def __init__(self, mint=None, store_fn=None):
         self._mint, self._store = mint, store_fn or store
-        self.state, self.message, self.balance = "idle", "", None
+        self.state, self.message, self.balance, self.account = "idle", "", None, ""
         self._lock = threading.Lock()
         self._got = threading.Event()
         self._link = ""
@@ -111,11 +115,11 @@ class Flow:
         """SMS 待ちをやめる（番号を間違えた・SMS が来ない）。"""
         return self.give("")
 
-    def start(self, phone: str, password: str) -> bool:
+    def start(self, phone: str, password: str, account: str = "") -> bool:
         with self._lock:
             if self.busy() or self.locked_minutes():
                 return False
-            self.state, self.message, self.balance, self._link = "starting", "", None, ""
+            self.state, self.message, self.balance, self._link, self.account = "starting", "", None, "", account
             self._got.clear()
         threading.Thread(target=self._run, args=(phone, password), daemon=True, name="paypay-login").start()
         return True
@@ -139,7 +143,7 @@ class Flow:
         try:
             mint = self._mint or _mint_module().mint
             out = mint(phone, password, self._ask)
-            res = self._store(out)
+            res = self._store(out, self.account) if self.account else self._store(out)
             if res.get("ok"):
                 self.balance = res.get("balance")
                 self.state = "done"

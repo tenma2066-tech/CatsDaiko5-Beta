@@ -136,6 +136,19 @@ def buy_cart(p: dict | None) -> list:
     return [k for k in KEYS if k in (plan_of(p).get("cart") or []) and k not in have]
 
 
+def pp_account_id(guild_id) -> str:
+    """このサーバーの PayPay 受取アカウントのID（paypay_gateway 側のファイル名に使う）。"""
+    return "vp:" + str(guild_id)
+
+
+def pp_direct_account(p: dict | None, game: str, guild_id) -> str:
+    """①買い切りメニューの直結：そのメニューを買い切りで持っていて、持ち主の PayPay が接続済みなら、そのアカウントID。
+    そうでなければ空（＝ふつうにお店＝オーナーが受け取る）。"""
+    if not p or not p.get("pp_connected"):
+        return ""
+    return pp_account_id(guild_id) if game in bought_games(p) else ""
+
+
 def effective_kind(p: dict | None, now: float | None = None, game: str | None = None) -> str:
     """いま効いているプラン（2026-12-09 先払い）：月額は払った期間の中だけ、買い切りは払ったメニューだけ。それ以外は 🆓 無料。
     game を渡すと、そのメニューについて（買い切りは買ったメニューだけ "buy"）。"""
@@ -147,6 +160,16 @@ def effective_kind(p: dict | None, now: float | None = None, game: str | None = 
         have = bought_games(p)
         return "buy" if (game in have if game else bool(have)) else "free"
     return "free"
+
+
+def is_paid(p: dict | None, now: float | None = None) -> bool:
+    """「サブスク以上」（お金を払っている）か：Plus/Max が期間内、または買い切りを1つ以上持っている。
+    ②パネルの見た目の変更など、有料だけの機能の判定に使う。"""
+    pl = plan_of(p)
+    now = time.time() if now is None else now
+    if pl["monthly"] and pl["kind"] in ("plus", "max") and pl["until"] > now:
+        return True
+    return bool(bought_games(p))
 
 
 def contract_ok(p: dict | None, now: float | None = None) -> bool:
@@ -337,7 +360,7 @@ class PartnerStore:
 
     def set_flag(self, guild_id, key: str, value) -> bool:
         """持ち主の切りかえ（autopay・closing）と、点検の印（checked）。"""
-        if key not in ("autopay", "closing", "checked", "agreed_at", "receipts", "ticket_ai", "join_log"):
+        if key not in ("autopay", "closing", "checked", "agreed_at", "receipts", "ticket_ai", "join_log", "pp_connected", "pp_label", "pp_requested"):
             raise ValueError(key)
         def fn(p):
             if value is None:
@@ -464,15 +487,17 @@ class PartnerStore:
         return dict(c) if c else None
 
     # ---- パネルの見た目（持ち主が決める）と、置いたパネルの場所
-    def set_look(self, guild_id, key: str, title: str = "", desc: str = "", image: str = "", color: int | None = None) -> dict | None:
+    def set_look(self, guild_id, key: str, title: str = "", desc: str = "", image: str = "", color: int | None = None,
+                 thumb: str = "") -> dict | None:
         if key not in KEYS:
             raise ValueError("key")
-        image = str(image or "").strip()
-        if image and not image.startswith("https://"):
-            raise ValueError("image")
+        image, thumb = str(image or "").strip(), str(thumb or "").strip()
+        for url in (image, thumb):
+            if url and not url.startswith("https://"):
+                raise ValueError("image")
 
         def fn(p):
-            look = {"title": str(title or "")[:100], "desc": str(desc or "")[:1500], "image": image[:400]}
+            look = {"title": str(title or "")[:100], "desc": str(desc or "")[:1500], "image": image[:400], "thumb": thumb[:400]}
             if color is not None:
                 look["color"] = int(color) & 0xFFFFFF
             p.setdefault("looks", {})[key] = look

@@ -3554,7 +3554,8 @@ def _history_rows() -> list:
                                        **({"coupon": True} if b.get("coupon") else {})}
                                       for b in (v.get("breakdown") or [])[:40] if isinstance(b, dict)], ensure_ascii=False),
                  "coupon_kind": v.get("coupon_kind"),
-                 "partner": v.get("vp") or None, "markup": int(v.get("vp_markup") or 0) if v.get("vp") else None}
+                 "partner": v.get("vp") or None, "markup": int(v.get("vp_markup") or 0) if v.get("vp") else None,
+                 "direct": 1 if v.get("pp_account") else None}
                 for k, v in _orders.items()]
 
 
@@ -3935,6 +3936,18 @@ def _vp_markup(key, amount: int) -> tuple[str, int]:
         return "", 0
 
 
+def _vp_direct_account(vp_id: str, key: str) -> str:
+    """①買い切り直結：この注文（提携サーバー vp_id・メニュー key）の売上を、持ち主の PayPay に直接入れるなら、そのアカウントID。
+    買い切りで持っていて PayPay 接続済みのメニューだけ。ふつうは空（＝お店＝オーナーが受け取る）。"""
+    if not vp_id or not key:
+        return ""
+    try:
+        return vegapro_store.pp_direct_account(vegapro_store.store().get(vp_id), key, vp_id)
+    except Exception:  # noqa: BLE001
+        _log_orders.exception("vegapro direct account failed")
+        return ""
+
+
 def _vp_coupon_off(vp_id: str, code: str, amount: int) -> tuple[int, str]:
     """サーバークーポンの値引き額（円）と、使えないときの理由。支払い額の COUPON_MAX_OFF% まで。"""
     try:
@@ -4066,6 +4079,10 @@ def _place_order(job: dict, arguments: tuple, transfer_key, amount: int, breakdo
     # 🤝 VEGA Pro（提携サーバー）：そのサーバーの上乗せを、割引をすべて済ませた金額に足す（0円の注文には足さない）。
     # 金額はここ（お店の本体）でパートナーの設定から計算する。送られてくるのはサーバーIDだけ（金額は受け取らない）。
     vp_id, vp_markup = ("", 0) if free_coupon else _vp_markup(_order_shop({"job": job}), amount)
+    vp_direct = _vp_direct_account(vp_id, _order_shop({"job": job})) if vp_id else ""
+    if vp_direct:   # ①買い切り直結：売上はすべて持ち主の PayPay へ。お店の上乗せ・サーバークーポンは付けない
+        vp_markup = 0
+        vp_code = ""
     if vp_id:
         if vp_markup > 0:
             breakdown.append({"label": "サーバー手数料", "count": 1, "unit": vp_markup})
@@ -4139,7 +4156,8 @@ def _place_order(job: dict, arguments: tuple, transfer_key, amount: int, breakdo
                                  "job": job, "arguments": arguments, "transfer_key": transfer_key,
                                  "breakdown": breakdown, "skipped": skipped, "summary": summary,
                                  "coupon": coupon or None, "base_amount": base_amount, "ip": _client_ip(),
-                                 **({"vp": vp_id, "vp_markup": vp_markup} if vp_id else {})}
+                                 **({"vp": vp_id, "vp_markup": vp_markup} if vp_id else {}),
+                                 **({"pp_account": vp_direct} if vp_direct else {})}
     for c, k in trimmed_coupons:          # 閉じた古い注文が押さえていたクーポンは、使えるように戻す
         try:
             paypay_gateway.coupon_release(c, k)
@@ -4755,16 +4773,22 @@ def _create_product_order(product: dict, amount: int, summary: str, admin_free: 
             breakdown.append({"label": f"{payments.PAYPAY_OFF_LABEL}（{off_pct}%引き）", "count": 1, "unit": discounted - amount,
                               "coupon": True, "sale": True})
             amount = discounted
-        vp_id, vp_markup = _vp_markup(vegapro_store.PRODUCT_KEY.get(str(product.get("type") or "")), amount)   # 🤝 VEGA Pro の上乗せ
-        if product.get("type") == "vp_fee":   # VEGA Pro の契約料：その提携サーバーの注文として扱う（上乗せなし）
-            vp_id, vp_markup = str(product.get("gid") or ""), 0
+        vp_key = vegapro_store.PRODUCT_KEY.get(str(product.get("type") or ""))
+        vp_id, vp_markup = _vp_markup(vp_key, amount)   # 🤝 VEGA Pro の上乗せ
+        if product.get("type") == "vp_fee":   # VEGA Pro の契約料：その提携サーバーの注文として扱う（上乗せなし・直結しない）
+            vp_id, vp_markup, vp_direct = str(product.get("gid") or ""), 0, ""
+        else:
+            vp_direct = _vp_direct_account(vp_id, vp_key) if vp_id else ""
+            if vp_direct:   # ①買い切り直結：持ち主の PayPay へ・上乗せなし
+                vp_markup = 0
         if vp_markup > 0:
             breakdown.append({"label": "サーバー手数料", "count": 1, "unit": vp_markup})
             amount += vp_markup
         _orders[order_id] = {"owner": me, "uid": _uid(me), "state": "unpaid", "amount": amount, "created": time.time(),
                              "job": None, "arguments": None, "transfer_key": None, "product": product,
                              "breakdown": breakdown, "skipped": [], "summary": summary, "coupon": None, "base_amount": base_amount,
-                             "ip": _client_ip(), **({"vp": vp_id, "vp_markup": vp_markup} if vp_id else {})}
+                             "ip": _client_ip(), **({"vp": vp_id, "vp_markup": vp_markup} if vp_id else {}),
+                             **({"pp_account": vp_direct} if vp_direct else {})}
     _persist_orders()
     return jsonify(order=order_id, amount=amount, breakdown=breakdown)
 
@@ -5606,14 +5630,17 @@ def order_billing_link(order_id: str):
             return jsonify(error="この注文は、いま請求リンクを作れる状態ではありません。", code="bad_state"), 409
         amount = int(order["amount"])
         need_seen = order.get("bill_seen") is None
+        pp_acct = str(order.get("pp_account") or "")   # ①買い切り直結：持ち主の PayPay で請求リンクを作る
     try:
+        if pp_acct and not paypay_gateway.mobile_saved(pp_acct):
+            return jsonify(error="このサーバーの PayPay がまだ接続されていません。管理者にお知らせください。", code="pp_unconnected"), 402
         if need_seen:   # 最初の1回だけ：いまある取引を控える（照合で「前からあった取引」を入金と認めないため）
-            seen = asyncio.run(paypay_gateway.history_snapshot())
+            seen = asyncio.run(paypay_gateway.history_snapshot(account=pp_acct))
             with _orders_lock:
                 if order.get("bill_seen") is None:
                     order["bill_seen"] = seen
             _persist_orders()
-        res = asyncio.run(paypay_gateway.create_billing_link(amount))
+        res = asyncio.run(paypay_gateway.create_billing_link(amount, account=pp_acct))
     except paypay_gateway.PayPayError as exc:
         return jsonify(error=exc.message, code=exc.code), 402
     except Exception:
@@ -5836,6 +5863,13 @@ def _pay_order(order_id: str):
     # 請求リンク方式（追加の受け取り）：お客さんが請求リンクに払い、取引番号を入れてきた場合はこちらで照合する。
     # スイッチがオンで、取引番号が来ていて、PayPay が使えるときだけ。従来の送金リンク貼り付けはそのまま残る。
     billing_no = str(data.get("order_no", "")).strip()
+    if need_pay and order.get("pp_account"):   # ①買い切り直結：持ち主の PayPay 宛て。請求リンク（取引番号）だけで照合する
+        if not billing_no:
+            with _orders_lock:
+                order["state"] = prev_state
+            return jsonify(error="このご注文は「PayPayで支払う」からお支払い用のリンクを出し、取引番号を入れてお支払いください（送金リンクは使えません）。",
+                           code="billing_only"), 400
+        return _pay_order_billing(order_id, order, billing_no, prev_state)
     if need_pay and billing_no and payments.paypay_billing() and payments.switches().get("paypay"):
         return _pay_order_billing(order_id, order, billing_no, prev_state)
     if need_pay and _is_billing_code(order.get("link_code")):
@@ -5919,7 +5953,8 @@ def _pay_order_billing(order_id: str, order: dict, billing_no: str, prev_state: 
             order["state"] = prev_state
         return jsonify(error="先に「PayPayで支払う」からお支払い用のリンクを出して、そこにお支払いください。", code="billing_no_link"), 400
     try:
-        res = asyncio.run(paypay_gateway.verify_by_history(billing_no, order["amount"], known=set(order["bill_seen"])))
+        res = asyncio.run(paypay_gateway.verify_by_history(billing_no, order["amount"], known=set(order["bill_seen"]),
+                                                           account=str(order.get("pp_account") or "")))
     except paypay_gateway.PayPayError as exc:
         with _orders_lock:
             order["state"] = prev_state

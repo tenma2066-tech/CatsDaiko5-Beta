@@ -1706,7 +1706,7 @@ class PayPayLoginFlow(unittest.TestCase):
         old = {"access_token": "OLD", "refresh_token": "R", "device_uuid": "D"}
         written = []
 
-        async def verify():
+        async def verify(*a, **k):
             return {"ok": False, "reason": "S0001"}
         with patch.object(PG, "mobile_account", return_value=old), patch.object(PG, "set_mobile_account"), \
                 patch.object(PG, "mobile_verify", side_effect=verify), patch.object(PG, "_write_mobile", side_effect=written.append), \

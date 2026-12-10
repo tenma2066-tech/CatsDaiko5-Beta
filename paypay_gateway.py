@@ -7,6 +7,7 @@ uncertain accept result is never retried automatically.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import hashlib
 import json
 import logging
@@ -447,11 +448,63 @@ _MOBILE_FILE = _ROOT / "mobile.enc"
 UUID_LOOSE_RE = re.compile(r"^[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}$")
 TOKEN_CHARS_RE = re.compile(r"^[A-Za-z0-9._~+/=:-]{20,4096}$")
 
+# ---- 受取アカウントの切り替え（2026-12-10）。既定（空）は今までどおりオーナーの mobile.enc。
+# VEGA Pro の提携サーバーの持ち主が自分の PayPay を接続する（買い切りメニューの売上を直接受ける）ために、
+# アカウントIDごとに別のファイル（mobile.<id>.enc）へ保存する。処理の入口で use_account(id) を使うと、その処理の間だけ切り替わる。
+_ACCOUNT_RE = re.compile(r"[A-Za-z0-9:_-]{1,40}")
+_ACTIVE_ACCOUNT: contextvars.ContextVar[str] = contextvars.ContextVar("pp_account", default="")
 
-def mobile_saved() -> bool:
+
+def _norm_account(account_id) -> str:
+    account_id = str(account_id or "").strip()
+    return account_id if account_id and _ACCOUNT_RE.fullmatch(account_id) else ""
+
+
+@contextmanager
+def use_account(account_id: str = ""):
+    """この中の PayPay 処理は、指定したアカウント（空＝オーナー）で動く。asyncio.run / to_thread はこの文脈を引き継ぐ。"""
+    token = _ACTIVE_ACCOUNT.set(_norm_account(account_id))
+    try:
+        yield
+    finally:
+        _ACTIVE_ACCOUNT.reset(token)
+
+
+def active_account() -> str:
+    return _ACTIVE_ACCOUNT.get()
+
+
+def _acct_suffix(account_id: str) -> str:
+    return account_id.replace(":", "_")
+
+
+def _mobile_file(account_id: str | None = None) -> Path:
+    aid = _ACTIVE_ACCOUNT.get() if account_id is None else _norm_account(account_id)
+    return _MOBILE_FILE if not aid else _ROOT / f"mobile.{_acct_suffix(aid)}.enc"
+
+
+def _mobile_blob(account_id: str | None = None) -> str:
+    aid = _ACTIVE_ACCOUNT.get() if account_id is None else _norm_account(account_id)
+    return "paypay/mobile.enc" if not aid else f"paypay/mobile.{_acct_suffix(aid)}.enc"
+
+
+def connected_accounts() -> list[str]:
+    """オーナー以外で、トークンを取り込んであるアカウントIDの一覧（管理画面の選択用）。ローカルのファイルから拾う。"""
+    out = []
+    try:
+        for f in sorted(_ROOT.glob("mobile.*.enc")):
+            name = f.name[len("mobile."):-len(".enc")]
+            if name and f.stat().st_size > 2:
+                out.append(name.replace("_", ":", 1) if name.startswith("vp_") else name)
+    except OSError:
+        pass
+    return out
+
+
+def mobile_saved(account_id: str | None = None) -> bool:
     """モバイルのトークンを取り込んであるか。"""
     try:
-        return bool(github_runtime_store.read_blob("paypay/mobile.enc", _MOBILE_FILE))
+        return bool(github_runtime_store.read_blob(_mobile_blob(account_id), _mobile_file(account_id)))
     except github_runtime_store.RuntimeStoreError:
         return True
 
@@ -460,17 +513,17 @@ def _write_mobile(data: dict) -> None:
     raw = _cipher().encrypt(json.dumps(data).encode())
     if github_runtime_store.enabled():
         try:
-            github_runtime_store.write_blob("paypay/mobile.enc", raw)
+            github_runtime_store.write_blob(_mobile_blob(), raw)
         except github_runtime_store.RuntimeStoreError as exc:
             raise PayPayError("runtime_store", str(exc)) from exc
         return
-    _write_private(_MOBILE_FILE, raw)
+    _write_private(_mobile_file(), raw)
 
 
 def mobile_account() -> dict | None:
-    """取り込んだモバイルの受取アカウント（無ければ None）。"""
+    """取り込んだモバイルの受取アカウント（無ければ None）。いまの文脈のアカウント（use_account）。"""
     try:
-        raw = github_runtime_store.read_blob("paypay/mobile.enc", _MOBILE_FILE)
+        raw = github_runtime_store.read_blob(_mobile_blob(), _mobile_file())
     except github_runtime_store.RuntimeStoreError as exc:
         raise PayPayError("runtime_store", str(exc)) from exc
     if not raw:
@@ -486,20 +539,23 @@ def mobile_account() -> dict | None:
     return data
 
 
-def set_mobile_account(access_token: str, refresh_token: str, device_uuid: str) -> None:
-    """モバイルの受取トークンを取り込む（取り込み方式）。別の管理ツールで作ったトークンを貼り付ける。"""
+def set_mobile_account(access_token: str, refresh_token: str, device_uuid: str, account: str = "") -> None:
+    """モバイルの受取トークンを取り込む（取り込み方式）。別の管理ツールで作ったトークンを貼り付ける。
+    account を渡すと、そのアカウント（提携サーバーの持ち主の PayPay など）に取り込む。"""
     at, rt, du = (access_token or "").strip(), (refresh_token or "").strip(), (device_uuid or "").strip()
     if not TOKEN_CHARS_RE.fullmatch(at) or not TOKEN_CHARS_RE.fullmatch(rt):
         raise PayPayError("bad_mobile_token", "アクセストークンまたはリフレッシュトークンの形が正しくありません。")
     if not UUID_LOOSE_RE.fullmatch(du):
         raise PayPayError("bad_mobile_token", "Device-UUID の形が正しくありません（例: b57f484e-893d-3cdb-bf3f-831525685afc）。")
-    _write_mobile({"access_token": at, "refresh_token": rt, "device_uuid": du,
-                   "refreshed_at": time.time(), "imported_at": time.time()})
+    with use_account(account):
+        _write_mobile({"access_token": at, "refresh_token": rt, "device_uuid": du,
+                       "refreshed_at": time.time(), "imported_at": time.time()})
 
 
-def clear_mobile_account() -> None:
+def clear_mobile_account(account: str = "") -> None:
     """取り込んだモバイルのトークンを消す（受け取りはWeb経路に戻る）。"""
-    _write_mobile({})
+    with use_account(account):
+        _write_mobile({})
 
 
 # ---- Web ログインのセッション（連携＝OPA の承認など、「本人ログイン」が要る操作のため。2026-12-04）
@@ -669,9 +725,14 @@ async def _fresh_mobile(force: bool = False) -> dict:
     return account
 
 
-async def mobile_verify(access_token: str = "", refresh_token: str = "", device_uuid: str = "") -> dict:
+async def mobile_verify(access_token: str = "", refresh_token: str = "", device_uuid: str = "", account: str = "") -> dict:
     """モバイルのトークンが使えるか確かめる（残高の情報を1回取るだけ。受け取りはしない）。
     引数を渡したら保存前の試し、空なら保存済みで確かめる。戻り値は {ok, balance, reason}。"""
+    with use_account(account):
+        return await _mobile_verify(access_token, refresh_token, device_uuid)
+
+
+async def _mobile_verify(access_token: str = "", refresh_token: str = "", device_uuid: str = "") -> dict:
     if access_token or refresh_token or device_uuid:
         account = {"access_token": (access_token or "").strip(), "refresh_token": (refresh_token or "").strip(),
                    "device_uuid": (device_uuid or "").strip(), "refreshed_at": 0}
@@ -1000,10 +1061,16 @@ async def resolve_payment_link(url: str, max_hops: int = 6) -> dict:
     return {"code": "", "chain": chain}
 
 
-async def create_billing_link(amount: int) -> dict:
-    """お店の請求リンク（P2P Code）を作る。お客さんはこのリンクに払う。戻り値は {link, code}。"""
+async def create_billing_link(amount: int, account: str = "") -> dict:
+    """お店の請求リンク（P2P Code）を作る。お客さんはこのリンクに払う。戻り値は {link, code}。
+    account を渡すと、そのアカウント（提携サーバーの持ち主の PayPay）で作る＝その人が受け取る。"""
     if not isinstance(amount, int) or not 1 <= amount <= 1000000:
         raise PayPayError("bad_amount", "金額が正しくありません。")
+    with use_account(account):
+        return await _create_billing_link(amount)
+
+
+async def _create_billing_link(amount: int) -> dict:
     status, body = await _mobile_post(MOBILE_CREATE_CODE, {"payPayLang": "ja"},
                                       {"amount": amount, "sessionId": str(uuid4())})
     header = body.get("header") if isinstance(body, dict) else None
@@ -1205,9 +1272,14 @@ def _balance_of(payload) -> int | None:
     return None
 
 
-async def history_snapshot() -> list:
+async def history_snapshot(account: str = "") -> list:
     """いまの取引履歴（新しい方から1ページ）の取引番号。請求リンクを出す直前に控えておき、照合のとき
     「これより前からあった取引」を入金として認めないために使う（昔の支払い・返金の番号の使い回しを防ぐ）。"""
+    with use_account(account):
+        return await _history_snapshot()
+
+
+async def _history_snapshot() -> list:
     status, body = await _history_page(20)
     header = body.get("header") if isinstance(body, dict) else None
     if status in (401, 403) or (isinstance(header, dict) and header.get("resultCode") in ("S0001", "S0002")):
@@ -1226,14 +1298,20 @@ def billing_used_by(code: str, exclude_order_id: str = "") -> str | None:
     return row[0] if row and row[0] != exclude_order_id else None
 
 
-async def verify_by_history(order_no: str, amount: int, pages: int = 5, known=None) -> dict:
+async def verify_by_history(order_no: str, amount: int, pages: int = 5, known=None, account: str = "") -> dict:
     """取引番号（お客さんが入れる注文ID）が、お店の取引履歴にあり、金額が一致して受け取り済みか確かめる。
+    account を渡すと、そのアカウント（提携サーバーの持ち主の PayPay）の履歴で確かめる。
     戻り値は {verified, reason, order_id, amount}。履歴を読むだけ（受け取りPOSTはしない）。
     PayPay の版で項目名が揺れるため候補を多めに許容し、見つからないときは実際の項目キーを reason に添える
     （次に本当のキー名が分かるように。値は出さない）。"""
     order_no = (order_no or "").strip()
     if not re.fullmatch(r"[A-Za-z0-9_.:-]{6,80}", order_no):
         return {"verified": False, "reason": "取引番号の形が正しくありません。"}
+    with use_account(account):
+        return await _verify_by_history(order_no, amount, pages, known)
+
+
+async def _verify_by_history(order_no: str, amount: int, pages: int = 5, known=None) -> dict:
     page_token = None
     seen = 0
     sample_keys: list = []
@@ -1310,10 +1388,15 @@ BALANCE_POINTS = (("walletDetail", "totalPayPayPointsInfo", "ポイント"),
 BALANCE_LABELS = BALANCE_MONEY + BALANCE_USE + BALANCE_POINTS
 
 
-async def mobile_balance_detail() -> dict:
+async def mobile_balance_detail(account: str = "") -> dict:
     """残高の内訳。本物の形：payload.walletSummary／walletDetail の *Info.balance。
     戻り値 {ok, reason, balance（マネー＋マネーライト・ポイントは入れない）, money/use/points:[(名前, 値)]}。値が無い・0 の行は省く
     （マネー・マネーライトは0でも出す）。"""
+    with use_account(account):
+        return await _mobile_balance_detail()
+
+
+async def _mobile_balance_detail() -> dict:
     try:
         _status, body = await _mobile_get(MOBILE_BALANCE, {"payPayLang": "ja"})
     except PayPayError as exc:
@@ -1334,8 +1417,13 @@ async def mobile_balance_detail() -> dict:
             "use": pick(BALANCE_USE, True), "points": pick(BALANCE_POINTS)}
 
 
-async def mobile_balance() -> dict:
+async def mobile_balance(account: str = "") -> dict:
     """お店のPayPay残高を見る（受け取りはしない）。戻り値 {ok, balance, reason}。"""
+    with use_account(account):
+        return await _mobile_balance()
+
+
+async def _mobile_balance() -> dict:
     try:
         _status, body = await _mobile_get(MOBILE_BALANCE, {"payPayLang": "ja"})
     except PayPayError as exc:
@@ -1348,9 +1436,14 @@ async def mobile_balance() -> dict:
     return {"ok": True, "reason": "", "balance": _balance_of(payload)}
 
 
-async def mobile_recent_payments(limit: int = 20) -> dict:
+async def mobile_recent_payments(limit: int = 20, account: str = "") -> dict:
     """最近の取引履歴を見る（受け取りはしない）。戻り値 {ok, items:[{id,amount,status,when}], keys, reason}。
     項目名は版で揺れるので候補を多めに見る。解釈できないときは実際の項目キーを keys に添える。"""
+    with use_account(account):
+        return await _mobile_recent_payments(limit)
+
+
+async def _mobile_recent_payments(limit: int = 20) -> dict:
     limit = max(1, min(int(limit) if isinstance(limit, int) else 20, 50))
     try:
         _status, body = await _history_page(limit)
@@ -1677,7 +1770,7 @@ def _ledger():
             )""")
             hist_cols = {r[1] for r in db.execute("PRAGMA table_info(history)").fetchall()}
             for column in ("shop TEXT", "base INTEGER", "lines TEXT", "coupon_kind TEXT",   # 売上の集計用（部門・割引前の金額・内訳）
-                           "partner TEXT", "markup INTEGER"):   # VEGA Pro：提携サーバーと、その上乗せ額（vegapro_store.earnings）
+                           "partner TEXT", "markup INTEGER", "direct INTEGER"):   # VEGA Pro：提携サーバー・上乗せ額・買い切り直結（direct=1 は持ち主の PayPay 直結でオーナーの売上ではない）
                 if column.split()[0] not in hist_cols:
                     db.execute("ALTER TABLE history ADD COLUMN " + column)
             # 注文ごとの出来事（状態・メモが変わった時刻）。管理画面の「注文の詳細」の時系列に使う
@@ -2293,18 +2386,19 @@ def history_upsert(rows):
             for row in db.execute("SELECT order_id, state, diag FROM history WHERE order_id IN (%s)" % ",".join("?" * len(part)), part):
                 before[row[0]] = (row[1], row[2])
         for r in rows:
-            db.execute("""INSERT INTO history(order_id,created,updated,user_id,amount,state,summary,diag,shop,base,lines,coupon_kind,partner,markup)
-                          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            db.execute("""INSERT INTO history(order_id,created,updated,user_id,amount,state,summary,diag,shop,base,lines,coupon_kind,partner,markup,direct)
+                          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                           ON CONFLICT(order_id) DO UPDATE SET updated=excluded.updated, user_id=excluded.user_id, amount=excluded.amount,
                           state=excluded.state, summary=excluded.summary, diag=excluded.diag,
                           shop=COALESCE(excluded.shop, history.shop), base=COALESCE(excluded.base, history.base),
                           lines=COALESCE(excluded.lines, history.lines), coupon_kind=COALESCE(excluded.coupon_kind, history.coupon_kind),
-                          partner=COALESCE(excluded.partner, history.partner), markup=COALESCE(excluded.markup, history.markup)
+                          partner=COALESCE(excluded.partner, history.partner), markup=COALESCE(excluded.markup, history.markup),
+                          direct=COALESCE(excluded.direct, history.direct)
                           WHERE history.state IS NOT excluded.state OR history.diag IS NOT excluded.diag OR history.user_id IS NOT excluded.user_id
                              OR history.summary IS NOT excluded.summary OR history.amount IS NOT excluded.amount
                              OR history.lines IS NOT excluded.lines""",
                        (r["order_id"], r["created"], now, r["user_id"], r["amount"], r["state"], r["summary"], r["diag"],
-                        r.get("shop"), r.get("base"), r.get("lines"), r.get("coupon_kind"), r.get("partner"), r.get("markup")))
+                        r.get("shop"), r.get("base"), r.get("lines"), r.get("coupon_kind"), r.get("partner"), r.get("markup"), r.get("direct")))
             old = before.get(r["order_id"])
             if old is None or old[0] != r["state"] or (old[1] or "") != (r["diag"] or ""):
                 db.execute("INSERT INTO order_events(order_id, at, state, text) VALUES(?,?,?,?)",

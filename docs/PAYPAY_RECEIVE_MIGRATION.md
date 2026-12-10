@@ -2107,6 +2107,14 @@ python3 mint_paypay_token.py
   ⑨登録済みサーバーへの再申し込みで持ち主が入れ替わりえた → 断る ⑩お店への知らせが遅いと「失敗」表示 → 先に defer（出金・解約・返金・ブロック・転送・申し込み）
   ⑪月額の2回目以降の期限切れを知らせなかった ⑫見た目を変えたパネルに停止の表示が出なかった ⑬初期設定が途中で失敗すると重複して作った（作るたびに保存）
   ⑭お問い合わせの連投 ⑮AI 返信のタスクの参照。テスト：VEGA Pro 125件・一本化 5件・AI 返信 5件。**未反映（push・再起動待ち）**。
+- **2026-12-10 🤝 VEGA Pro：①買い切りメニューの売上を持ち主の PayPay に直結、②有料プランだけパネルの見た目を自由に**（オーナーの依頼）。
+  `paypay_gateway`：受取アカウントの切り替え（`use_account(id)`・ContextVar・`mobile.<id>.enc`・既定＝オーナーで動きは不変）。
+  公開関数に `account=` を追加（`create_billing_link`/`verify_by_history`/`history_snapshot`/`mobile_balance(_detail)`/`mobile_recent_payments`/`mobile_verify`/`set_mobile_account`/`clear_mobile_account`）。`connected_accounts()`。
+  ①直結：買い切りで買ったメニュー（`bought_games`）＋持ち主が PayPay 接続済み（`pp_connected`）のとき、注文に `pp_account="vp:<gid>"` を付け、お店の上乗せ・サーバークーポンは付けず、
+  billing/verify/history をその口座で行う（app.py `_vp_direct_account`）。送金リンク経路（オーナー宛て）は使えない（請求リンクの取引番号だけ）。history に `direct` 列を足し、オーナーの売上集計から除く（discord_free/admin.py）。
+  接続：VEGA 管理メニュー「💳 自分の PayPay を接続」（買い切り購入者・Pixel の告知・既存のログイン `paypay_login.FLOW` を口座指定で再利用・確認で `pp_connected` オン）。
+  ②パネルの見た目：有料（Plus/Max/買い切り・`vegapro_store.is_paid`）だけ変更可。右上の画像（thumb）を追加。無料は既定の見た目。
+  テスト：VEGA Pro 144件・一本化 8件・新規 `test_vegapro_pay.py` 8件。**未反映（push・再起動待ち）**。
 
 ## 17. 未解決：トークンが1〜2時間で切れる問題（IP対策・判断待ち）
 

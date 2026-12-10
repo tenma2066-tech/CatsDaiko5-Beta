@@ -43,11 +43,11 @@ PERMS = {"earn": ("owner", "partner"), "markup": ("owner", "partner"), "plan": (
          "repair": ("owner", "partner", "staff"), "toggle": ("owner", "partner", "staff"), "owner": ("owner",),
          "statement": ("owner", "partner"), "audit": ("owner", "partner"), "refund": ("owner", "partner"),
          "block": ("owner", "partner", "staff"), "close": ("partner",), "autopay": ("partner",), "ai": ("owner", "partner"),
-         "guide": ("owner", "partner", "staff"), "joinlog": ("owner", "partner")}
+         "guide": ("owner", "partner", "staff"), "joinlog": ("owner", "partner"), "pp": ("owner", "partner")}
 ACTION_JA = {"markup": "上乗せ", "staff": "スタッフ", "coupon": "クーポンを作る", "coupon_del": "クーポンを消す", "look": "パネルの見た目",
              "games": "売るもの", "toggle": "受付の停止・再開", "plan": "契約", "suspend": "TN SHOP の停止", "withdraw": "出金の申請",
              "payout": "出金", "fee": "契約料", "autopay": "自動更新", "refund": "返金の依頼", "block": "ブロック", "close": "解約",
-             "unblock": "ブロック解除", "ai": "AI の自動返信"}
+             "unblock": "ブロック解除", "ai": "AI の自動返信", "pp": "PayPay の接続"}
 WHO = {"owner": "TN SHOP の管理者", "partner": "このサーバーの持ち主", "staff": "スタッフ"}
 
 
@@ -179,7 +179,7 @@ def panel_message(key: str, pay: bool, p: dict) -> tuple[str, discord.Embed | No
     stop = stop_reason(key, p)
     head = f"# ⏸ ただいま受付を停止しています\n-# {stop}\n" if stop else ""   # 止めているあいだは先頭に大きく出す（見た目を変えたパネルにも）
     look = (p.get("looks") or {}).get(key) or {}
-    if not any(look.get(k) for k in ("title", "desc", "image")) and look.get("color") is None:
+    if not any(look.get(k) for k in ("title", "desc", "image", "thumb")) and look.get("color") is None:
         return head + text, None, view
     body = text.split("\n", 1)[-1] if p.get("name") else text   # お店の名前の行は content に出すので、説明からは外す
     e = discord.Embed(title=(look.get("title") or LABELS[key] + " 代行")[:256],
@@ -187,6 +187,8 @@ def panel_message(key: str, pay: bool, p: dict) -> tuple[str, discord.Embed | No
                       color=int(look["color"]) if look.get("color") is not None else 0x5865F2)
     if look.get("image"):
         e.set_image(url=look["image"])
+    if look.get("thumb"):
+        e.set_thumbnail(url=look["thumb"])
     e.set_footer(text="値段は基本料金です。このサーバーの手数料を足した合計は、確認の画面で出ます。")
     return head + (f"### 🛒 {p['name']}" if p.get("name") else ""), e, view
 
@@ -472,6 +474,7 @@ class AdminPanel(discord.ui.View):
                                        ("🚪 解約", "vp:adm:close", discord.ButtonStyle.danger, 3),
                                        ("🤖 AI 自動返信（オン／オフ）", "vp:adm:ai", discord.ButtonStyle.secondary, 4),
                                        ("📥 入退室ログ（オン／オフ）", "vp:adm:joinlog", discord.ButtonStyle.secondary, 4),
+                                       ("💳 自分の PayPay を接続", "vp:adm:pp", discord.ButtonStyle.success, 4),
                                        ("👑 TN SHOP 管理者用", "vp:adm:owner", discord.ButtonStyle.danger, 4)):
             b = discord.ui.Button(label=label, style=style, custom_id=cid, row=row)
             b.callback = self._mk(cid.rsplit(":", 1)[1])
@@ -625,14 +628,16 @@ class LookModal(discord.ui.Modal):
                                          required=False, default=look.get("desc") or None)
         self.image = discord.ui.TextInput(label="画像のURL（https://…・任意）", max_length=400, required=False,
                                           default=look.get("image") or None)
+        self.thumb = discord.ui.TextInput(label="右上の小さい画像のURL（https://…・任意）", max_length=400, required=False,
+                                          default=look.get("thumb") or None)
         self.color = discord.ui.TextInput(label="色（例：#ff66aa・任意）", max_length=7, required=False,
                                           default=(f"#{int(look['color']):06x}" if look.get("color") is not None else None))
-        for x in (self.head, self.desc, self.image, self.color):
+        for x in (self.head, self.desc, self.image, self.thumb, self.color):
             self.add_item(x)
 
     async def on_submit(self, ia: discord.Interaction):
         await ia.client.save_look(ia, self.key, str(self.head.value or ""), str(self.desc.value or ""),
-                                  str(self.image.value or ""), str(self.color.value or ""))
+                                  str(self.image.value or ""), str(self.color.value or ""), str(self.thumb.value or ""))
 
 
 def look_view() -> discord.ui.View:
@@ -644,6 +649,8 @@ def look_view() -> discord.ui.View:
         if not ia.client.can(ia.guild_id, ia.user.id, "look"):
             return await ia.response.send_message(denied_text("look", ia.client.role(ia.guild_id, ia.user.id)), ephemeral=True)
         p = vegapro_store.store().get(ia.guild_id) or {}
+        if not vegapro_store.is_paid(p):
+            return await ia.response.send_message("🖼 パネルの見た目を変えられるのは、お金を払ったプランだけです。", ephemeral=True)
         await ia.response.send_modal(LookModal(sel.values[0], (p.get("looks") or {}).get(sel.values[0]) or {}))
     sel.callback = cb
     v.add_item(sel)
@@ -1003,6 +1010,61 @@ def invite_line(url: str) -> str:
     return f"\n🔗 サーバーの招待リンク：{url}" if url else "\n🔗 招待リンクは作れませんでした（ボットに「招待を作成」の権限がありません）。"
 
 
+PIXEL_NOTICE = ("⚠️ **接続のときのお願い**\n"
+                "・接続は TN SHOP の Mac を通して行います（お店の既存の仕組みと同じ）。\n"
+                "・PayPay のログインのとき、画面に **Pixel（確認用の端末）** が表示されることがあります。驚かないでください。\n"
+                "・電話番号・パスワードは**保存しません**（接続に使うだけ）。SMS のリンクはそのとき入れてください。\n"
+                "・接続できると、**買い切りで買ったメニューの売上**は、お店ではなく**あなたの PayPay に直接**入ります。")
+
+
+def pay_connect_text(p: dict, G, guild_id) -> str:
+    aid = vegapro_store.pp_account_id(guild_id)
+    connected = bool(p.get("pp_connected")) and G.mobile_saved(aid)
+    head = ("✅ **接続済み**：買い切りメニューの売上は、あなたの PayPay に直接入ります。" if connected
+            else "🔌 **未接続**：下の「🔑 ログインして接続」から、あなたの PayPay をつないでください。")
+    menus = "・".join(LABELS[k] for k in vegapro_store.bought_games(p)) or "（なし）"
+    return head + f"\n買い切りで持っているメニュー：{menus}\n\n" + PIXEL_NOTICE
+
+
+class PayConnectModal(discord.ui.Modal, title="PayPay に接続（ログイン）"):
+    phone = discord.ui.TextInput(label="PayPay の電話番号", max_length=13)
+    password = discord.ui.TextInput(label="PayPay のパスワード（保存しません）", max_length=256)
+
+    def __init__(self, guild_id):
+        super().__init__()
+        self.guild_id = guild_id
+
+    async def on_submit(self, ia: discord.Interaction):
+        await ia.client.pp_connect_start(ia, self.guild_id, str(self.phone.value), str(self.password.value))
+
+
+class PaySmsModal(discord.ui.Modal, title="SMS のリンクを入れる"):
+    link = discord.ui.TextInput(label="SMS に届いたリンク（まるごと）", max_length=600)
+
+    def __init__(self, guild_id):
+        super().__init__()
+        self.guild_id = guild_id
+
+    async def on_submit(self, ia: discord.Interaction):
+        await ia.client.pp_connect_sms(ia, self.guild_id, str(self.link.value))
+
+
+class PayConnectView(discord.ui.View):
+    def __init__(self, guild_id):
+        super().__init__(timeout=600)
+        self.guild_id = str(guild_id)
+        for label, key, style in (("🔑 ログインして接続", "start", discord.ButtonStyle.success),
+                                  ("📩 SMS のリンクを入れる", "sms", discord.ButtonStyle.primary),
+                                  ("🔌 接続を確かめる", "verify", discord.ButtonStyle.secondary),
+                                  ("✖ 接続を解除", "clear", discord.ButtonStyle.danger)):
+            b = discord.ui.Button(label=label, style=style)
+
+            async def cb(ia, _k=key):
+                await ia.client.pp_connect_action(ia, self.guild_id, _k)
+            b.callback = cb
+            self.add_item(b)
+
+
 class VegaProBot(B.FreeBot):
     """TN SHOP のボット（FreeBot）の代行・支払いの流れをそのまま使い、提携サーバー向けに絞ったもの。"""
 
@@ -1345,6 +1407,13 @@ class VegaProBot(B.FreeBot):
         if not p:
             return await ia.response.send_message(NOT_PARTNER, ephemeral=True)
         G = self.free.A.paypay_gateway
+        if key == "pp":   # ①買い切りメニューの売上を、自分の PayPay に直接受ける（接続）
+            if not vegapro_store.bought_games(p):
+                return await ia.response.send_message(
+                    "💎 **買い切りメニュー**を1つでも買うと、そのメニューの売上を**あなたの PayPay に直接**入れられます。\n"
+                    "まず「📅 契約・お支払い」で買い切りのメニューを買ってください。", ephemeral=True)
+            return await ia.response.send_message(pay_connect_text(p, G, ia.guild_id), view=PayConnectView(ia.guild_id),
+                                                  ephemeral=True)
         if key == "joinlog":
             on = p.get("join_log") is False   # 既定はオン（False のときだけオフ）
             self.partners.set_flag(ia.guild_id, "join_log", None if on else False)
@@ -1415,7 +1484,11 @@ class VegaProBot(B.FreeBot):
                 f"**値引きの分は、このサーバーの取り分から引きます**（お支払い額の {vegapro_store.COUPON_MAX_OFF}% まで）。\n" + text,
                 view=coupon_view(), ephemeral=True)
         if key == "look":
-            return await ia.response.send_message("🖼 見た目を変えるパネルを選んでください（見出し・説明文・画像・色）。",
+            if not vegapro_store.is_paid(p):
+                return await ia.response.send_message(
+                    "🖼 パネルの見た目（見出し・説明・画像・色）を自由に変えられるのは、**お金を払ったプラン**だけです。\n"
+                    "➕Plus・🚀Max・💎買い切り のいずれかで使えます（「📅 契約・お支払い」から）。", ephemeral=True)
+            return await ia.response.send_message("🖼 見た目を変えるパネルを選んでください（見出し・説明文・画像・右上の画像・色）。",
                                                   view=look_view(), ephemeral=True)
         if key == "games":
             return await ia.response.send_message("🎮 このサーバーで売るものを選んでください。外したものはパネルから注文できなくなります。",
@@ -1589,11 +1662,13 @@ class VegaProBot(B.FreeBot):
         await self.send_panel(ch, key, pay, p, guild.id)
         return f"✅ {ch.mention} にパネルを置き直しました。"
 
-    async def save_look(self, ia: discord.Interaction, key: str, title: str, desc: str, image: str, color: str) -> None:
+    async def save_look(self, ia: discord.Interaction, key: str, title: str, desc: str, image: str, color: str, thumb: str = "") -> None:
         if not self.can(ia.guild_id, ia.user.id, "look"):
             return await ia.response.send_message(denied_text("look", self.role(ia.guild_id, ia.user.id)), ephemeral=True)
+        if not vegapro_store.is_paid(self.partners.get(ia.guild_id)):
+            return await ia.response.send_message("🖼 パネルの見た目を変えられるのは、**お金を払ったプラン**（➕Plus・🚀Max・💎買い切り）だけです。", ephemeral=True)
         try:
-            await asyncio.to_thread(self.partners.set_look, ia.guild_id, key, title, desc, image, parse_color(color))
+            await asyncio.to_thread(self.partners.set_look, ia.guild_id, key, title, desc, image, parse_color(color), thumb)
             self.audit(ia, "look", LABELS[key])
         except ValueError:
             return await ia.response.send_message("⚠️ 画像は https:// で始まるURL、色は #ff66aa のように書いてください。", ephemeral=True)
@@ -1961,6 +2036,76 @@ class VegaProBot(B.FreeBot):
         await self.broadcast(f"💴 **TN SHOP の基本料金が変わりました**（{len(diff)}件）\n{lines}\n"
                              "-# このサーバーでの値段は「基本料金＋上乗せ」なので、同じように変わります。")
         return True
+
+    # ---- ①自分の PayPay を接続（買い切りメニューの売上を直接受ける）
+    async def pp_connect_action(self, ia: discord.Interaction, gid: str, key: str) -> None:
+        if not self.is_partner_admin(gid, ia.user.id):
+            return await ia.response.send_message(denied_text("pp", self.role(gid, ia.user.id)), ephemeral=True)
+        from discord_free import paypay_login
+        G = self.free.A.paypay_gateway
+        aid = vegapro_store.pp_account_id(gid)
+        if key == "start":
+            if paypay_login.FLOW.busy():
+                return await ia.response.send_message("いま別のログインの途中です。少し待ってからお試しください。", ephemeral=True)
+            return await ia.response.send_modal(PayConnectModal(gid))
+        if key == "sms":
+            return await ia.response.send_modal(PaySmsModal(gid))
+        if key == "clear":
+            await asyncio.to_thread(G.clear_mobile_account, aid)
+            self.partners.set_flag(gid, "pp_connected", None)
+            self.audit_gid(gid, ia, "pp", "接続を解除")
+            return await ia.response.send_message("✖ PayPay の接続を解除しました（買い切りの売上は、接続し直すまでお店で受けます）。", ephemeral=True)
+        # verify
+        await ia.response.defer(ephemeral=True, thinking=True)
+        r = await G.mobile_verify(account=aid)
+        if r.get("ok"):
+            self.partners.set_flag(gid, "pp_connected", True)
+            self.audit_gid(gid, ia, "pp", "接続を確認")
+            return await ia.followup.send(f"✅ 接続できています（残高 {r.get('balance', 0):,}円）。買い切りメニューの売上は、あなたの PayPay に入ります。", ephemeral=True)
+        self.partners.set_flag(gid, "pp_connected", None)
+        return await ia.followup.send(f"⚠️ まだ接続できていません：{r.get('reason') or ''}", ephemeral=True)
+
+    async def pp_connect_start(self, ia: discord.Interaction, gid: str, phone: str, password: str) -> None:
+        if not self.is_partner_admin(gid, ia.user.id):
+            return await ia.response.send_message(denied_text("pp", self.role(gid, ia.user.id)), ephemeral=True)
+        from discord_free import paypay_login
+        aid = vegapro_store.pp_account_id(gid)
+        if not paypay_login.FLOW.start(paypay_login.clean_phone(phone), password, account=aid):
+            return await ia.response.send_message("いまログインの途中か、少し待つ必要があります。あとでお試しください。", ephemeral=True)
+        await ia.response.defer(ephemeral=True, thinking=True)
+        state = await paypay_login.FLOW.wait(150)
+        await ia.followup.send(self._pp_connect_state(gid, state), ephemeral=True, view=PayConnectView(gid))
+
+    async def pp_connect_sms(self, ia: discord.Interaction, gid: str, link: str) -> None:
+        if not self.is_partner_admin(gid, ia.user.id):
+            return await ia.response.send_message(denied_text("pp", self.role(gid, ia.user.id)), ephemeral=True)
+        from discord_free import paypay_login
+        if not paypay_login.link_ok(link):
+            return await ia.response.send_message("SMS のリンクの形ではないようです。リンクをまるごと貼ってください。", ephemeral=True)
+        if not paypay_login.FLOW.give(link):
+            return await ia.response.send_message("期限が切れました。「🔑 ログインして接続」からやり直してください。", ephemeral=True)
+        await ia.response.defer(ephemeral=True, thinking=True)
+        state = await paypay_login.FLOW.wait(120)
+        if state == "done":
+            self.partners.set_flag(gid, "pp_connected", True)
+            self.audit_gid(gid, ia, "pp", "接続した")
+        await ia.followup.send(self._pp_connect_state(gid, state), ephemeral=True, view=PayConnectView(gid))
+
+    def _pp_connect_state(self, gid: str, state: str) -> str:
+        from discord_free import paypay_login
+        if state == "sms":
+            return "📩 PayPay から **SMS** が届きます。リンクを長押しコピーして「📩 SMS のリンクを入れる」から貼ってください（10分以内）。"
+        if state == "done":
+            return "✅ **接続できました**。買い切りで買ったメニューの売上は、あなたの PayPay に直接入ります。"
+        if state == "failed":
+            return f"⚠️ 接続できませんでした：{paypay_login.FLOW.message or ''}\nもう一度お試しください（お金は動きません）。"
+        return "⏳ まだ処理中です。少し待って「🔌 接続を確かめる」を押してください。"
+
+    def audit_gid(self, gid, ia, action: str, detail: str = "") -> None:
+        try:
+            self.partners.audit(gid, ia.user.id, self.role(gid, ia.user.id), action, detail)
+        except Exception:  # noqa: BLE001
+            log.exception("vegapro: audit failed")
 
     async def refresh_menu(self, ia: discord.Interaction) -> None:
         """押された管理メニュー（置いてあるもの）の表示を新しくする。"""

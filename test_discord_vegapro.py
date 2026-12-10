@@ -1166,7 +1166,7 @@ class LendingBot(ProBot):
             await pro.admin_action(ia, "audit")
             self.assertIn("上乗せ", ia.response.send_message.call_args.args[0])
             self.assertEqual(VS.store().get(GID)["audit"][-1]["role"], "partner")
-            self.assertEqual(len(vp.AdminPanel().children), 19)   # 2026-12-09 📖 はじめかた・📥 入退室ログ を足した
+            self.assertEqual(len(vp.AdminPanel().children), 20)   # 2026-12-09 📖 はじめかた・📥 入退室ログ を足した
         asyncio.run(go())
 
     def test_refund_request(self):
