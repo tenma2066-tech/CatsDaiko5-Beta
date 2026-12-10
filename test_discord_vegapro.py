@@ -332,6 +332,21 @@ class Flows(ProBot):
             with self.assertRaises(ValueError, msg=bad):
                 vp.parse_rule(bad)
 
+    def test_blocked_user_cannot_apply(self):
+        """2026-12-10：TN SHOP でブロックした人は、新しいサーバーで申し込み直しても VEGA Pro を使えない。"""
+        async def go():
+            main, pro, _B, vp = self._bots()
+            VS.store().remove(GID)
+            pro.is_blocked = lambda uid: uid == U1
+            ia = _ia(uid=U1, manage=True)
+            await pro.start_flow(ia)
+            self.assertEqual(ia.response.send_message.call_args.args[0], vp.BLOCKED_TEXT)
+            ia = _ia(uid=U1, manage=True)
+            await pro.submit_application(ia, "x", "")
+            self.assertEqual(ia.response.send_message.call_args.args[0], vp.BLOCKED_TEXT)
+            self.assertIsNone(VS.store().get(GID))
+        asyncio.run(go())
+
     def test_auto_approve(self):
         """2026-12-09：既定は自動承認。申し込んだらすぐ提携になり、チャンネルを作り、オーナーには知らせるだけ（承認ボタンなし）。"""
         async def go():

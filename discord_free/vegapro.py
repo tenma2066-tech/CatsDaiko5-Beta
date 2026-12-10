@@ -67,6 +67,7 @@ GAME_CHOICES = [app_commands.Choice(name=LABELS[g], value=g) for g in vegapro_st
 RECORDS_CH = "📜｜代行実績"
 JOINLOG_CH = "📥｜入退室ログ"   # 2026-12-09 入退室ログ（入った・抜けたを流す。みんな読める・書き込みは不可）
 ADMIN_CH = "🔒｜vega-pro管理"
+BLOCKED_TEXT = "🚫 このアカウントでは VEGA Pro を使えません。"
 
 
 def token() -> str:
@@ -1279,6 +1280,8 @@ class VegaProBot(B.FreeBot):
     async def start_flow(self, ia: discord.Interaction) -> None:
         if not ia.guild:
             return await ia.response.send_message("サーバーの中で押してください。", ephemeral=True)
+        if self.is_blocked(ia.user.id):   # 2026-12-10 TN SHOP でブロックした人は VEGA Pro も使えない（新しいサーバーで申し込み直しても）
+            return await ia.response.send_message(BLOCKED_TEXT, ephemeral=True)
         if self.partners.get(ia.guild_id):
             if self.role(ia.guild_id, ia.user.id):
                 return await self.send_menu(ia)
@@ -1293,6 +1296,8 @@ class VegaProBot(B.FreeBot):
     async def submit_application(self, ia: discord.Interaction, shop: str, note: str, ref: str = "") -> None:
         if not ia.guild or not (can_manage(ia.user) or ia.user.id in self.cfg.owners):
             return await ia.response.send_message("申し込みは、サーバーの管理者だけができます。", ephemeral=True)
+        if self.is_blocked(ia.user.id):
+            return await ia.response.send_message(BLOCKED_TEXT, ephemeral=True)
         referrer = self.partners.by_ref_code(ref) if ref.strip() else None
         if ref.strip() and not referrer:
             return await ia.response.send_message("⚠️ その紹介コードは見つかりませんでした。確かめてもう一度お試しください（空欄でも申し込めます）。", ephemeral=True)
