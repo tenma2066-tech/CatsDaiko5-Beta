@@ -1287,6 +1287,8 @@ def login_state_text(state: str) -> str:
 async def _pp_login_state(bot, a):
     from discord_free import paypay_login
     flow = paypay_login.FLOW
+    if flow.busy() and not flow.mine(""):
+        return "いまは別の PayPay の接続の途中です。少し待ってから見てください。", {"state": "other"}
     if flow.state == "starting":
         return login_state_text(await flow.wait(120)), {"state": flow.state}
     return (login_state_text(flow.state) if flow.state in ("sms", "done", "failed") else "ログインは始まっていません。"), {"state": flow.state}
@@ -1313,7 +1315,7 @@ async def _pp_login_sms(bot, a):
     from discord_free import paypay_login
     if not paypay_login.link_ok(a["link"]):
         raise Fail("SMS のリンクの形ではないようです。数字のコードではなく、リンクをまるごと貼ってください。", {"state": "sms"})
-    if not paypay_login.FLOW.give(a["link"]):
+    if not paypay_login.FLOW.give(a["link"], ""):   # お店のログインだけ
         raise Fail("期限が切れました。ログインからやり直してください。")
     state = await paypay_login.FLOW.wait(120)
     return login_state_text(state), {"state": state}
@@ -1322,7 +1324,7 @@ async def _pp_login_sms(bot, a):
 @op("pp_login_cancel", "✖ PayPay ログインをやめる", "paypay", "change")
 async def _pp_login_cancel(bot, a):
     from discord_free import paypay_login
-    paypay_login.FLOW.cancel()
+    paypay_login.FLOW.cancel("")
     return "ログインをやめました。やり直すときはログインから。"
 
 

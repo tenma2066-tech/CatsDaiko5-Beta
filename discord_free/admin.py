@@ -1068,6 +1068,8 @@ async def _login_op(ia, name: str, args: dict) -> None:
 
 async def _pp_login(ia):
     flow = paypay_login.FLOW
+    if flow.busy() and not flow.mine(""):
+        return await _send(ia, "いまは別の PayPay の接続の途中です。少し待ってからお試しください。")
     if flow.state == "sms":
         return await _send(ia, "📩 SMS のリンク待ちです。下のボタンから貼ってください。", view=SmsView())
     if flow.state == "starting":   # 前の操作の続き（時間がかかっている）→ 終わるまで待って結果を見せる

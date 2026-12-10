@@ -116,7 +116,7 @@ class DirectOrders(unittest.TestCase):
         oid = j["order"]
         with patch.object(A.payments, "paypay_billing", return_value=True), \
                 patch.object(A.payments, "switches", return_value={"paypay": True}), \
-                patch.object(G, "mobile_saved", return_value=True), \
+                patch.object(G, "account_connected", return_value=True), \
                 patch.object(G, "history_snapshot", new=AsyncMock(return_value=[])) as snap, \
                 patch.object(G, "create_billing_link", new=AsyncMock(return_value={"link": "L", "code": "C"})) as mk:
             r = self.c.post(f"/api/orders/{oid}/billing", environ_base={"REMOTE_ADDR": "discord:1"})
@@ -154,3 +154,89 @@ class PaidLook(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReviewFixes1210(DirectOrders):
+    """2026-12-10 レビューの指摘（直結まわり）。"""
+
+    def _direct(self):
+        VS.store().set_flag(GID, "pp_connected", True)
+
+    def test_owner_coupon_and_sale_not_on_direct(self):
+        self._direct()
+        code = G.coupon_issue("O1", 30)
+        r = self.run_({"chars": "1-5", "items": ["XP"], "vp": str(GID), "coupon": code})
+        self.assertEqual((r.status_code, r.get_json()["code"]), (400, "coupon_invalid"))   # お店のクーポンは使えない
+        with patch.object(A.admin_ops, "sale_pct", return_value=20):
+            j = self.run_({"chars": "1-5", "items": ["XP"], "vp": str(GID)}).get_json()
+        self.assertEqual(j["amount"], 275)                                                   # お店のセールも付けない
+        self.assertFalse(any(b.get("sale") for b in j["breakdown"]))
+
+    def test_vp_from_outside_is_not_direct(self):
+        self._direct()
+        j = self.c.post("/run", json={"chars": "1-5", "items": ["XP"], "vp": str(GID)},
+                        environ_base={"REMOTE_ADDR": "203.0.113.5"}).get_json()
+        self.assertNotIn("pp_account", A._orders[j["order"]])                                # 外から vp を送っても受取口座は変わらない
+
+    def test_billing_ignores_owner_switch_for_direct(self):
+        self._direct()
+        oid = self.run_({"chars": "1-5", "items": ["XP"], "vp": str(GID)}).get_json()["order"]
+        with patch.object(A.payments, "paypay_billing", return_value=False), \
+                patch.object(G, "account_connected", return_value=True), \
+                patch.object(G, "history_snapshot", new=AsyncMock(return_value=[])), \
+                patch.object(G, "create_billing_link", new=AsyncMock(return_value={"link": "L", "code": "C"})):
+            r = self.c.post(f"/api/orders/{oid}/billing", environ_base={"REMOTE_ADDR": "discord:1"})
+        self.assertEqual(r.status_code, 200, r.get_json())                                    # お店の受付がオフでも払える
+        with patch.object(G, "account_connected", return_value=False):
+            r = self.c.post(f"/api/orders/{oid}/billing", environ_base={"REMOTE_ADDR": "discord:1"})
+        self.assertEqual(r.get_json()["code"], "pp_unconnected")
+
+    def test_direct_not_in_owner_sales_or_referral(self):
+        self._direct()
+        st = VS.store()
+        st.add(OTHER, U1, "紹介した店")
+        st._edit(GID, lambda p: p.update(referrer=str(OTHER), ref_at=0))
+        oid = self.run_({"chars": "1-5", "items": ["XP"], "vp": str(GID)}).get_json()["order"]
+        A._orders[oid]["state"] = "done"
+        G.history_upsert(A._history_rows())
+        self.assertEqual(VS.referral_reward(G, OTHER), 0)                                     # 直結の売上に紹介の報酬は付かない
+        import admin_ops
+        with patch.object(admin_ops, "_db", G._ledger):
+            G.record_billing_paid(oid, "bill:T1", 275)
+            self.assertEqual(admin_ops.paid_rows(), [])                                       # お店の売上表に出ない
+
+
+class AccountInherit(Accounts):
+    def test_wrappers_inherit_outer_account(self):
+        G.set_mobile_account("a" * 30, "b" * 30, "b57f484e-893d-3cdb-bf3f-831525685afc")
+        G.set_mobile_account("c" * 30, "d" * 30, "b57f484e-893d-3cdb-bf3f-831525685afc", account="vp:7")
+        seen = []
+
+        async def fake_get(url, params):
+            seen.append(G.mobile_account()["access_token"])
+            return 200, {"header": {"resultCode": "S0000"}, "payload": {}}
+        import asyncio
+        with patch.object(G, "_mobile_get", side_effect=fake_get):
+            with G.use_account("vp:7"):
+                asyncio.run(G.mobile_balance_detail())                      # 引数なし＝外で選んだ口座のまま
+            asyncio.run(G.mobile_balance_detail())                          # 何も選んでいない＝お店
+        self.assertEqual(seen, ["c" * 30, "a" * 30])
+
+    def test_clear_removes_from_connected(self):
+        G.set_mobile_account("c" * 30, "d" * 30, "b57f484e-893d-3cdb-bf3f-831525685afc", account="vp:7")
+        self.assertIn("vp:7", G.connected_accounts())
+        G.clear_mobile_account(account="vp:7")
+        self.assertNotIn("vp:7", G.connected_accounts())
+        self.assertFalse(G.account_connected("vp:7"))
+
+
+class LoginFlowAccount(unittest.TestCase):
+    def test_give_and_cancel_only_for_own_account(self):
+        from discord_free import paypay_login as L
+        f = L.Flow(mint=lambda *a: {}, store_fn=lambda *a: {"ok": True})
+        f.state, f.account = "sms", "vp:1"
+        self.assertFalse(f.give("https://x", ""))       # お店のボタンから、提携サーバーのログインに入れない
+        self.assertFalse(f.give("https://x", "vp:2"))   # ほかのサーバーからも入れない
+        self.assertFalse(f.cancel(""))
+        self.assertTrue(f.mine("vp:1"))
+        self.assertTrue(f.give("https://x", "vp:1"))

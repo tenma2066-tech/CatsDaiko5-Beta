@@ -1746,3 +1746,34 @@ class BuyPerMenu(unittest.TestCase):
         self.assertFalse(vp.can_switch_plan(self.s.get(GID)))                 # 買ったあとはプランを変えない（買い足しはできる）
         v = vp.buy_games_view(["tsum", "boku"])
         self.assertEqual(len(v.children[0].options), 2)
+
+
+class ProdCrashes(ProBot):
+    """2026-12-10 本番のログで見つかった不具合。"""
+
+    def test_refund_with_no_orders_does_not_pass_none_view(self):
+        import discord
+
+        async def go():
+            _main, pro, _B, _vp = self._bots()
+            with patch.object(G, "_LEDGER_FILE", Path(self.tmp.name) / "l.sqlite3"):
+                ia = _ia()
+                await pro.admin_action(ia, "refund")
+            kw = ia.response.send_message.call_args.kwargs
+            self.assertIsNot(kw.get("view"), None)                         # None を渡すと discord.py が落ちる
+            self.assertIs(kw.get("view"), discord.utils.MISSING)
+            self.assertIn("ありません", ia.response.send_message.call_args.args[0])
+        asyncio.run(go())
+
+    def test_join_log_create_failure_is_not_retried_every_time(self):
+        import discord
+
+        async def go():
+            _main, pro, _B, _vp = self._bots()
+            err = discord.Forbidden(SimpleNamespace(status=403, reason="x"), "no")
+            guild = SimpleNamespace(id=GID, default_role=object(), me=object(), get_channel=lambda cid: None,
+                                    create_text_channel=AsyncMock(side_effect=err))
+            self.assertIsNone(await pro.ensure_join_log(guild))
+            self.assertIsNone(await pro.ensure_join_log(guild))
+            self.assertEqual(guild.create_text_channel.await_count, 1)     # 6時間は試し直さない
+        asyncio.run(go())

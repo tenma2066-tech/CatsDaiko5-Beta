@@ -508,10 +508,11 @@ def paid_rows(start: float | None = None, end: float | None = None, product_labe
     """入金を確認できた注文（PayPay の受け取りが済んだもの）。時刻は入金の時刻（送金リンクを受け付けた時刻）。"""
     sql = """SELECT h.order_id, h.created, h.user_id, COALESCE(l.amount, h.amount) AS amount, h.amount AS order_amount, h.state,
                     h.summary, h.shop, h.base, h.lines, h.coupon_kind, l.created AS paid_at, l.sender_id, l.sender_name
-             FROM history h JOIN links l ON l.order_id = h.order_id AND l.state = 'paid'"""
+             FROM history h JOIN links l ON l.order_id = h.order_id AND l.state = 'paid'
+             WHERE COALESCE(h.direct, 0) = 0"""   # 買い切りの直結（持ち主の PayPay に入った分）はお店の売上ではない
     args = []
     if start is not None:
-        sql += " WHERE l.created >= ? AND l.created <= ?"
+        sql += " AND l.created >= ? AND l.created <= ?"
         args += [start, end if end is not None else time.time() + 86400]
     with _db() as db:
         rows = [dict(r) for r in db.execute(sql + " ORDER BY l.created", args).fetchall()]

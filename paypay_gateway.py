@@ -461,8 +461,12 @@ def _norm_account(account_id) -> str:
 
 
 @contextmanager
-def use_account(account_id: str = ""):
-    """この中の PayPay 処理は、指定したアカウント（空＝オーナー）で動く。asyncio.run / to_thread はこの文脈を引き継ぐ。"""
+def use_account(account_id: str | None = ""):
+    """この中の PayPay 処理は、指定したアカウント（空＝オーナー）で動く。asyncio.run / to_thread はこの文脈を引き継ぐ。
+    None は「外で選ばれている口座をそのまま使う」（何も切りかえない）。"""
+    if account_id is None:
+        yield
+        return
     token = _ACTIVE_ACCOUNT.set(_norm_account(account_id))
     try:
         yield
@@ -494,8 +498,9 @@ def connected_accounts() -> list[str]:
     try:
         for f in sorted(_ROOT.glob("mobile.*.enc")):
             name = f.name[len("mobile."):-len(".enc")]
-            if name and f.stat().st_size > 2:
-                out.append(name.replace("_", ":", 1) if name.startswith("vp_") else name)
+            aid = name.replace("_", ":", 1) if name.startswith("vp_") else name
+            if name and f.stat().st_size > 2 and account_connected(aid):
+                out.append(aid)
     except OSError:
         pass
     return out
@@ -539,7 +544,7 @@ def mobile_account() -> dict | None:
     return data
 
 
-def set_mobile_account(access_token: str, refresh_token: str, device_uuid: str, account: str = "") -> None:
+def set_mobile_account(access_token: str, refresh_token: str, device_uuid: str, account: str | None = None) -> None:
     """モバイルの受取トークンを取り込む（取り込み方式）。別の管理ツールで作ったトークンを貼り付ける。
     account を渡すと、そのアカウント（提携サーバーの持ち主の PayPay など）に取り込む。"""
     at, rt, du = (access_token or "").strip(), (refresh_token or "").strip(), (device_uuid or "").strip()
@@ -552,10 +557,25 @@ def set_mobile_account(access_token: str, refresh_token: str, device_uuid: str, 
                        "refreshed_at": time.time(), "imported_at": time.time()})
 
 
-def clear_mobile_account(account: str = "") -> None:
-    """取り込んだモバイルのトークンを消す（受け取りはWeb経路に戻る）。"""
+def clear_mobile_account(account: str | None = None) -> None:
+    """取り込んだモバイルのトークンを消す（受け取りはWeb経路に戻る）。オーナー以外の口座はファイルごと消す（接続の一覧から外す）。"""
     with use_account(account):
         _write_mobile({})
+        aid = _ACTIVE_ACCOUNT.get()
+        if aid:
+            try:
+                _mobile_file().unlink()
+            except OSError:
+                pass
+
+
+def account_connected(account: str) -> bool:
+    """その口座にトークンが入っているか（解除した空のファイルは「つながっていない」）。"""
+    try:
+        with use_account(account):
+            return mobile_account() is not None
+    except Exception:  # noqa: BLE001  鍵が違う・読めないときは、つながっていない扱い
+        return False
 
 
 # ---- Web ログインのセッション（連携＝OPA の承認など、「本人ログイン」が要る操作のため。2026-12-04）
@@ -725,7 +745,7 @@ async def _fresh_mobile(force: bool = False) -> dict:
     return account
 
 
-async def mobile_verify(access_token: str = "", refresh_token: str = "", device_uuid: str = "", account: str = "") -> dict:
+async def mobile_verify(access_token: str = "", refresh_token: str = "", device_uuid: str = "", account: str | None = None) -> dict:
     """モバイルのトークンが使えるか確かめる（残高の情報を1回取るだけ。受け取りはしない）。
     引数を渡したら保存前の試し、空なら保存済みで確かめる。戻り値は {ok, balance, reason}。"""
     with use_account(account):
@@ -1061,7 +1081,7 @@ async def resolve_payment_link(url: str, max_hops: int = 6) -> dict:
     return {"code": "", "chain": chain}
 
 
-async def create_billing_link(amount: int, account: str = "") -> dict:
+async def create_billing_link(amount: int, account: str | None = None) -> dict:
     """お店の請求リンク（P2P Code）を作る。お客さんはこのリンクに払う。戻り値は {link, code}。
     account を渡すと、そのアカウント（提携サーバーの持ち主の PayPay）で作る＝その人が受け取る。"""
     if not isinstance(amount, int) or not 1 <= amount <= 1000000:
@@ -1272,7 +1292,7 @@ def _balance_of(payload) -> int | None:
     return None
 
 
-async def history_snapshot(account: str = "") -> list:
+async def history_snapshot(account: str | None = None) -> list:
     """いまの取引履歴（新しい方から1ページ）の取引番号。請求リンクを出す直前に控えておき、照合のとき
     「これより前からあった取引」を入金として認めないために使う（昔の支払い・返金の番号の使い回しを防ぐ）。"""
     with use_account(account):
@@ -1298,7 +1318,7 @@ def billing_used_by(code: str, exclude_order_id: str = "") -> str | None:
     return row[0] if row and row[0] != exclude_order_id else None
 
 
-async def verify_by_history(order_no: str, amount: int, pages: int = 5, known=None, account: str = "") -> dict:
+async def verify_by_history(order_no: str, amount: int, pages: int = 5, known=None, account: str | None = None) -> dict:
     """取引番号（お客さんが入れる注文ID）が、お店の取引履歴にあり、金額が一致して受け取り済みか確かめる。
     account を渡すと、そのアカウント（提携サーバーの持ち主の PayPay）の履歴で確かめる。
     戻り値は {verified, reason, order_id, amount}。履歴を読むだけ（受け取りPOSTはしない）。
@@ -1388,7 +1408,7 @@ BALANCE_POINTS = (("walletDetail", "totalPayPayPointsInfo", "ポイント"),
 BALANCE_LABELS = BALANCE_MONEY + BALANCE_USE + BALANCE_POINTS
 
 
-async def mobile_balance_detail(account: str = "") -> dict:
+async def mobile_balance_detail(account: str | None = None) -> dict:
     """残高の内訳。本物の形：payload.walletSummary／walletDetail の *Info.balance。
     戻り値 {ok, reason, balance（マネー＋マネーライト・ポイントは入れない）, money/use/points:[(名前, 値)]}。値が無い・0 の行は省く
     （マネー・マネーライトは0でも出す）。"""
@@ -1417,7 +1437,7 @@ async def _mobile_balance_detail() -> dict:
             "use": pick(BALANCE_USE, True), "points": pick(BALANCE_POINTS)}
 
 
-async def mobile_balance(account: str = "") -> dict:
+async def mobile_balance(account: str | None = None) -> dict:
     """お店のPayPay残高を見る（受け取りはしない）。戻り値 {ok, balance, reason}。"""
     with use_account(account):
         return await _mobile_balance()
@@ -1436,7 +1456,7 @@ async def _mobile_balance() -> dict:
     return {"ok": True, "reason": "", "balance": _balance_of(payload)}
 
 
-async def mobile_recent_payments(limit: int = 20, account: str = "") -> dict:
+async def mobile_recent_payments(limit: int = 20, account: str | None = None) -> dict:
     """最近の取引履歴を見る（受け取りはしない）。戻り値 {ok, items:[{id,amount,status,when}], keys, reason}。
     項目名は版で揺れるので候補を多めに見る。解釈できないときは実際の項目キーを keys に添える。"""
     with use_account(account):

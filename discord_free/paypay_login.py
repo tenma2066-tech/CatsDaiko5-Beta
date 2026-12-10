@@ -111,9 +111,13 @@ class Flow:
         self._bad = [t for t in self._bad if now - t < BAD_WINDOW]
         return 0 if len(self._bad) < BAD_LIMIT else max(1, int((self._bad[0] + BAD_WINDOW - now) // 60) + 1)
 
-    def cancel(self) -> bool:
-        """SMS 待ちをやめる（番号を間違えた・SMS が来ない）。"""
-        return self.give("")
+    def cancel(self, account: str | None = None) -> bool:
+        """SMS 待ちをやめる（番号を間違えた・SMS が来ない）。account を渡すと、その口座のログインのときだけ。"""
+        return self.give("", account)
+
+    def mine(self, account: str) -> bool:
+        """いまのログインが、その口座（空＝お店）のものか。"""
+        return self.account == account
 
     def start(self, phone: str, password: str, account: str = "") -> bool:
         with self._lock:
@@ -124,8 +128,9 @@ class Flow:
         threading.Thread(target=self._run, args=(phone, password), daemon=True, name="paypay-login").start()
         return True
 
-    def give(self, link: str) -> bool:
-        if self.state != "sms":
+    def give(self, link: str, account: str | None = None) -> bool:
+        """SMS のリンクを渡す。account を渡すと、その口座のログインのときだけ（ほかの人のログインに入れない・止めない）。"""
+        if self.state != "sms" or (account is not None and account != self.account):
             return False
         self._link = link
         self.state = "starting"

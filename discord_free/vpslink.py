@@ -183,7 +183,7 @@ def sales_snapshot(bot, now: float | None = None) -> dict:
                         COALESCE(MAX(CASE WHEN state = 'paid' THEN provider END), MAX(provider)) AS provider,
                         MAX(CASE WHEN state = 'paid' THEN 'paid' END) AS pay_state
                  FROM links GROUP BY order_id) l ON l.order_id = h.order_id
-             WHERE h.created >= ? ORDER BY h.created DESC LIMIT 2000"""
+             WHERE h.created >= ? AND COALESCE(h.direct, 0) = 0 ORDER BY h.created DESC LIMIT 2000"""
     with G._ledger() as db:
         rows = [dict(r) for r in db.execute(sql, (start,)).fetchall()]
     days: dict[str, dict] = {}

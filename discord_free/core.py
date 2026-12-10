@@ -418,7 +418,8 @@ class Free:
                 "pay": "Kyash" if lc.startswith("ky:") else ("PayPay" if lc else ""), "product": (o.get("product") or {}).get("type"),
                 "runnable": o.get("state") == "paid" and o.get("arguments") is not None,
                 "user": self.users.get(o.get("owner", "")), "shop": (o.get("job") or {}).get("mode"),
-                "vp": str(o.get("vp") or ""), "vp_markup": int(o.get("vp_markup") or 0)}   # VEGA Pro の提携サーバー（無ければ空）
+                "vp": str(o.get("vp") or ""), "vp_markup": int(o.get("vp_markup") or 0),
+                "pp_account": str(o.get("pp_account") or "")}   # ①買い切り直結（持ち主の PayPay に払う注文）   # VEGA Pro の提携サーバー（無ければ空）
 
     def order(self, oid: str) -> dict | None:
         with self.A._orders_lock:
@@ -566,7 +567,7 @@ class Free:
     def billing_link(self, user_id: int, order: str) -> tuple[str, str]:
         """この注文の金額ぶんの PayPay 請求リンクを作る。戻り値 (リンク, エラーの文)。"""
         self.remember(user_id)
-        if PAYPAY_MIN > 0:   # ボタンを出さないだけでなく、ここでも止める（古い画面のボタンから来ても通さない）
+        if PAYPAY_MIN > 0 and not (self.order(order) or {}).get("pp_account"):   # 最低額は、お店が受け取る注文だけ（直結は持ち主の口座）
             o = self.my_order(user_id, order)
             if o is not None and int(o.get("amount") or 0) < PAYPAY_MIN:
                 return "", f"PayPay でのお支払いは {PAYPAY_MIN:,}円以上のご注文からです。"

@@ -757,7 +757,7 @@ def referral_reward(ledger, guild_id) -> int:
     with ledger._ledger() as db:
         for gid, at in kids:
             row = db.execute(f"SELECT COALESCE(SUM(amount - COALESCE(markup,0)),0) FROM history WHERE partner=? AND created>=? AND created<? "
-                             f"AND COALESCE(shop,'') != 'vp_fee' AND state IN ({','.join('?' * len(DONE_STATES))})",
+                             f"AND COALESCE(shop,'') != 'vp_fee' AND COALESCE(direct,0) = 0 AND state IN ({','.join('?' * len(DONE_STATES))})",
                              (gid, at, at + REFERRAL_DAYS * 86400, *DONE_STATES)).fetchone()
             total += max(0, int(row[0] or 0)) * REFERRAL_PCT // 100
     return total

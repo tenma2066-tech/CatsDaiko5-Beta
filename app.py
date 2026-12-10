@@ -3941,6 +3941,8 @@ def _vp_direct_account(vp_id: str, key: str) -> str:
     買い切りで持っていて PayPay 接続済みのメニューだけ。ふつうは空（＝お店＝オーナーが受け取る）。"""
     if not vp_id or not key:
         return ""
+    if not (request.remote_addr or "").startswith("discord:"):   # 受け取る口座を決めるので、ボットの中からの注文だけ信じる（外から vp を送っても直結にしない）
+        return ""
     try:
         return vegapro_store.pp_direct_account(vegapro_store.store().get(vp_id), key, vp_id)
     except Exception:  # noqa: BLE001
@@ -4081,6 +4083,11 @@ def _place_order(job: dict, arguments: tuple, transfer_key, amount: int, breakdo
     vp_id, vp_markup = ("", 0) if free_coupon else _vp_markup(_order_shop({"job": job}), amount)
     vp_direct = _vp_direct_account(vp_id, _order_shop({"job": job})) if vp_id else ""
     if vp_direct:   # ①買い切り直結：売上はすべて持ち主の PayPay へ。お店の上乗せ・サーバークーポンは付けない
+        if coupon:   # お店（TN SHOP）のクーポンは、お店が受け取らない売上には使えない
+            return reject(jsonify(error="このメニューはこのサーバーのお店の販売なので、TN SHOP のクーポンは使えません。", code="coupon_invalid"), 400)
+        if amount != base_amount:   # お店のセール・割引も付けない（持ち主の売上が減らないように）
+            amount = base_amount
+            breakdown = [b for b in breakdown if not b.get("coupon")]
         vp_markup = 0
         vp_code = ""
     if vp_id:
@@ -5618,7 +5625,10 @@ def pay_order(order_id: str):
 @app.post("/api/orders/<order_id>/billing")
 def order_billing_link(order_id: str):
     """請求リンク方式：この注文の金額ぶんの請求リンクを作って返す。お客さんはこれに払い、取引番号を入力する。"""
-    if not payments.paypay_billing() or not payments.switches().get("paypay"):
+    with _orders_lock:
+        peek = _orders.get(order_id)
+        direct = bool(peek and peek.get("pp_account"))
+    if not direct and (not payments.paypay_billing() or not payments.switches().get("paypay")):   # 直結の注文は持ち主の口座なので、お店の受付スイッチは見ない
         return jsonify(error="いまこの方法は使えません。", code="billing_off"), 400
     if not _rate_ok("bill:" + _client_ip(), 20, 600):
         return _too_fast()
@@ -5632,7 +5642,7 @@ def order_billing_link(order_id: str):
         need_seen = order.get("bill_seen") is None
         pp_acct = str(order.get("pp_account") or "")   # ①買い切り直結：持ち主の PayPay で請求リンクを作る
     try:
-        if pp_acct and not paypay_gateway.mobile_saved(pp_acct):
+        if pp_acct and not paypay_gateway.account_connected(pp_acct):
             return jsonify(error="このサーバーの PayPay がまだ接続されていません。管理者にお知らせください。", code="pp_unconnected"), 402
         if need_seen:   # 最初の1回だけ：いまある取引を控える（照合で「前からあった取引」を入金と認めないため）
             seen = asyncio.run(paypay_gateway.history_snapshot(account=pp_acct))

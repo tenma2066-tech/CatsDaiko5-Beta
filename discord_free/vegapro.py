@@ -857,8 +857,21 @@ def audit_text(p: dict, n: int = 20) -> str:
     rows = list((p or {}).get("audit") or [])[-n:][::-1]
     if not rows:
         return "まだ記録はありません。"
-    return "\n".join(f"`{time.strftime('%m/%d %H:%M', time.localtime(r['at']))}` {vegapro_store.ROLES.get(r.get('role'), '').split(' ')[0]}"
-                     f"<@{r['uid']}> **{ACTION_JA.get(r['action'], r['action'])}** {r.get('detail') or ''}"[:180] for r in rows)
+    lines = [f"`{time.strftime('%m/%d %H:%M', time.localtime(r['at']))}` {vegapro_store.ROLES.get(r.get('role'), '').split(' ')[0]}"
+             f"<@{r['uid']}> **{ACTION_JA.get(r['action'], r['action'])}** {r.get('detail') or ''}"[:120] for r in rows]
+    return _fit(lines)
+
+
+def _fit(lines: list, limit: int = 1700) -> str:
+    """1通（2,000字）に収まるだけ、上から並べる（あふれた分は件数だけ）。"""
+    out, size = [], 0
+    for i, line in enumerate(lines):
+        if size + len(line) + 1 > limit:
+            out.append(f"…ほか {len(lines) - i}件")
+            break
+        out.append(line)
+        size += len(line) + 1
+    return "\n".join(out)
 
 
 def statement_text(rows: list[dict]) -> str:
@@ -869,7 +882,7 @@ def statement_text(rows: list[dict]) -> str:
         tag = "✅" if r["state"] in vegapro_store.DONE_STATES else ("⏳" if r["state"] in vegapro_store.PAID_STATES else "・")
         out.append(f"{tag} `{time.strftime('%m/%d %H:%M', time.localtime(r['created']))}` {r['summary'][:30]}　"
                    f"{r['amount']:,}円（取り分 {r['markup']:+,}円・{vegapro_store.STATE_JA.get(r['state'], r['state'])}）")
-    return "\n".join(out)
+    return _fit(out)
 
 
 class RefundModal(discord.ui.Modal, title="返金の依頼"):
@@ -1163,12 +1176,17 @@ class VegaProBot(B.FreeBot):
         cat = guild.get_channel(int(st.get("category") or 0))
         ro = {guild.default_role: discord.PermissionOverwrite(view_channel=True, send_messages=False, add_reactions=False),
               guild.me: discord.PermissionOverwrite(view_channel=True, send_messages=True, embed_links=True, read_message_history=True)}
+        self._joinlog_fail = getattr(self, "_joinlog_fail", {})
+        if time.time() - self._joinlog_fail.get(guild.id, 0) < 6 * 3600:   # 作れなかったサーバーは6時間あけて試す（入退室のたびに失敗を繰り返さない）
+            return None
         try:
             ch = await guild.create_text_channel(JOINLOG_CH, category=cat if isinstance(cat, discord.CategoryChannel) else None,
                                                  overwrites=ro, reason=f"{NAME}: 入退室ログ")
-        except discord.HTTPException:
-            log.warning("vegapro: join log channel create failed (%s)", guild.id)
+        except discord.HTTPException as exc:
+            self._joinlog_fail[guild.id] = time.time()
+            log.warning("vegapro: join log channel create failed (%s・%s・6時間あけて再試行)", guild.id, type(exc).__name__)
             return None
+        self._joinlog_fail.pop(guild.id, None)
         self.partners.set_setup(guild.id, join_log=ch.id)
         return ch
 
@@ -1447,7 +1465,7 @@ class VegaProBot(B.FreeBot):
             v = refund_view(rows)
             return await ia.response.send_message(
                 "↩️ **返金の依頼**：注文を選んで理由を書くと、TN SHOP に届きます。返金するかは TN SHOP が決めます（返金した注文の取り分は消えます）。"
-                if v.children else "返金を依頼できる（支払い済みの）注文がありません。", view=v if v.children else None, ephemeral=True)
+                if v.children else "返金を依頼できる（支払い済みの）注文がありません。", view=v if v.children else discord.utils.MISSING, ephemeral=True)
         if key == "block":
             n = len(p.get("blocked") or [])
             return await ia.response.send_message(f"🚫 **このサーバーでのブロック**（いま {n}人）：選んだ人は、このサーバーのパネルから注文できなくなります。"
@@ -1475,7 +1493,7 @@ class VegaProBot(B.FreeBot):
                 + "\n\n**プラン**\n" + vegapro_store.plans_text()
                 + ("\n-# プランを変えられるのは、いまの有料期間が終わっているとき（または無料のとき）です。" if not can_switch_plan(p) else ""),
                 view=(plan_view(need and pl["fee"] > 0, need and pl["fee"] > 0 and earn["due"] >= pl["fee"], pl["fee"], can_switch_plan(p))
-                      if (need or can_switch_plan(p)) else None),
+                      if (need or can_switch_plan(p)) else discord.utils.MISSING),
                 ephemeral=True)
         if key == "coupon":
             text = await asyncio.to_thread(coupon_lines, p, lambda c: vegapro_store.coupon_used(G, ia.guild_id, c))
@@ -2074,6 +2092,9 @@ class VegaProBot(B.FreeBot):
             return await ia.response.send_message("いまログインの途中か、少し待つ必要があります。あとでお試しください。", ephemeral=True)
         await ia.response.defer(ephemeral=True, thinking=True)
         state = await paypay_login.FLOW.wait(150)
+        if state == "done" and paypay_login.FLOW.mine(aid):   # SMS なしで終わったときも、つながったことにする
+            self.partners.set_flag(gid, "pp_connected", True)
+            self.audit_gid(gid, ia, "pp", "接続した")
         await ia.followup.send(self._pp_connect_state(gid, state), ephemeral=True, view=PayConnectView(gid))
 
     async def pp_connect_sms(self, ia: discord.Interaction, gid: str, link: str) -> None:
@@ -2082,11 +2103,12 @@ class VegaProBot(B.FreeBot):
         from discord_free import paypay_login
         if not paypay_login.link_ok(link):
             return await ia.response.send_message("SMS のリンクの形ではないようです。リンクをまるごと貼ってください。", ephemeral=True)
-        if not paypay_login.FLOW.give(link):
+        aid = vegapro_store.pp_account_id(gid)
+        if not paypay_login.FLOW.give(link, aid):   # このサーバーのログインにだけ渡す
             return await ia.response.send_message("期限が切れました。「🔑 ログインして接続」からやり直してください。", ephemeral=True)
         await ia.response.defer(ephemeral=True, thinking=True)
         state = await paypay_login.FLOW.wait(120)
-        if state == "done":
+        if state == "done" and paypay_login.FLOW.mine(aid):
             self.partners.set_flag(gid, "pp_connected", True)
             self.audit_gid(gid, ia, "pp", "接続した")
         await ia.followup.send(self._pp_connect_state(gid, state), ephemeral=True, view=PayConnectView(gid))
@@ -2207,13 +2229,13 @@ class VegaProBot(B.FreeBot):
     async def on_interaction(self, interaction: discord.Interaction):   # 招待キャンペーンは TN SHOP だけ
         if interaction.type not in (discord.InteractionType.component, discord.InteractionType.modal_submit):
             return
-        if self._handled(interaction):
+        if self._handled(interaction) or interaction.response.is_done():
             return
         try:
             v = discord.ui.View(timeout=None)
             v.add_item(B.status_button())
             await interaction.response.send_message(self.EXPIRED, ephemeral=True, view=v)
-        except discord.HTTPException:
+        except (discord.HTTPException, discord.InteractionResponded):   # 本来の処理が同時に返事をしたときは何もしない
             pass
 
     # ---- 注文：提携サーバーだけ・サーバーIDを付けて出す（上乗せはお店の本体が足す）

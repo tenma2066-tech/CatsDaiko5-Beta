@@ -1488,7 +1488,10 @@ class PayView(discord.ui.View):
     def __init__(self, bot: "FreeBot", order: str, amount: int, body: dict | None = None):
         super().__init__(timeout=VIEW_TIMEOUT)
         self.bot, self.order, self.amount, self.body = bot, order, amount, body
-        if bot.free.paypay_ready() and core.paypay_allowed(amount):
+        direct = is_direct(bot.free, order)
+        if direct:   # ①買い切り直結：持ち主の PayPay に払う注文。Kyash（お店の口座）は出さない
+            self.remove_item(self.pay)
+        if direct or (bot.free.paypay_ready() and core.paypay_allowed(amount)):
             pp = discord.ui.Button(label="🟥 PayPayで支払う", style=discord.ButtonStyle.danger)
             pp.callback = self._paypay
             self.add_item(pp)
@@ -1501,7 +1504,8 @@ class PayView(discord.ui.View):
         await interaction.response.defer(ephemeral=True, thinking=True)
         link, err = await asyncio.to_thread(self.bot.free.billing_link, interaction.user.id, self.order)
         if not link:
-            return await interaction.followup.send(f"⚠️ {err}\nKyash でのお支払いをお試しください。", ephemeral=True,
+            return await interaction.followup.send(f"⚠️ {err}\n" + ("少し待ってから、もう一度お試しください。" if is_direct(self.bot.free, self.order)
+                                                                   else "Kyash でのお支払いをお試しください。"), ephemeral=True,
                                                    view=PayView(self.bot, self.order, self.amount, self.body))
         self.bot.active[interaction.user.id] = ("order", self.order)
         await interaction.followup.send(
@@ -1586,7 +1590,7 @@ class CouponPickView(discord.ui.View):
         if await self._once(interaction):
             return
         await interaction.response.edit_message(
-            content=f"クーポンは使いません（{self.amount:,}円）。\n" + pay_steps(self.bot.free, self.amount, "入金を確認でき次第、自動で実行します。"),
+            content=f"クーポンは使いません（{self.amount:,}円）。\n" + pay_steps(self.bot.free, self.amount, "入金を確認でき次第、自動で実行します。", order=self.order),
             view=PayView(self.bot, self.order, self.amount, self.body))
 
 
@@ -1646,7 +1650,7 @@ async def show_quote(bot: "FreeBot", interaction: discord.Interaction, body: dic
                 f"⚠️ このクーポンは、今回のご注文には使えませんでした（**{q.amount:,}円**のままです）。お支払いは、下のボタンからできます。")
         await interaction.followup.send(
             head + "\n**お支払いの手順**\n"
-            + pay_steps(bot.free, q.amount, "入金を確認でき次第、自動で実行します。"),
+            + pay_steps(bot.free, q.amount, "入金を確認でき次第、自動で実行します。", order=q.order),
             ephemeral=True, view=PayView(bot, q.order, q.amount))
         return False
     return True
@@ -1683,7 +1687,7 @@ class CreditView(discord.ui.View):
         if await show_quote(self.bot, interaction, body, q, before=self.before, replaces=self.replaces):   # 充てずに新しく支払う（クーポンなし）
             await interaction.followup.send(
                 f"💳 この注文は **{q.amount:,}円** です。\n**お支払いの手順**\n"
-                + pay_steps(self.bot.free, q.amount, "入金を確認でき次第、自動で実行します。"),
+                + pay_steps(self.bot.free, q.amount, "入金を確認でき次第、自動で実行します。", order=q.order),
                 ephemeral=True, view=PayView(self.bot, q.order, q.amount, body))
 
     @discord.ui.button(label="✅ 充てる（追加のお支払いなし）", style=discord.ButtonStyle.success)
@@ -1763,8 +1767,21 @@ class PayPayTxnView(discord.ui.View):
         await interaction.response.send_modal(PayPayTxnModal(self.bot, self.order, self.amount, self.body))
 
 
-def pay_steps(free, amount: int, tail: str) -> str:
-    """お支払いの手順（Kyash／PayPay のうち、いま使えるもの）。"""
+def is_direct(free, order: str) -> bool:
+    """①買い切り直結の注文か（持ち主の PayPay に払う）。読めないときは違う扱い。"""
+    if not order:
+        return False
+    try:
+        return bool((free.order(order) or {}).get("pp_account"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def pay_steps(free, amount: int, tail: str, order: str = "") -> str:
+    """お支払いの手順（Kyash／PayPay のうち、いま使えるもの）。直結の注文は PayPay だけ。"""
+    if is_direct(free, order):
+        return "\n".join(["**🟥 PayPay**：このメニューは PayPay でのお支払いです。下の「🟥 PayPayで支払う」を押すと、お支払い用のリンクが出ます。"
+                          "払ったあと取引番号を入れてください。", tail, "⚠️ 送り直し・二重払いはしないでください。30分以内にお願いします。"])
     out = []
     if free.kyash_ready():
         out += [f"**💳 Kyash**：Kyash で **{amount:,}円ちょうど** の**送金リンク**を作り（請求リンクではありません）、"
@@ -2665,7 +2682,7 @@ class FreeBot(discord.Client):
             v = discord.ui.View(timeout=None)
             v.add_item(status_button())
             await interaction.response.send_message(self.EXPIRED, ephemeral=True, view=v)
-        except discord.HTTPException:
+        except (discord.HTTPException, discord.InteractionResponded):   # 本来の処理が同時に返事をしたときは何もしない
             pass
 
     async def dm(self, uid: int, text: str, view: discord.ui.View | None = None, fallback: bool = True) -> bool:
@@ -4590,7 +4607,7 @@ class FreeBot(discord.Client):
         amount = int(d.get("amount") or 0)
         await interaction.followup.send(
             f"🎌 **プロスピ代行：{psp_mod.product_label(product, laps)}**：**{amount:,}円**\n"
-            + pay_steps(self.free, amount, "引き継ぎ情報は暗号化して預かりました（管理者だけが扱います）。入金を確認でき次第、受け付けます。"),
+            + pay_steps(self.free, amount, "引き継ぎ情報は暗号化して預かりました（管理者だけが扱います）。入金を確認でき次第、受け付けます。", order=order),
             ephemeral=True, view=PayView(self, order, amount))
 
     async def psp_acct_buy(self, interaction: discord.Interaction):
@@ -4858,7 +4875,7 @@ class FreeBot(discord.Client):
         amount = int(d.get("amount") or 0)
         await interaction.followup.send(
             f"🎌 **プロスピ代行（新）：{psp2_mod.menu_label(menu)}**：**{amount:,}円**\n"
-            + pay_steps(self.free, amount, "引き継ぎ情報は暗号化して預かりました（管理者だけが扱います）。入金を確認でき次第、受け付けます。"),
+            + pay_steps(self.free, amount, "引き継ぎ情報は暗号化して預かりました（管理者だけが扱います）。入金を確認でき次第、受け付けます。", order=order),
             ephemeral=True, view=PayView(self, order, amount))
 
     async def psp2_announce(self, order_id: str, res: dict, uid: int | None, interaction=None) -> None:
@@ -5049,7 +5066,7 @@ class FreeBot(discord.Client):
         amount = int(d.get("amount") or 0)
         await interaction.followup.send(
             f"👹 **ボク殺3代行：{boku_mod.menus_label(menus)}（{boku_mod.KIND_LABELS[kind]}）**：**{amount:,}円**\n"
-            + pay_steps(self.free, amount, "引き継ぎ情報は暗号化して預かりました（管理者だけが扱います）。入金を確認でき次第、受け付けます。"),
+            + pay_steps(self.free, amount, "引き継ぎ情報は暗号化して預かりました（管理者だけが扱います）。入金を確認でき次第、受け付けます。", order=order),
             ephemeral=True, view=PayView(self, order, amount))
 
     async def boku_deliver(self, order_id: str, res: dict, uid: int | None, interaction=None) -> None:
@@ -6578,7 +6595,7 @@ class FreeBot(discord.Client):
         await interaction.followup.send(
             (f"💳 この注文は 通常 {amount:,}円 → **{q.amount:,}円**（割引後）です{note}。\n" if q.amount < amount else
              f"💳 この注文は **{q.amount:,}円** です{note}。\n") +
-            "**お支払いの手順**\n" + pay_steps(self.free, q.amount, "入金を確認でき次第、自動で実行します。"),
+            "**お支払いの手順**\n" + pay_steps(self.free, q.amount, "入金を確認でき次第、自動で実行します。", order=q.order),
             ephemeral=True, view=PayView(self, q.order, q.amount, body))
 
     # ---- 状況の表示（本人だけ・押して引き出す）
