@@ -2114,7 +2114,7 @@ python3 mint_paypay_token.py
   billing/verify/history をその口座で行う（app.py `_vp_direct_account`）。送金リンク経路（オーナー宛て）は使えない（請求リンクの取引番号だけ）。history に `direct` 列を足し、オーナーの売上集計から除く（discord_free/admin.py）。
   接続：VEGA 管理メニュー「💳 自分の PayPay を接続」（買い切り購入者・Pixel の告知・既存のログイン `paypay_login.FLOW` を口座指定で再利用・確認で `pp_connected` オン）。
   ②パネルの見た目：有料（Plus/Max/買い切り・`vegapro_store.is_paid`）だけ変更可。右上の画像（thumb）を追加。無料は既定の見た目。
-  テスト：VEGA Pro 144件・一本化 8件・新規 `test_vegapro_pay.py` 8件。**未反映（push・再起動待ち）**。
+  テスト：VEGA Pro 144件・一本化 8件・新規 `test_vegapro_pay.py` 8件。**2026-12-10 09:12 に push・安全再起動で反映済み**（すでに買い切りを購入した人は購入記録から自動で対象・持ち主への通知は出さない）。
 
 ## 17. 未解決：トークンが1〜2時間で切れる問題（IP対策・判断待ち）
 
