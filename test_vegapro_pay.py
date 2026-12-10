@@ -243,3 +243,35 @@ class LoginFlowAccount(unittest.TestCase):
         self.assertFalse(f.cancel(""))
         self.assertTrue(f.mine("vp:1"))
         self.assertTrue(f.give("https://x", "vp:1"))
+
+
+class FreePrice1210(DirectOrders):
+    """2026-12-10 オーナー「買い切りの人はその人にしかお金が入らないから、値段を自由に」：直結のメニューは値下げも上限なしもOK。"""
+
+    def test_discount_and_no_cap_when_direct(self):
+        st = VS.store()
+        st.set_flag(GID, "pp_connected", True)
+        self.assertEqual(st.set_markup(GID, "nyanko", -20, 0), {"pct": -20, "yen": 0})   # 直結なので値下げを保存できる
+        j = self.run_({"chars": "1-5", "items": ["XP"], "vp": str(GID)}).get_json()
+        o = A._orders[j["order"]]
+        self.assertEqual(j["amount"], 275 - 55)                                          # 20%引き
+        self.assertTrue(any(b["label"] == "このお店の値引き" for b in j["breakdown"]))
+        st.set_markup(GID, "nyanko", 0, -100_000)                                         # 下げすぎても最低1円
+        self.assertEqual(st.markup_for(GID, "nyanko", 275), -274)
+        st.set_markup(GID, "nyanko", 900, 0)                                              # 上限なしに近い（ふつうは100%まで）
+        self.assertEqual(st.markup_for(GID, "nyanko", 100), 900)
+        st.set_floor("nyanko", 0, 500)
+        st.set_markup(GID, "nyanko", 0, 0)
+        self.assertEqual(st.markup_for(GID, "nyanko", 100), 0)                           # TN SHOP の下限は直結には関係ない
+        self.assertEqual(o["pp_account"], "vp:%d" % GID)
+
+    def test_not_direct_keeps_rules(self):
+        st = VS.store()                                                                   # まだ PayPay 未接続（直結でない）
+        self.assertEqual(st.set_markup(GID, "nyanko", -20, -50), {"pct": 0, "yen": 0})   # 値下げは保存されない
+        self.assertEqual(st.set_markup(GID, "nyanko", 900, 0)["pct"], VS.PCT_MAX)        # 上限は今までどおり
+        from discord_free import vegapro as vp
+        with self.assertRaises(ValueError):
+            vp.parse_rule("-20%")
+        self.assertEqual(vp.parse_rule("-20%", True), (-20, 0))
+        self.assertEqual(vp.parse_rule("10%-50", True), (10, -50))
+        self.assertEqual(vp.markup_line({"pct": 10, "yen": -50}), "10%-50円")

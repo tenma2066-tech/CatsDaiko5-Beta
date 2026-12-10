@@ -72,16 +72,21 @@ def _path() -> str:
     return os.path.join(os.environ.get("PAYPAY_DATA_DIR", "instance/paypay"), "vegapro_partners.json")
 
 
-def _clean_rule(rule) -> dict:
-    """{"pct": 0..PCT_MAX, "yen": 0..YEN_MAX} に整える（変な値は0）。"""
+# 2026-12-10 買い切り直結（売上の全額が持ち主の PayPay に入る）メニューは、値段を自由に（値下げもOK・上限なしに近い）
+FREE_PCT = (-99, 1000)        # 割合の下限・上限（%）
+FREE_YEN = (-100_000, 100_000)  # 円の下限・上限
+
+
+def _clean_rule(rule, free: bool = False) -> dict:
+    """{"pct": 0..PCT_MAX, "yen": 0..YEN_MAX} に整える（変な値は0）。free=True（買い切り直結）はマイナス（値下げ）と大きな値もよい。"""
     rule = rule if isinstance(rule, dict) else {}
     out = {}
-    for key, hi in (("pct", PCT_MAX), ("yen", YEN_MAX)):
+    for key, lo, hi in (("pct", *(FREE_PCT if free else (0, PCT_MAX))), ("yen", *(FREE_YEN if free else (0, YEN_MAX)))):
         try:
             v = int(rule.get(key) or 0)
         except (TypeError, ValueError):
             v = 0
-        out[key] = max(0, min(hi, v))
+        out[key] = max(lo, min(hi, v))
     return out
 
 
@@ -207,13 +212,15 @@ def plans_text() -> str:
     return "\n".join(f"・**{v['label']}**：{v['desc']}" for k, v in PLANS.items() if k != "rent")
 
 
-def markup_of(rule, amount: int) -> int:
-    """割引などをすべて済ませた金額 amount に対する上乗せ額（円）。0円の注文（無料クーポン等）には足さない。"""
+def markup_of(rule, amount: int, free: bool = False) -> int:
+    """割引などをすべて済ませた金額 amount に対する上乗せ額（円）。0円の注文（無料クーポン等）には足さない。
+    free=True（買い切り直結）はマイナス（値下げ）もある。ただしお客さんの支払いは最低1円（0円の注文にしない）。"""
     amount = int(amount or 0)
     if amount <= 0:
         return 0
-    r = _clean_rule(rule)
-    return amount * r["pct"] // 100 + r["yen"]
+    r = _clean_rule(rule, free)
+    yen = amount * r["pct"] // 100 + r["yen"]
+    return max(yen, 1 - amount) if free else yen
 
 
 class PartnerStore:
@@ -548,7 +555,8 @@ class PartnerStore:
             p = self._load()["partners"].get(str(guild_id))
             if not p:
                 return None
-            p.setdefault("markup", {})[game] = _clean_rule({"pct": pct, "yen": yen})
+            free = bool(pp_direct_account(p, game, guild_id))   # 買い切り直結のメニューは自由（値下げもOK）
+            p.setdefault("markup", {})[game] = _clean_rule({"pct": pct, "yen": yen}, free)
             self._save()
             return dict(p["markup"][game])
 
@@ -687,6 +695,8 @@ class PartnerStore:
         p = self.active(guild_id)
         if not p or game not in selling(p):
             return 0
+        if pp_direct_account(p, game, guild_id):   # 買い切り直結：お金は全部持ち主へ → 値段は自由（TN SHOP の下限も上限も関係ない）
+            return markup_of((p.get("markup") or {}).get(game), amount, free=True)
         cap = markup_cap(p, game=game)
         if cap == 0:
             return 0   # 🆓 無料プラン（買い切りで買っていないメニューも）：上乗せ（取り分）なし。下限も足さない

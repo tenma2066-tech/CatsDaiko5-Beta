@@ -4094,6 +4094,11 @@ def _place_order(job: dict, arguments: tuple, transfer_key, amount: int, breakdo
         if vp_markup > 0:
             breakdown.append({"label": "サーバー手数料", "count": 1, "unit": vp_markup})
             amount += vp_markup
+        elif vp_markup < 0 and vp_direct:   # 2026-12-10 買い切り直結はお店が値下げできる（全額が持ち主の PayPay へ）
+            breakdown.append({"label": "このお店の値引き", "count": 1, "unit": vp_markup})
+            amount += vp_markup
+        elif vp_markup < 0:
+            vp_markup = 0   # 直結でない注文は値下げしない（お店の基本料金を守る・取り分をマイナスにしない）
         off, why = _vp_coupon_off(vp_id, vp_code, amount) if vp_code else (0, "")
         if why:
             return reject(jsonify(error=why, code="coupon_invalid"), 400)
@@ -4789,6 +4794,11 @@ def _create_product_order(product: dict, amount: int, summary: str, admin_free: 
         if vp_markup > 0:
             breakdown.append({"label": "サーバー手数料", "count": 1, "unit": vp_markup})
             amount += vp_markup
+        elif vp_markup < 0 and vp_direct:   # 買い切り直結の値下げ（全額が持ち主の PayPay へ）
+            breakdown.append({"label": "このお店の値引き", "count": 1, "unit": vp_markup})
+            amount += vp_markup
+        elif vp_markup < 0:
+            vp_markup = 0   # 直結でない注文は値下げしない（お店の基本料金を守る）
         _orders[order_id] = {"owner": me, "uid": _uid(me), "state": "unpaid", "amount": amount, "created": time.time(),
                              "job": None, "arguments": None, "transfer_key": None, "product": product,
                              "breakdown": breakdown, "skipped": [], "summary": summary, "coupon": None, "base_amount": base_amount,

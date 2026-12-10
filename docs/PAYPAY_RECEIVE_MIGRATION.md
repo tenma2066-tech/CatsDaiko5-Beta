@@ -2108,6 +2108,7 @@ python3 mint_paypay_token.py
   ⑪月額の2回目以降の期限切れを知らせなかった ⑫見た目を変えたパネルに停止の表示が出なかった ⑬初期設定が途中で失敗すると重複して作った（作るたびに保存）
   ⑭お問い合わせの連投 ⑮AI 返信のタスクの参照。テスト：VEGA Pro 125件・一本化 5件・AI 返信 5件。**未反映（push・再起動待ち）**。
 - **2026-12-10 🤝 VEGA Pro：①買い切りメニューの売上を持ち主の PayPay に直結、②有料プランだけパネルの見た目を自由に**（オーナーの依頼）。
+- **2026-12-10 買い切り直結のメニューは値段を自由に**（オーナー「買い切りの人はその人にしかお金が入らないから自由に変えられるように」）。`vegapro_store.pp_direct_account` が付くメニュー（買い切りで購入済み＋持ち主の PayPay 接続済み）は、上乗せにマイナス（値下げ）も大きな値も入れられる（`FREE_PCT` -99〜1000%・`FREE_YEN` ±100,000円）。TN SHOP の下限も上限も効かない。お客さんの支払いは最低1円（`markup_of(free=True)`）。明細は「このお店の値引き」。直結でない注文は今までどおり（マイナスは0にする＝基本料金を守る）。入力は「-20%」「-100円」「10%-50」（`parse_rule(free=True)`）。📖はじめかた②にも追記。
   `paypay_gateway`：受取アカウントの切り替え（`use_account(id)`・ContextVar・`mobile.<id>.enc`・既定＝オーナーで動きは不変）。
   公開関数に `account=` を追加（`create_billing_link`/`verify_by_history`/`history_snapshot`/`mobile_balance(_detail)`/`mobile_recent_payments`/`mobile_verify`/`set_mobile_account`/`clear_mobile_account`）。`connected_accounts()`。
   ①直結：買い切りで買ったメニュー（`bought_games`）＋持ち主が PayPay 接続済み（`pp_connected`）のとき、注文に `pp_account="vp:<gid>"` を付け、お店の上乗せ・サーバークーポンは付けず、

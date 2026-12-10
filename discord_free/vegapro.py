@@ -78,27 +78,29 @@ def markup_line(rule: dict | None) -> str:
     pct, yen = int(r.get("pct") or 0), int(r.get("yen") or 0)
     if not pct and not yen:
         return "なし"
-    return "＋".join(x for x in ((f"{pct}%" if pct else ""), (f"{yen:,}円" if yen else "")) if x)
+    parts = [x for x in ((f"{pct}%" if pct else ""), (f"{yen:,}円" if yen else "")) if x]
+    return "".join(parts[:1] + [("" if x.startswith("-") else "＋") + x for x in parts[1:]])   # 値下げ（マイナス）は「-」で表す
 
 
-def parse_rule(text: str) -> tuple[int, int]:
-    """「10%+50」「10%」「50円」「50」「なし」「0」 → (割合, 円)。読めなければ ValueError。"""
-    t = unicodedata.normalize("NFKC", str(text or "")).replace(" ", "").replace(",", "").replace("円", "").replace("＋", "+")
+def parse_rule(text: str, free: bool = False) -> tuple[int, int]:
+    """「10%+50」「10%」「50円」「50」「なし」「0」 → (割合, 円)。読めなければ ValueError。
+    free=True（買い切り直結のメニュー・2026-12-10）は値下げ「-20%」「-100円」「10%-50」や大きな値もよい。"""
+    import re
+    t = unicodedata.normalize("NFKC", str(text or "")).replace(" ", "").replace(",", "").replace("円", "").replace("＋", "+").replace("ー", "-").replace("−", "-")
     if t in ("", "0", "なし", "無し"):
         return 0, 0
+    terms = re.findall(r"[+-]?\d+%?", t)
+    if not terms or "".join(terms) != t.lstrip("+") and "".join(terms) != t:
+        raise ValueError(t)
     pct = yen = 0
-    for part in t.split("+"):
-        if not part:
-            continue
+    for part in terms:
         if part.endswith("%"):
-            if not part[:-1].isdigit():
-                raise ValueError(part)
-            pct = int(part[:-1])
-        elif part.isdigit():
-            yen = int(part)
+            pct += int(part[:-1])
         else:
-            raise ValueError(part)
-    if pct > vegapro_store.PCT_MAX or yen > vegapro_store.YEN_MAX:
+            yen += int(part)
+    lo_p, hi_p = vegapro_store.FREE_PCT if free else (0, vegapro_store.PCT_MAX)
+    lo_y, hi_y = vegapro_store.FREE_YEN if free else (0, vegapro_store.YEN_MAX)
+    if not (lo_p <= pct <= hi_p and lo_y <= yen <= hi_y):
         raise ValueError("max")
     return pct, yen
 
@@ -405,6 +407,7 @@ GUIDE_PAGES = (
      "上乗せ＝お店の料金に足す、あなたの取り分です。売るものごとに「%」と「円」で決めます。\n"
      "例：`10%+50` → 1,000円の代行なら、お客さんの支払いは **1,150円**（うち **150円** があなたの取り分）。\n\n"
      "・➕ Plus は1件 **200円まで**、🚀 Max・💎 買い切りは自由です。\n"
+     "・💎 買い切りで**自分の PayPay に直結**したメニューは、売上が全部あなたに入るので、**値下げ（「-20%」「-100円」）も含めて値段は完全に自由**です。\n"
      "・高すぎると売れにくくなります。まずは 5〜10% くらいからがおすすめ。"),
     ("③ お店を整える",
      "・🛒 カテゴリに、代行のチャンネル・📜 代行実績・📩 お問い合わせ・🔒 この管理メニューができています。\n"
@@ -492,7 +495,7 @@ class MarkupModal(discord.ui.Modal, title="上乗せ（このサーバーの取�
         super().__init__()
         self.boxes = {}
         for g in vegapro_store.KEYS:   # 5つまで（Discord のフォームの上限）
-            box = discord.ui.TextInput(label=f"{LABELS[g]}（例：10%+50・50円・なし）"[:45], max_length=20, required=False,
+            box = discord.ui.TextInput(label=f"{LABELS[g]}（例：10%+50・50円・-20%・なし）"[:45], max_length=20, required=False,
                                        default=markup_line((markup or {}).get(g)).replace("なし", "0").replace(",", ""))
             self.boxes[g] = box
             self.add_item(box)
@@ -2146,20 +2149,24 @@ class VegaProBot(B.FreeBot):
     async def save_markup(self, ia: discord.Interaction, texts: dict) -> None:
         if not self.is_partner_admin(ia.guild_id, ia.user.id):
             return await ia.response.send_message(DENIED, ephemeral=True)
+        p0 = self.partners.get(ia.guild_id) or {}
+        direct = {g for g in vegapro_store.KEYS if vegapro_store.pp_direct_account(p0, g, ia.guild_id)}   # 買い切り直結＝値段は自由
         try:
-            rules = {g: parse_rule(t) for g, t in texts.items()}
+            rules = {g: parse_rule(t, g in direct) for g, t in texts.items()}
         except ValueError:
             return await ia.response.send_message(
-                f"⚠️ 書き方が読めませんでした。「10%+50」「50円」「なし」のように書いてください（上限 {vegapro_store.PCT_MAX}%・{vegapro_store.YEN_MAX:,}円）。",
+                f"⚠️ 書き方が読めませんでした。「10%+50」「50円」「なし」のように書いてください（上限 {vegapro_store.PCT_MAX}%・{vegapro_store.YEN_MAX:,}円）。"
+                + ("\n-# 💎 自分の PayPay に直結しているメニュー（" + "・".join(LABELS[g] for g in direct) + "）は自由：値下げ「-20%」「-100円」もできます。" if direct else ""),
                 ephemeral=True)
         for g, (pct, yen) in rules.items():
             await asyncio.to_thread(self.partners.set_markup, ia.guild_id, g, pct, yen)
         p = self.partners.get(ia.guild_id) or {}
         self.audit(ia, "markup", "・".join(f"{LABELS[g]} {markup_line((p.get('markup') or {}).get(g))}" for g in vegapro_store.KEYS))
         lines = [f"・{LABELS[g]}：{markup_line((p.get('markup') or {}).get(g))}"
-                 f"（1,000円 → {1000 + vegapro_store.markup_of((p.get('markup') or {}).get(g), 1000):,}円）" for g in vegapro_store.KEYS]
+                 f"（1,000円 → {1000 + vegapro_store.markup_of((p.get('markup') or {}).get(g), 1000, g in direct):,}円）"
+                 + ("　💎 直結＝自由" if g in direct else "") for g in vegapro_store.KEYS]
         fl = self.partners.floor()
-        low = [LABELS[g] for g in vegapro_store.KEYS if vegapro_store.markup_of((p.get('markup') or {}).get(g), 1000)
+        low = [LABELS[g] for g in vegapro_store.KEYS if g not in direct and vegapro_store.markup_of((p.get('markup') or {}).get(g), 1000)
                < vegapro_store.markup_of(fl.get(g), 1000)]
         cap = vegapro_store.markup_cap(p)
         capnote = ("\n⚠️ いまは **🆓 無料プラン** なので、上乗せは足されません（取り分なし）。「📅 契約・お支払い」で Plus／Max／買い切りを選ぶと効きます。" if cap == 0
