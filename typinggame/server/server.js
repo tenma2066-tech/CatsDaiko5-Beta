@@ -1,19 +1,19 @@
 'use strict';
 /*
  * タイピングゲームのサーバー（Node 20・標準モジュールだけ・依存ゼロ）。契約は API.md。
- * - /api/*  … アカウント（ログインコード＋合言葉／パスキー）・記録・スコアとランキング
+ * - /api/*  … アカウント（ユーザーID＋パスワード／パスキー）・記録・スコアとランキング
  * - /ws     … 対戦の中継（中身は解釈しない。大きさと頻度だけ見る）
  * Caddy が同じホスト名の /api/* と /ws だけをここへ回す（画面は Caddy が静的に配る）。
  *
  * 子どもの個人情報: 保存するのはニックネームと学年だけ。IP は頻度制限のためメモリで使うだけで、保存も記録もしない。
- * 合言葉・復活用コードは scrypt、セッションは sha256 のハッシュだけを保存する。
+ * パスワード・復活用コードは scrypt、セッションは sha256 のハッシュだけを保存する。
  */
 const http = require('http');
 const path = require('path');
 const crypto = require('crypto');
 const Store = require('./store.js');
 const WA = require('./webauthn.js');
-const { checkNick } = require('./ngwords.js');
+const { checkNick, hasNg } = require('./ngwords.js');
 
 const DAY = 86400000;
 const SESSION_MS = 30 * DAY;
@@ -34,9 +34,16 @@ const MESSAGES = {
   rate: 'すこし まってから もういちど ためしてね',
   'rate-code': 'まちがいが おおいので 1じかん まってから ためしてね',
   login: 'ログインしてね',
-  'bad-login': 'ログインコードか あいことばが ちがうよ',
-  'bad-recovery': 'ログインコードか ふっかつコードが ちがうよ',
-  pass: 'あいことばは 4〜32もじに してね',
+  'bad-login': 'IDか パスワードが ちがうよ',
+  'bad-recovery': 'IDか ふっかつようコードが ちがうよ',
+  'bad-pass': 'いまの パスワードが ちがうよ',
+  pass: 'パスワードは 8〜64もじに してね',
+  'pass-weak': 'その パスワードは かんたんすぎるよ。ほかの ひとに あてられない ものに してね',
+  'pass-id': 'ユーザーIDと おなじ パスワードは つかえないよ',
+  'id-format': 'ユーザーIDは 3〜16もじの えいすうじ（a〜z・0〜9・_）に してね',
+  'id-private': 'でんわばんごうみたいな すうじは ユーザーIDに しないでね',
+  'id-ng': 'その ユーザーIDは つかえないよ。べつの IDに してね',
+  'id-taken': 'その ユーザーIDは もう つかわれているよ。べつの IDに してね',
   grade: 'がくねんを えらびなおしてね',
   nick: 'その なまえは つかえないよ。べつの なまえに してね',
   'nick-empty': 'なまえを いれてね',
@@ -86,6 +93,35 @@ async function checkSecret(secret, rec) {
 }
 const normPass = (p) => (typeof p === 'string' ? p.normalize('NFKC') : null);
 const normRecovery = (r) => (typeof r === 'string' ? r.normalize('NFKC').toUpperCase().replace(/[^A-Z0-9]/g, '') : '');
+// よく使われていて すぐ当てられるパスワード（NFKC・小文字にしてから比べる）
+const COMMON_PASS = new Set([
+  '12345678', '123456789', '1234567890', '0123456789', '87654321', '98765432', '11111111', '00000000', '12341234', '11223344',
+  '12121212', '123123123', '1qaz2wsx', 'zaq12wsx', '1q2w3e4r', '1q2w3e4r5t', 'q1w2e3r4', 'qwertyui', 'qwertyuiop', 'qwerty12',
+  'qwerty123', 'qwerty1234', 'asdfghjk', 'asdfasdf', 'zxcvbnm1', 'abcdefgh', 'abcd1234', 'abc12345', 'abc123456', 'a1b2c3d4',
+  'password', 'password1', 'password12', 'password123', 'passw0rd', 'p@ssw0rd', 'pa55word', 'iloveyou', 'iloveyou1', 'letmein1',
+  'welcome1', 'sunshine', 'princess', 'football', 'baseball', 'superman', 'dragon12', 'monkey12', 'pokemon1', 'pokemon123',
+  'minecraft', 'doraemon', 'pikachu1', 'pikachu123', 'anpanman', 'aaaaaaaa', 'abcabcabc', 'trustno1', 'starwars', 'admin123',
+  'ぱすわーど', 'パスワード',
+]);
+const LOGIN_ID_RE = /^[a-z0-9_]{3,16}$/;
+const normLoginId = (v) => (typeof v === 'string' ? v.normalize('NFKC').trim().toLowerCase() : '');
+/** 新しいユーザーID を確かめる。だめなら HttpError のコード、良ければ null */
+function loginIdProblem(id) {
+  if (!LOGIN_ID_RE.test(id)) return 'id-format';
+  if (/[0-9]{6,}/.test(id.replace(/_/g, ''))) return 'id-private';   // 電話番号らしいもの（旧ログインコードの 6 けたとも重ならない）
+  if (hasNg(id)) return 'id-ng';
+  return null;
+}
+/** 新しいパスワードを確かめる（NFKC 済み）。だめなら HttpError のコード */
+function passProblem(pass, loginId) {
+  if (typeof pass !== 'string') return 'pass';
+  const n = [...pass].length;
+  if (n < 8 || n > 64) return 'pass';
+  const low = pass.toLowerCase();
+  if (loginId && low === loginId) return 'pass-id';
+  if (COMMON_PASS.has(low) || /^(.)\1+$/u.test(pass)) return 'pass-weak';
+  return null;
+}
 function newRecovery() { let s = ''; for (let i = 0; i < 16; i++) s += RECOVERY_ABC[crypto.randomInt(RECOVERY_ABC.length)]; return s; }
 
 function parseCookies(h) {
@@ -111,7 +147,7 @@ function createApp(opts = {}) {
     apiPerMin: 300,         // IP ごと /api 全体
     authPer10Min: 60,       // IP ごと ログイン系（学校は1つの回線に何十人もいるので、ゆるめ）
     signupPerHour: 60,      // IP ごと 新規作成
-    codeFailPerHour: 10,    // ログインコードごとの失敗
+    idFailPerHour: 10,      // ユーザーID ごとのログイン失敗（パスワード変更はユーザーごと）
     scorePerMin: 30,        // 人ごと
     savePerMin: 30,         // 人ごと
     wsMsgPerSec: 40,
@@ -125,25 +161,23 @@ function createApp(opts = {}) {
   const lim = new Limiter();
 
   /* ---------- 索引（起動時に作り直す） ---------- */
-  const byCode = new Map(), bySession = new Map(), byCred = new Map();
+  const byLogin = new Map(), bySession = new Map(), byCred = new Map();
   const now0 = Date.now();
+  let migrated = false;
   for (const u of Object.values(db.users)) {
-    byCode.set(u.code, u.uid);
+    // 移行: 前の「6けたのログインコード」の人は、そのコードをユーザーID にする（合言葉はそのままパスワードとして使える）
+    if (!u.loginId && u.code) { u.loginId = String(u.code); migrated = true; }
+    if (u.code !== undefined) { delete u.code; migrated = true; }
+    byLogin.set(u.loginId, u.uid);
     u.sessions = (u.sessions || []).filter((s) => s.exp > now0);
     for (const s of u.sessions) bySession.set(s.h, u.uid);
     u.keys = u.keys || [];
     for (const k of u.keys) byCred.set(k.id, u.uid);
   }
+  if (migrated) { store.save(); store.flush(); }
 
-  const pub = (u) => (u ? { uid: u.uid, nick: u.nick, code: u.code, grade: u.grade, created: u.created } : null);
+  const pub = (u) => (u ? { uid: u.uid, loginId: u.loginId, nick: u.nick, grade: u.grade, created: u.created } : null);
 
-  function newCode() {
-    for (let i = 0; i < 1000; i++) {
-      const c = String(crypto.randomInt(100000, 1000000));
-      if (!byCode.has(c)) return c;
-    }
-    throw new Error('no free code');
-  }
   function newSession(u) {
     const token = WA.b64u(crypto.randomBytes(32));
     const h = sha256hex(token);
@@ -247,35 +281,43 @@ function createApp(opts = {}) {
 
   on('POST', '/api/signup', async ({ body, ip }) => {
     authLimit(ip);
+    const loginId = normLoginId(body.loginId);
+    const idp = loginIdProblem(loginId);
+    if (idp) throw new HttpError(400, idp);
     const nick = nickOrThrow(body.nick);
     if (!gradeOk(body.grade)) throw new HttpError(400, 'grade');
     const pass = normPass(body.pass);
-    if (!pass || [...pass].length < 4 || [...pass].length > 32) throw new HttpError(400, 'pass');
+    const pp = passProblem(pass, loginId);
+    if (pp) throw new HttpError(400, pp);
+    if (byLogin.has(loginId)) throw new HttpError(409, 'id-taken');
     if (!lim.hit('signup:' + ip, L.signupPerHour, 3600000)) throw new HttpError(429, 'rate');
     const recovery = newRecovery();
     const [ph, rh] = await Promise.all([hashSecret(pass), hashSecret(recovery)]);
+    if (byLogin.has(loginId)) throw new HttpError(409, 'id-taken');   // ハッシュの間に同じ ID が作られた
     const uid = 'u_' + crypto.randomBytes(8).toString('hex');
-    const u = { uid, nick, code: newCode(), grade: body.grade, created: Date.now(), pass: ph, rec: rh, sessions: [], keys: [], rev: 0 };
-    db.users[uid] = u; byCode.set(u.code, uid);
+    const u = { uid, loginId, nick, grade: body.grade, created: Date.now(), pass: ph, rec: rh, sessions: [], keys: [], rev: 0 };
+    db.users[uid] = u; byLogin.set(loginId, uid);
     const cookie = newSession(u);
     return { user: pub(u), recovery, $cookie: [cookie] };
   });
 
-  async function codeLogin(ip, code, check) {
+  /** ユーザーID で探して check（パスワード／復活用コード）を確かめる。失敗は ID ごとに数える */
+  async function idLogin(ip, rawId, check, failCode) {
     authLimit(ip);
-    if (typeof code !== 'string' || !/^[0-9]{6}$/.test(code.normalize('NFKC'))) throw new HttpError(400, 'bad-login');
-    code = code.normalize('NFKC');
-    if (lim.count('codefail:' + code) >= L.codeFailPerHour) throw new HttpError(429, 'rate-code', { error: 'rate' });
-    const uid = byCode.get(code), u = uid && db.users[uid];
+    const id = normLoginId(rawId);
+    if (!LOGIN_ID_RE.test(id)) throw new HttpError(401, failCode);
+    if (lim.count('idfail:' + id) >= L.idFailPerHour) throw new HttpError(429, 'rate-code', { error: 'rate' });
+    const uid = byLogin.get(id), u = uid && db.users[uid];
     const ok = await check(u);   // u が無くても同じだけ時間をかける
-    if (!ok || !u) { lim.hit('codefail:' + code, Infinity, 3600000); return null; }
+    if (!ok || !u) { lim.hit('idfail:' + id, Infinity, 3600000); return null; }
+    lim.clear('idfail:' + id);
     return u;
   }
 
-  on('POST', '/api/login/code', async ({ body, ip }) => {
+  on('POST', '/api/login', async ({ body, ip }) => {
     const pass = normPass(body.pass);
-    if (!pass || pass.length > 64) throw new HttpError(401, 'bad-login');
-    const u = await codeLogin(ip, body.code, (x) => checkSecret(pass, x && x.pass));
+    if (!pass || [...pass].length > 64) throw new HttpError(401, 'bad-login');
+    const u = await idLogin(ip, body.loginId, (x) => checkSecret(pass, x && x.pass), 'bad-login');
     if (!u) throw new HttpError(401, 'bad-login');
     return { user: pub(u), $cookie: [newSession(u)] };
   });
@@ -283,13 +325,14 @@ function createApp(opts = {}) {
   on('POST', '/api/login/recover', async ({ body, ip }) => {
     const rec = normRecovery(body.recovery);
     const np = normPass(body.newPass);
-    if (!np || [...np].length < 4 || [...np].length > 32) throw new HttpError(400, 'pass');
+    const pp = passProblem(np, normLoginId(body.loginId));
+    if (pp) throw new HttpError(400, pp);
     if (rec.length !== 16) throw new HttpError(401, 'bad-recovery');
-    const u = await codeLogin(ip, body.code, (x) => checkSecret(rec, x && x.rec));
+    const u = await idLogin(ip, body.loginId, (x) => checkSecret(rec, x && x.rec), 'bad-recovery');
     if (!u) throw new HttpError(401, 'bad-recovery');
     const recovery = newRecovery();
     [u.pass, u.rec] = await Promise.all([hashSecret(np), hashSecret(recovery)]);
-    dropAllSessions(u, null);   // 合言葉を作り直したので、ほかの端末のログインは切る
+    dropAllSessions(u, null);   // パスワードを作り直したので、ほかの端末のログインは切る
     return { user: pub(u), recovery, $cookie: [newSession(u)] };
   });
 
@@ -297,6 +340,23 @@ function createApp(opts = {}) {
     const s = sessionOf(req);
     if (s) { s.u.sessions = s.u.sessions.filter((x) => x.h !== s.h); bySession.delete(s.h); store.save(); }
     return { $cookie: [clearSid] };
+  });
+
+  on('POST', '/api/password', async ({ req, body }) => {
+    const s = sessionOf(req);
+    if (!s) throw new HttpError(401, 'login');
+    const u = s.u;
+    const cur = normPass(body.pass);
+    const np = normPass(body.newPass);
+    const pp = passProblem(np, u.loginId);
+    if (pp) throw new HttpError(400, pp);
+    if (lim.count('pwfail:' + u.uid) >= L.idFailPerHour) throw new HttpError(429, 'rate-code', { error: 'rate' });
+    if (!cur || [...cur].length > 64 || !(await checkSecret(cur, u.pass))) { lim.hit('pwfail:' + u.uid, Infinity, 3600000); throw new HttpError(400, 'bad-pass'); }
+    lim.clear('pwfail:' + u.uid);
+    u.pass = await hashSecret(np);
+    dropAllSessions(u, s.h);   // ほかの端末のログインは切る（この端末は そのまま）
+    store.save();
+    return { user: pub(u) };
   });
 
   on('POST', '/api/profile', ({ req, body }) => {
@@ -315,7 +375,7 @@ function createApp(opts = {}) {
     return { options: {
       challenge: c,
       rp: { id: HOST, name: 'タイピングゲーム' },
-      user: { id: WA.b64u(Buffer.from(u.uid, 'utf8')), name: u.nick, displayName: u.nick },
+      user: { id: WA.b64u(Buffer.from(u.uid, 'utf8')), name: u.loginId, displayName: u.nick },
       pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
       timeout: CHALLENGE_MS,
       attestation: 'none',

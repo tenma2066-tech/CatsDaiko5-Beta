@@ -8,27 +8,31 @@
 - 認証は Cookie `tg_sid`（HttpOnly・Secure・SameSite=Lax・Path=/・30日）。
 - 状態を変える POST は `Origin` がホスト自身でなければ 403（CSRF 対策）。
 - 失敗は `{ "ok": false, "error": "<code>", "message": "<子ども向け日本語>" }`。成功は `{ "ok": true, ... }`。
-  - error の種類: `bad-request`(400) `origin`(403) `rate`(429) `login`(401・要ログイン) `bad-login`(401) `bad-recovery`(401) `pass` `grade` `nick` `nick-empty` `nick-long` `nick-chars` `nick-private`(400) `conflict`(409) `too-large`(413) `invalid`(400・スコア) `passkey` `passkey-limit` `passkey-used`(400) `not-found`(404) `server`(500)。画面は message をそのまま出してよい。
+  - error の種類: `bad-request`(400) `origin`(403) `rate`(429) `login`(401・要ログイン) `bad-login`(401) `bad-recovery`(401) `bad-pass`(400・いまのパスワード違い) `pass` `pass-weak` `pass-id` `id-format` `id-private` `id-ng`(400) `id-taken`(409) `grade` `nick` `nick-empty` `nick-long` `nick-chars` `nick-private`(400) `conflict`(409) `too-large`(413) `invalid`(400・スコア) `passkey` `passkey-limit` `passkey-used`(400) `not-found`(404) `server`(500)。画面は message をそのまま出してよい。
 - `GET /api/health` → `{ ok: true }`（デプロイの確認用）。
 - 頻度制限：IP ごと（ログイン系は厳しめ）。超えたら 429 / error=`rate`。
-- 集める個人情報はニックネームだけ。IP はメモリ上の頻度制限にだけ使い、保存しない。
+- 集める個人情報はニックネームだけ（ユーザーID はログイン用で、ほかの人には見せない）。IP はメモリ上の頻度制限にだけ使い、保存しない。
 
 ## アカウント
-ユーザー: `{ uid: "u_<16hex>", nick: "1〜12文字", code: "6桁数字（ログインコード）", grade: 0〜7（0=未設定,1〜6=小学,7=中学以上）, created }`
+ユーザー: `{ uid: "u_<16hex>", loginId: "ユーザーID", nick: "1〜12文字", grade: 0〜7（0=未設定,1〜6=小学,7=中学以上）, created }`
 
 | メソッド | パス | 入力 | 出力 |
 |---|---|---|---|
 | GET | /api/me | – | `{ user|null }` |
-| POST | /api/signup | `{ nick, grade, pass }`（pass=合言葉 4〜32文字） | `{ user, recovery }` recovery=復活用コード（16文字・`A-Z`/`2-9` から 0 O 1 I を除く・一度だけ表示）。ログイン状態になる |
-| POST | /api/login/code | `{ code, pass }` | `{ user }` |
-| POST | /api/login/recover | `{ code, recovery, newPass }` | `{ user, recovery }`（新しい復活用コード） |
+| POST | /api/signup | `{ loginId, nick, grade, pass }` | `{ user, recovery }` recovery=復活用コード（16文字・`A-Z`/`2-9` から 0 O 1 I を除く・一度だけ表示。パスワードを忘れたとき用）。ログイン状態になる |
+| POST | /api/login | `{ loginId, pass }` | `{ user }` |
+| POST | /api/login/recover | `{ loginId, recovery, newPass }` | `{ user, recovery }`（新しい復活用コード）。ほかの端末のログインはすべて切れる |
+| POST | /api/password | `{ pass, newPass }`（要ログイン・pass=いまのパスワード） | `{ user }`。この端末以外のログインは切れる。復活用コードは変わらない |
 | POST | /api/logout | – | `{}` |
 | POST | /api/profile | `{ nick?, grade? }` | `{ user }` |
 
-- nick は NG 語フィルター（server/ngwords.js）と記号制限。重複は可（code で区別）。
-- 合言葉・復活用コードは scrypt でハッシュ保存。ログイン失敗は code ごとに 10 回/時まで（超えたら 429 `rate`）。
-- 合言葉は NFKC でそろえてから比べる（全角数字＝半角数字）。復活用コードは大文字にし、英数字以外（空白・`-`）を無視するので `ABCD-EFGH-…` と区切って入力してよい。
-- login/recover に成功すると、ほかの端末のログインはすべて切れる。ログインコードは 100000〜999999。
+- **ユーザーID（loginId）**: 本人が決める。NFKC・前後の空白を取り・小文字にそろえてから扱う（大文字小文字は区別しない）。`^[a-z0-9_]{3,16}$`（`id-format`）、6けた以上の数字の並び（`_` を除いて数える）は電話番号らしいので不可（`id-private`）、NG 語（ニックネームと同じ server/ngwords.js）は不可（`id-ng`）、使用中は 409 `id-taken`。ランキング・対戦には出さない。
+- **パスワード**: NFKC でそろえる（全角数字＝半角数字）。8〜64文字（`pass`）、ユーザーID と同じ（大文字小文字を無視）は不可（`pass-id`）、よくあるもの（12345678・password・qwerty123 など server.js の `COMMON_PASS`）と同じ字だけの並びは不可（`pass-weak`）。この決まりは新しく決めるとき（signup・recover・password）だけ。ログインは 64 文字までなら何でも照合する。
+- nick は NG 語フィルター（server/ngwords.js）と記号制限。重複は可（ID で区別）。
+- パスワード・復活用コードは scrypt でハッシュ保存。ログイン・復活の失敗は ID ごとに 10 回/時まで（無い ID も同じに数える。超えたら 429 `rate`）、パスワード変更の「いまのパスワード」違いはユーザーごとに 10 回/時まで。IP ごとの制限（ログイン系 60 回/10分）もそのまま。
+- ログイン失敗は ID が無いのか パスワードが違うのか 分からない同じ返事（401 `bad-login`「IDか パスワードが ちがうよ」）。
+- 復活用コードは大文字にし、英数字以外（空白・`-`）を無視するので `ABCD-EFGH-…` と区切って入力してよい。
+- **移行（2026-12-11）**: 前の版の「6けたのログインコード＋合言葉」の人は、起動時に一度だけ `loginId = 前のログインコード` にして保存し直す（`code` は消す）。前の合言葉がそのままパスワード、前の復活用コードもそのまま使える。新しい ID は 6けたの数字を含められないので重ならない。旧 `/api/login/code` は無い（404）。
 
 ## パスキー（WebAuthn）
 RP ID = ホスト名（環境変数 `TYPING_HOST`）。attestation は `none`、アルゴリズムは ES256(-7) と RS256(-257)。
@@ -44,7 +48,7 @@ RP ID = ホスト名（環境変数 `TYPING_HOST`）。attestation は `none`、
 
 - チャレンジは 32 バイト乱数・5 分有効・一回限り（register は uid、login は短期 Cookie `tg_pk`（Path=/api/passkey）で結びつける）。
 - 1 人 10 本まで。attestation の形式（fmt）は問わず、attStmt は検証しない。
-- user.id（userHandle）は uid のバイト列。signCount は記録するが 0 のままの認証器も許す。
+- user.id（userHandle）は uid のバイト列。user.name はユーザーID、displayName はニックネーム。signCount は記録するが 0 のままの認証器も許す。
 
 ## 記録
 | メソッド | パス | 入力 | 出力 |
@@ -59,7 +63,7 @@ RP ID = ホスト名（環境変数 `TYPING_HOST`）。attestation は `none`、
 - 拒否（400 `invalid`）: ms が 3000 未満か 30 分超、keys < 1、chars < 1、chars > keys、cpm > 1200、keys > ms/25、miss > keys×10、mode が `^[a-z0-9][a-z0-9_-]{0,23}$` でない、grade が 0〜7 でない、lang が ja/en でない。要ログイン。1 人 30 回/分。
 - `grade` はゲームで選んだ学年の区分（ランキングの表を分ける）。ランキングの行の `grade` はその人のプロフィールの学年。
 - `best` = 全期間の自己ベスト更新。`rank` = 全期間ランキングでの順位（1 から）。
-- ランキングは上位 50 件、ニックネームと学年だけ表示（uid・コードは出さない）。`cpm` は整数、`acc` は百分率（小数 1 桁）、`at` は記録した時刻（ms）。同点は先に出した人が上。
+- ランキングは上位 50 件、ニックネームと学年だけ表示（uid・ユーザーID は出さない）。`cpm` は整数、`acc` は百分率（小数 1 桁）、`at` は記録した時刻（ms）。同点は先に出した人が上。
 - 週は日本時間の月曜 0 時に切りかわる。period を省くと all。
 
 ## 対戦（WebSocket リレー） `/ws`

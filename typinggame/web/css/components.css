@@ -158,6 +158,14 @@
 .input:focus { border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); outline: none; }
 .input-code { font-family: var(--font-mono); letter-spacing: .3em; font-size: 1.4rem; text-align: center; }
 .form-error { color: var(--bad); font-weight: 700; font-size: .9rem; min-height: 1.4em; }
+.input-id { font-family: var(--font-mono); letter-spacing: .04em; }
+.mono { font-family: var(--font-mono); letter-spacing: .04em; }
+.pass-wrap { position: relative; display: flex; align-items: center; }
+.pass-wrap .input { padding-right: 5.2em; }
+.pass-toggle { position: absolute; right: 6px; top: 6px; bottom: 6px; min-height: 0; padding: 0 .8em; }
+.pass-strength[data-level="0"] { color: var(--bad); font-weight: 700; }
+.pass-strength[data-level="1"] { color: var(--warn); font-weight: 700; }
+.pass-strength[data-level="2"] { color: var(--good); font-weight: 700; }
 
 /* ---------- おしらせ ---------- */
 .notice {

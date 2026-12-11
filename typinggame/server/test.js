@@ -174,8 +174,9 @@ function wsConnect(port, { origin = ORIGIN } = {}) {
 }
 
 /* ---------- ここからテスト ---------- */
-async function signup(c, nick = 'たろう', pass = 'ねこ1234', grade = 3) {
-  const r = await c.post('/api/signup', { nick, grade, pass });
+let idSeq = 0;
+async function signup(c, nick = 'たろう', pass = 'ねこねこ1234', grade = 3, loginId = 'user_' + (++idSeq)) {
+  const r = await c.post('/api/signup', { loginId, nick, grade, pass });
   assert.equal(r.status, 200, JSON.stringify(r.json));
   return r.json;
 }
@@ -195,38 +196,55 @@ test('ニックネームの確かめ', () => {
   assert.equal(checkNick('かすみ').ok, true);
 });
 
-test('アカウント: 作成・ログイン・復活・プロフィール', async () => {
+test('アカウント: 作成・ログイン・復活・プロフィール・パスワード変更', async () => {
   const ctx = await startApp();
   try {
     const c = new Client(ctx.port);
     assert.deepEqual((await c.get('/api/me')).json, { ok: true, user: null });
-    const s = await signup(c);
-    assert.match(s.user.code, /^[0-9]{6}$/);
+    const s = await signup(c, 'たろう', 'ねこねこ1234', 3, 'Taro_01');
+    assert.equal(s.user.loginId, 'taro_01');   // 大文字は小文字にそろえる
+    assert.equal(s.user.code, undefined);       // 6けたのログインコードは もう無い
+    assert.deepEqual(Object.keys(s.user).sort(), ['created', 'grade', 'loginId', 'nick', 'uid']);
     assert.match(s.user.uid, /^u_[0-9a-f]{16}$/);
     assert.match(s.recovery, /^[A-Z2-9]{16}$/);
     assert.ok(c.jar.tg_sid);
     assert.equal((await c.get('/api/me')).json.user.nick, 'たろう');
+    assert.equal((await c.get('/api/me')).json.user.loginId, 'taro_01');
 
-    // 保存されたファイルに合言葉・復活用コードがそのまま入っていない
+    // 保存されたファイルにパスワード・復活用コードがそのまま入っていない
     ctx.app.store.flush();
     const file = fs.readFileSync(path.join(ctx.dir, 'typing.json'), 'utf8');
-    assert.ok(!file.includes('ねこ1234') && !file.includes(s.recovery) && !file.includes(c.jar.tg_sid));
+    assert.ok(!file.includes('ねこねこ1234') && !file.includes(s.recovery) && !file.includes(c.jar.tg_sid));
 
     // 入力の誤り
-    assert.equal((await c.post('/api/signup', { nick: 'ばか', grade: 1, pass: 'abcd' })).json.error, 'nick');
-    assert.equal((await c.post('/api/signup', { nick: 'じろう', grade: 9, pass: 'abcd' })).json.error, 'grade');
-    assert.equal((await c.post('/api/signup', { nick: 'じろう', grade: 1, pass: 'abc' })).json.error, 'pass');
+    const x = new Client(ctx.port);
+    const su = (o) => x.post('/api/signup', { loginId: 'jiro_1', nick: 'じろう', grade: 1, pass: 'jiro-secret-9', ...o });
+    assert.equal((await su({ nick: 'ばか' })).json.error, 'nick');
+    assert.equal((await su({ grade: 9 })).json.error, 'grade');
+    assert.equal((await su({ pass: 'abc1234' })).json.error, 'pass');            // 7もじ
+    assert.equal((await su({ pass: 'a'.repeat(65) })).json.error, 'pass');
+    for (const weak of ['12345678', 'password', 'Qwerty123', 'ｐａｓｓｗｏｒｄ', 'zzzzzzzzz']) assert.equal((await su({ pass: weak })).json.error, 'pass-weak', weak);
+    assert.equal((await su({ loginId: 'jiro_long', pass: 'JIRO_LONG' })).json.error, 'pass-id');
+    for (const bad of ['ab', 'a'.repeat(17), 'じろう', 'jiro-1', 'jiro 1', '', null]) assert.equal((await su({ loginId: bad })).json.error, 'id-format', String(bad));
+    for (const tel of ['09012345678', 'tel_090123456', '123456']) assert.equal((await su({ loginId: tel })).json.error, 'id-private', tel);
+    for (const ng of ['fuck_you', 'admin', 'sh1t_x']) assert.equal((await su({ loginId: ng })).json.error, 'id-ng', ng);
+    let r = await su({ loginId: 'TARO_01' });
+    assert.equal(r.status, 409); assert.equal(r.json.error, 'id-taken');
+    assert.equal((await su({})).status, 200);   // 正しければ作れる
 
     // ログアウト → ログイン
     assert.equal((await c.post('/api/logout')).status, 200);
     assert.equal((await c.get('/api/me')).json.user, null);
-    let r = await c.post('/api/login/code', { code: s.user.code, pass: 'まちがい' });
+    r = await c.post('/api/login', { loginId: 'taro_01', pass: 'まちがいまちがい' });
     assert.equal(r.status, 401); assert.equal(r.json.error, 'bad-login'); assert.ok(r.json.message);
-    r = await c.post('/api/login/code', { code: s.user.code, pass: 'ねこ1234' });
+    const noUser = await c.post('/api/login', { loginId: 'nobody_here', pass: 'ねこねこ1234' });
+    assert.equal(noUser.status, 401); assert.equal(noUser.json.message, r.json.message);   // ID が無いのか パスワードが違うのか 分からない
+    r = await c.post('/api/login', { loginId: ' TARO_01 ', pass: 'ねこねこ1234' });
     assert.equal(r.status, 200); assert.equal(r.json.user.uid, s.user.uid);
-    // 全角の数字でも同じ合言葉
+    assert.equal((await c.post('/api/login/code', { code: '123456', pass: 'x' })).status, 404);   // 旧 API は無い
+    // 全角の数字でも同じパスワード
     const c2 = new Client(ctx.port);
-    r = await c2.post('/api/login/code', { code: s.user.code, pass: 'ねこ１２３４' });
+    r = await c2.post('/api/login', { loginId: 'taro_01', pass: 'ねこねこ１２３４' });
     assert.equal(r.status, 200);
 
     // プロフィール
@@ -235,18 +253,36 @@ test('アカウント: 作成・ログイン・復活・プロフィール', asy
     assert.equal((await c.post('/api/profile', { nick: 'うんこ' })).json.error, 'nick');
     assert.equal((await new Client(ctx.port).post('/api/profile', { grade: 1 })).status, 401);
 
-    // 復活: 合言葉を作り直す。ほかの端末（c2）のログインは切れる
-    assert.equal((await c.post('/api/login/recover', { code: s.user.code, recovery: 'AAAAAAAAAAAAAAAA', newPass: 'いぬいぬ' })).status, 401);
+    // パスワードの変更: いまのパスワードが要る。ほかの端末（c2）は切れ、この端末は そのまま
+    assert.equal((await new Client(ctx.port).post('/api/password', { pass: 'ねこねこ1234', newPass: 'うさぎうさぎ55' })).status, 401);
+    r = await c.post('/api/password', { pass: 'ちがうちがう', newPass: 'うさぎうさぎ55' });
+    assert.equal(r.status, 400); assert.equal(r.json.error, 'bad-pass');
+    assert.equal((await c.post('/api/password', { pass: 'ねこねこ1234', newPass: 'password1' })).json.error, 'pass-weak');
+    assert.equal((await c.post('/api/password', { pass: 'ねこねこ1234', newPass: 'short' })).json.error, 'pass');
+    const c4 = new Client(ctx.port);
+    assert.equal((await c4.post('/api/login', { loginId: 'taro_01', pass: 'ねこねこ1234' })).status, 200);
+    r = await c.post('/api/password', { pass: 'ねこねこ1234', newPass: 'うさぎうさぎ55' });
+    assert.equal(r.status, 200, JSON.stringify(r.json)); assert.equal(r.json.user.uid, s.user.uid);
+    assert.equal((await c.get('/api/me')).json.user.uid, s.user.uid);
+    assert.equal((await c4.get('/api/me')).json.user, null);
+    assert.equal((await c2.get('/api/me')).json.user, null);
+    assert.equal((await new Client(ctx.port).post('/api/login', { loginId: 'taro_01', pass: 'ねこねこ1234' })).status, 401);
+    const c5 = new Client(ctx.port);
+    assert.equal((await c5.post('/api/login', { loginId: 'taro_01', pass: 'うさぎうさぎ55' })).status, 200);
+
+    // 復活: パスワードを作り直す。ほかの端末（c5）のログインは切れる
+    assert.equal((await c.post('/api/login/recover', { loginId: 'taro_01', recovery: 'AAAAAAAAAAAAAAAA', newPass: 'いぬいぬいぬ12' })).status, 401);
+    assert.equal((await c.post('/api/login/recover', { loginId: 'taro_01', recovery: s.recovery, newPass: '12345678' })).json.error, 'pass-weak');
     const fmt = s.recovery.slice(0, 4).toLowerCase() + '-' + s.recovery.slice(4, 8) + ' ' + s.recovery.slice(8);
-    r = await c.post('/api/login/recover', { code: s.user.code, recovery: fmt, newPass: 'いぬいぬ' });
+    r = await c.post('/api/login/recover', { loginId: 'Taro_01', recovery: fmt, newPass: 'いぬいぬいぬ12' });
     assert.equal(r.status, 200, JSON.stringify(r.json));
     assert.notEqual(r.json.recovery, s.recovery);
-    assert.equal((await c2.get('/api/me')).json.user, null);
+    assert.equal((await c5.get('/api/me')).json.user, null);
     assert.equal((await c.get('/api/me')).json.user.uid, s.user.uid);
-    assert.equal((await new Client(ctx.port).post('/api/login/code', { code: s.user.code, pass: 'ねこ1234' })).status, 401);
-    assert.equal((await new Client(ctx.port).post('/api/login/code', { code: s.user.code, pass: 'いぬいぬ' })).status, 200);
+    assert.equal((await new Client(ctx.port).post('/api/login', { loginId: 'taro_01', pass: 'うさぎうさぎ55' })).status, 401);
+    assert.equal((await new Client(ctx.port).post('/api/login', { loginId: 'taro_01', pass: 'いぬいぬいぬ12' })).status, 200);
     // 古い復活用コードは使えない
-    assert.equal((await new Client(ctx.port).post('/api/login/recover', { code: s.user.code, recovery: s.recovery, newPass: 'abcd' })).status, 401);
+    assert.equal((await new Client(ctx.port).post('/api/login/recover', { loginId: 'taro_01', recovery: s.recovery, newPass: 'abcdefgh9' })).status, 401);
 
     // 再起動してもアカウントとログインは残る
     ctx.app.store.flush();
@@ -254,18 +290,59 @@ test('アカウント: 作成・ログイン・復活・プロフィール', asy
     await new Promise((res) => app2.server.listen(0, '127.0.0.1', res));
     const c3 = new Client(app2.server.address().port); c3.jar = { ...c.jar };
     assert.equal((await c3.get('/api/me')).json.user.uid, s.user.uid);
+    assert.equal((await c3.get('/api/me')).json.user.loginId, 'taro_01');
     app2.closeAll(); await new Promise((res) => app2.server.close(res));
   } finally { await stopApp(ctx); }
 });
 
-test('ログイン失敗はコードごとに 10 回/時まで', async () => {
+test('移行: 前の 6けたコードの人は、コードがユーザーID・合言葉がパスワードになる', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'typing-test-'));
+  try {
+    // 前の形のデータを作る（短い合言葉・ログインコード）
+    const salt = crypto.randomBytes(16).toString('hex');
+    const hash = (sec, sl) => crypto.scryptSync(sec, Buffer.from(sl, 'hex'), 32, { N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 }).toString('hex');
+    const rsalt = crypto.randomBytes(16).toString('hex');
+    const old = { v: 1, users: { u_00000000000000aa: { uid: 'u_00000000000000aa', nick: 'むかしの人', code: '482913', grade: 2, created: 1, pass: { salt, hash: hash('ねこ', salt) }, rec: { salt: rsalt, hash: hash('ABCDEFGHJKLMNPQR', rsalt) }, sessions: [], keys: [], rev: 0 } }, scores: { all: {}, week: { id: '', data: {} } } };
+    fs.writeFileSync(path.join(dir, 'typing.json'), JSON.stringify(old));
+    const app = createApp({ dataDir: dir, host: HOST });
+    await new Promise((res) => app.server.listen(0, '127.0.0.1', res));
+    try {
+      // 起動しただけで書き直されている（一度だけ）
+      const saved = JSON.parse(fs.readFileSync(path.join(dir, 'typing.json'), 'utf8')).users.u_00000000000000aa;
+      assert.equal(saved.loginId, '482913'); assert.equal(saved.code, undefined);
+      const c = new Client(app.server.address().port);
+      let r = await c.post('/api/login', { loginId: '482913', pass: 'ねこ' });
+      assert.equal(r.status, 200, JSON.stringify(r.json));
+      assert.deepEqual(Object.keys(r.json.user).sort(), ['created', 'grade', 'loginId', 'nick', 'uid']);
+      assert.equal(r.json.user.loginId, '482913');
+      // 新しいパスワードには新しいきまり。変えたら古い合言葉は使えない
+      assert.equal((await c.post('/api/password', { pass: 'ねこ', newPass: 'ねこ' })).json.error, 'pass');
+      assert.equal((await c.post('/api/password', { pass: 'ねこ', newPass: 'ながい ひみつの ことば' })).status, 200);
+      assert.equal((await new Client(app.server.address().port).post('/api/login', { loginId: '482913', pass: 'ねこ' })).status, 401);
+      // 復活用コードも そのまま使える
+      r = await new Client(app.server.address().port).post('/api/login/recover', { loginId: '482913', recovery: 'ABCD-EFGH-JKLM-NPQR', newPass: 'もどってきた2026' });
+      assert.equal(r.status, 200, JSON.stringify(r.json));
+      // 新しい人は 6けた数字を ID に できない（前の人と重ならない）
+      assert.equal((await new Client(app.server.address().port).post('/api/signup', { loginId: '482913', nick: 'まね', grade: 1, pass: 'まねっこ12345' })).json.error, 'id-private');
+    } finally { app.closeAll(); await new Promise((res) => app.server.close(res)); }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('ログイン失敗は ID ごとに 10 回/時まで（パスワード変更はユーザーごと）', async () => {
   const ctx = await startApp();
   try {
     const c = new Client(ctx.port);
     const s = await signup(c);
     const x = new Client(ctx.port);
-    for (let i = 0; i < 10; i++) assert.equal((await x.post('/api/login/code', { code: s.user.code, pass: 'xxxx' + i })).status, 401);
-    const r = await x.post('/api/login/code', { code: s.user.code, pass: 'ねこ1234' });
+    for (let i = 0; i < 10; i++) assert.equal((await x.post('/api/login', { loginId: s.user.loginId, pass: 'xxxxxxxx' + i })).status, 401);
+    let r = await x.post('/api/login', { loginId: s.user.loginId.toUpperCase(), pass: 'ねこねこ1234' });
+    assert.equal(r.status, 429); assert.equal(r.json.error, 'rate');
+    // 無い ID でも同じように数える
+    for (let i = 0; i < 10; i++) assert.equal((await x.post('/api/login', { loginId: 'ghost_id', pass: 'xxxxxxxx' + i })).status, 401);
+    assert.equal((await x.post('/api/login', { loginId: 'ghost_id', pass: 'xxxxxxxx' })).status, 429);
+    // パスワード変更の「いまのパスワード」まちがいも 10 回まで
+    for (let i = 0; i < 10; i++) assert.equal((await c.post('/api/password', { pass: 'xxxxxxxx' + i, newPass: 'あたらしいパス99' })).status, 400);
+    r = await c.post('/api/password', { pass: 'ねこねこ1234', newPass: 'あたらしいパス99' });
     assert.equal(r.status, 429); assert.equal(r.json.error, 'rate');
   } finally { await stopApp(ctx); }
 });
@@ -311,7 +388,7 @@ test('記録: rev と衝突', async () => {
     assert.equal(r.json.rev, 1);
     // 別の端末
     const b = new Client(ctx.port);
-    await b.post('/api/login/code', { code: s.user.code, pass: 'ねこ1234' });
+    await b.post('/api/login', { loginId: s.user.loginId, pass: 'ねこねこ1234' });
     r = await b.post('/api/save', { save: { lv: 2 }, rev: 1 });
     assert.equal(r.json.rev, 2);
     r = await a.post('/api/save', { save: { lv: 1.5 }, rev: 1 });
@@ -331,8 +408,8 @@ test('スコア: 確かめと計算・ランキング', async () => {
   const ctx = await startApp();
   try {
     const a = new Client(ctx.port), b = new Client(ctx.port), d = new Client(ctx.port);
-    const sa = await signup(a, 'あきら', 'pass1', 2);
-    await signup(b, 'みどり', 'pass2', 4);
+    const sa = await signup(a, 'あきら', 'akira-pass-1', 2);
+    await signup(b, 'みどり', 'midori-pass-2', 4);
     const base = { mode: 'time60', grade: 3, lang: 'ja', chars: 100, keys: 200, miss: 0, ms: 60000 };
     assert.equal((await d.post('/api/score', base)).status, 401);
     // ありえない値
@@ -358,7 +435,7 @@ test('スコア: 確かめと計算・ランキング', async () => {
     assert.equal(r.json.rows[1].cpm, 200); assert.equal(r.json.rows[1].acc, 80);
     assert.deepEqual(r.json.me, { rank: 2, score: 64 });
     for (const row of r.json.rows) assert.deepEqual(Object.keys(row).sort(), ['acc', 'at', 'cpm', 'grade', 'nick', 'score']);
-    assert.ok(!JSON.stringify(r.json).includes(sa.user.code) && !JSON.stringify(r.json).includes(sa.user.uid));
+    assert.ok(!JSON.stringify(r.json).includes(sa.user.loginId) && !JSON.stringify(r.json).includes(sa.user.uid));
     r = await d.get('/api/ranking?mode=time60&grade=3&lang=ja&period=week');
     assert.equal(r.json.rows.length, 2); assert.equal(r.json.me, null);
     r = await d.get('/api/ranking?mode=time60&grade=3&lang=en&period=all');
@@ -371,7 +448,7 @@ test('スコア: 確かめと計算・ランキング', async () => {
     // 上位 50 件まで
     for (let i = 0; i < 52; i++) {
       const c = new Client(ctx.port);
-      await signup(c, 'ひと' + i, 'pass', 1);
+      await signup(c, 'ひと' + i, 'hito-pass-' + i, 1);
       await c.post('/api/score', { ...base, chars: 10 + i, keys: 100 });
     }
     r = await d.get('/api/ranking?mode=time60&grade=3&lang=ja');
@@ -426,6 +503,7 @@ test('パスキー: 登録とログイン（HTTP 通し）', async () => {
       let r = await c.post('/api/passkey/register/options');
       const o = r.json.options;
       assert.equal(o.rp.id, HOST); assert.equal(o.attestation, 'none');
+      assert.equal(o.user.name, s.user.loginId); assert.equal(o.user.displayName, 'たろう');
       assert.equal(WA.fromB64u(o.user.id).toString(), s.user.uid);
       assert.deepEqual(o.pubKeyCredParams.map((p) => p.alg), [-7, -257]);
       r = await c.post('/api/passkey/register/verify', fa.create(o.challenge));

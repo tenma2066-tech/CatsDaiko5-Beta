@@ -349,7 +349,7 @@ try {
   await test('narrow-320-no-overflow', async () => {
     for (const g of [1, 7]) {
       const { ctx, page } = await fresh(browser, { width: 320, height: 640, grade: g });
-      for (const r of ['#/start', '#/menu', '#/play?mode=practice', '#/settings', '#/collection', '#/account', '#/battle', '#/lessons']) {
+      for (const r of ['#/start', '#/menu', '#/play?mode=practice', '#/settings', '#/collection', '#/account', '#/account?tab=signup', '#/battle', '#/lessons']) {
         await page.goto(BASE + r);
         await page.waitForTimeout(250);
         const sw = await page.evaluate(() => document.documentElement.scrollWidth);
@@ -361,19 +361,37 @@ try {
 
   /* ---------- サーバーあり ---------- */
   if (api) {
-    let loginCode = '';
     await test('account-signup-login-ranking', async () => {
       const { ctx, page } = await fresh(browser, { grade: 5, clock: true });
       await page.goto(BASE + '#/account?tab=signup');
-      await page.waitForSelector('#su-nick');
+      await page.waitForSelector('#su-id');
+      await page.fill('#su-id', 'Test_Kun');
       await page.fill('#su-nick', 'テストくん');
       await page.selectOption('select[name="grade"]', '5');
-      await page.fill('#su-pass', 'ひみつのことば');
+      // 画面での確かめ: 短い・かんたん・2つがちがう
+      const suErr = () => page.textContent('.form-error');
+      await page.fill('#su-pass', 'abc'); await page.fill('#su-pass2', 'abc');
       await page.click('#su-submit');
-      await page.waitForSelector('#memo-code');
-      loginCode = (await page.textContent('#memo-code')).trim();
+      assert((await suErr()).includes('8〜64'), '短いパスワード: ' + await suErr());
+      await page.fill('#su-pass', '12345678'); await page.fill('#su-pass2', '12345678');
+      assert((await page.textContent('.pass-strength')).includes('弱い'), 'つよさのめやす');
+      await page.click('#su-submit');
+      assert((await suErr()).includes('簡単'), 'かんたんすぎる: ' + await suErr());
+      await page.fill('#su-pass', 'ひみつのことば2026'); await page.fill('#su-pass2', 'ひみつのことば2027');
+      await page.click('#su-submit');
+      assert((await suErr()).includes('一致'), '確認ちがい: ' + await suErr());
+      // みせる／かくす
+      assert((await page.getAttribute('#su-pass', 'type')) === 'password');
+      await page.click('.pass-toggle[data-for="su-pass"]');
+      assert((await page.getAttribute('#su-pass', 'type')) === 'text', 'パスワードを見せる');
+      await page.click('.pass-toggle[data-for="su-pass"]');
+      assert((await page.getAttribute('#su-pass', 'type')) === 'password', 'パスワードを隠す');
+      await page.fill('#su-pass2', 'ひみつのことば2026');
+      await page.click('#su-submit');
+      await page.waitForSelector('#memo-id');
+      assert((await page.textContent('#memo-id')).trim() === 'test_kun', 'ユーザーID（小文字）');
+      assert(!/\b\d{6}\b/.test(await page.textContent('.memo')), '6けたのコードは出ない');
       const recovery = (await page.textContent('#memo-recovery')).trim();
-      assert(/^\d{6}$/.test(loginCode), 'ログインコード 6 けた: ' + loginCode);
       assert(recovery.length >= 16, '復活用コード');
       assert(await page.isDisabled('#memo-next'), 'メモしたにチェックするまで次へ行けない');
       await page.check('#memo-ok');
@@ -396,26 +414,45 @@ try {
       // セーブ同期
       const r = await page.evaluate(async () => (await fetch('/api/save')).json());
       assert(r.rev >= 1 && r.save && r.save.stats, 'セーブがサーバーに: rev ' + r.rev);
-      // ログアウト → ログインコード
+      // ログアウト → ユーザーID ＋ パスワード
       await page.goto(BASE + '#/account');
+      assert((await page.textContent('#me-id')).trim() === 'test_kun', 'マイページに ユーザーID');
       await page.click('#logout');
-      await page.waitForSelector('#login-code');
-      await page.fill('#login-code', loginCode);
-      await page.fill('#login-pass', 'ちがう');
+      await page.waitForSelector('#login-id');
+      await page.fill('#login-id', 'TEST_KUN');
+      await page.fill('#login-pass', 'ちがうちがうちがう');
       await page.click('#login-submit');
-      await page.waitForFunction(() => [...document.querySelectorAll('.form-error')].some(e => e.textContent.includes('ちがう')));
-      await page.fill('#login-pass', 'ひみつのことば');
+      await page.waitForFunction(() => [...document.querySelectorAll('.form-error')].some(e => e.textContent.includes('IDか パスワードが ちがう')));
+      await page.fill('#login-pass', 'ひみつのことば2026');
       await page.click('#login-submit');
       await page.waitForSelector('#logout');
-      // 復活用コード
+      // パスワードを かえる
+      await page.fill('#pw-cur', 'まちがいまちがい');
+      await page.fill('#pw-new', 'あたらしいパス2026');
+      await page.fill('#pw-new2', 'あたらしいパス2026');
+      await page.click('#pw-submit');
+      await page.waitForFunction(() => [...document.querySelectorAll('.form-error')].some(e => e.textContent.includes('いまの パスワードが ちがう')));
+      await page.fill('#pw-cur', 'ひみつのことば2026');
+      await page.click('#pw-submit');
+      await page.waitForFunction(() => document.querySelector('#pw-cur')?.value === '' && ![...document.querySelectorAll('.form-error')].some(e => e.textContent));
       await page.click('#logout');
-      await page.click('text=復活用コードを使う');
-      await page.fill('#rc-code', loginCode);
+      await page.fill('#login-id', 'test_kun');
+      await page.fill('#login-pass', 'あたらしいパス2026');
+      await page.click('#login-submit');
+      await page.waitForSelector('#logout');
+      // パスワードを わすれたとき（復活用コード）
+      await page.click('#logout');
+      await page.click('#forgot');
+      await page.fill('#rc-id', 'test_kun');
       await page.fill('#rc-rec', recovery);
-      await page.fill('#rc-pass', 'あたらしいことば');
-      await page.click('form button[type="submit"]');
+      await page.fill('#rc-pass', 'もどってきたパス99');
+      await page.fill('#rc-pass2', 'もどってきたパス99');
+      await page.click('#rc-submit');
       await page.waitForSelector('#memo-recovery');
       assert((await page.textContent('#memo-recovery')).trim() !== recovery, '新しい復活用コード');
+      // ほかの人に ID は使えない
+      const dup = await page.evaluate(async () => (await fetch('/api/signup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ loginId: 'test_kun', nick: 'まね', grade: 1, pass: 'manekko-2026' }) })).json());
+      assert(dup.error === 'id-taken', 'ID の重複: ' + JSON.stringify(dup));
       assert(!page.errors.length, page.errors.join('\n'));
       await ctx.close();
     });
@@ -433,8 +470,10 @@ try {
         const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
         await page.addInitScript(() => { if (!localStorage.getItem('tg.save.v1')) localStorage.setItem('tg.save.v1', JSON.stringify({ v: 1, profile: { grade: 5, lang: 'ja' }, settings: { sound: false } })); });
         await page.goto('https://localhost/#/account?tab=signup');
+        await page.fill('#su-id', 'passkey_kun');
         await page.fill('#su-nick', 'パスキーくん');
-        await page.fill('#su-pass', 'abcd1234');
+        await page.fill('#su-pass', 'passkey-secret-1');
+        await page.fill('#su-pass2', 'passkey-secret-1');
         await page.click('#su-submit');
         await page.check('#memo-ok');
         await page.click('#memo-next');
