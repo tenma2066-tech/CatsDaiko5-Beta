@@ -92,6 +92,10 @@ export default function result(_params, r) {
       h('div.res-m', m),
     ),
     h('div.res-tiles', tiles),
+    h('div.res-actions',
+      button(t('もういちど', 'もう一度'), { kind: 'primary', size: 'lg', icon: 'play', onclick: () => go(r.retry?.name || 'menu', r.retry?.params || {}), attrs: { id: 'res-retry' } }),
+      button(t('ホームへ', 'ホームへ'), { kind: 'ghost', size: 'lg', icon: 'home', onclick: () => go('menu') }),
+    ),
     h('div.res-grid',
       h('div.panel.res-heat',
         h('h2.panel-title', icon('target', 20), t('まちがえた キー', 'ミスしたキー')),
@@ -111,11 +115,7 @@ export default function result(_params, r) {
         h('a.sublink.small', { href: '#/collection' }, t('コレクションを みる', 'コレクションを見る')),
       ),
     ),
-    h('div.res-actions',
-      button(t('もういちど', 'もう一度'), { kind: 'primary', size: 'lg', icon: 'play', onclick: () => go(r.retry?.name || 'menu', r.retry?.params || {}), attrs: { id: 'res-retry' } }),
-      button(t('メニューへ', 'メニューへ'), { kind: 'ghost', size: 'lg', onclick: () => go('menu') }),
-    ),
-    h('p.muted.small.center', h('span.kbd', 'Enter'), ' ', t('もういちど', 'もう一度'), '　', h('span.kbd', 'Esc'), ' ', t('メニュー', 'メニュー')),
+    h('p.muted.small.center', h('span.kbd', 'Enter'), ' ', t('もういちど', 'もう一度'), '　', h('span.kbd', 'Esc'), ' ', t('ホーム', 'ホーム')),
   );
 
   // スコア送信（ランキング）

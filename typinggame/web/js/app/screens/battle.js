@@ -1,4 +1,5 @@
 // たいせん：ともだちと（/ws 中継・ホストが正）または CPU と。
+import { setShell } from '../shell.js';
 import { h, put, fmtPct, fmtTime, seeded, shuffle } from '../dom.js';
 import { get } from '../store.js';
 import { t, gradeLabel } from '../text.js';
@@ -108,6 +109,7 @@ export default function battle() {
       code.value = d.length > 4 ? d.slice(0, 4) + '-' + d.slice(4) : d;
     });
 
+    setShell(true);
     put(el, 
       screenHead(t('たいせん', '対戦'), { sub: t('おなじ ことばを はやく うてたら かち！ チャットは なしで スタンプで おうえん', '同じ言葉を速く打てたら勝ち。チャットなし・スタンプで応援') }),
       likelyNoKeyboard() ? keyboardNotice() : null,
@@ -181,6 +183,7 @@ export default function battle() {
         h('p.muted.small', t('へやぬしが スタートを おすと はじまるよ', '部屋主がスタートすると始まります')),
       );
     }
+    setShell(false);
     put(el, 
       screenHead(t('たいせん ロビー', '対戦ロビー'), { back: null, extra: button(t('でる', '退出'), { kind: 'ghost', size: 'sm', onclick: leave }) }),
       h('div.battle-grid',
@@ -242,6 +245,7 @@ export default function battle() {
     });
     const status = h('p.muted.small.center', { 'aria-live': 'polite' });
     const stage = h('div.stage', board.el, ime.el);
+    setShell(false);
     put(el, 
       h('div.race', { 'aria-label': t('みんなの すすみ', 'みんなの進み') }, laneEls),
       stage, status, board.guide, emoteBar(),

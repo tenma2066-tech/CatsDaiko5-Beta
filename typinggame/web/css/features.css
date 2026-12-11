@@ -3,42 +3,6 @@
    （calendar / growth / dressup / titles / mywords / romajitable / listen と メニューの区分け）
    ========================================================= */
 
-/* ---------- メニューの区分け ---------- */
-.menu-secs { display: flex; flex-direction: column; gap: 22px; }
-.menu-sec-h { display: flex; align-items: center; gap: 8px; font-size: .95rem; font-weight: 800; color: var(--text-2); letter-spacing: .08em; margin: 0 0 10px 2px; }
-.menu-sec-h .ico { color: var(--accent); }
-[data-theme="sty"] .menu-sec-h { text-transform: uppercase; letter-spacing: .16em; font-size: .82rem; }
-.cards-sub .card { min-height: 0; }
-.mode-listen .card-ic { --c: #0EA5B7; }
-.mode-mywords .card-ic { --c: #E0832F; }
-.mode-romajitable .card-ic { --c: #4C6FE0; }
-[data-theme="pop"] .cards-modes .card[data-mode="listen"] { background: linear-gradient(160deg, #E2F7FA, #fff 60%); }
-[data-theme="pop"] .cards-modes .card[data-mode="mywords"] { background: linear-gradient(160deg, #FFF1E0, #fff 60%); }
-[data-theme="pop"] .cards-modes .card[data-mode="romajitable"] { background: linear-gradient(160deg, #E8EEFF, #fff 60%); }
-[data-theme="pop"][data-scheme="dark"] .cards-modes .card { background: var(--surface); }
-
-.rec-tiles { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; }
-.rec-tile {
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center;
-  padding: 14px 8px; min-height: 96px; border-radius: var(--radius); background: var(--surface); border: var(--border-w) solid var(--line);
-  color: var(--text); text-decoration: none; box-shadow: var(--shadow-1);
-  transition: transform var(--t-med) var(--ease), border-color var(--t-fast);
-}
-.rec-tile:hover { transform: translateY(-2px); border-color: var(--accent); }
-.rec-ic { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); }
-.rec-text { display: flex; flex-direction: column; line-height: 1.3; min-width: 0; }
-.rec-l { font-weight: 800; font-size: .9rem; }
-.rec-s { font-size: .74rem; color: var(--text-2); font-weight: 700; }
-[data-theme="pop"] .rec-tile { box-shadow: 0 4px 0 var(--line); }
-[data-theme="sty"] .rec-tile { background: transparent; border-radius: var(--radius-sm); }
-[data-theme="sty"] .rec-tile:hover { box-shadow: var(--glow); }
-[data-theme="sty"] .rec-ic { background: transparent; border: 1px solid var(--line); }
-@media (max-width: 860px) { .rec-tiles { grid-template-columns: repeat(3, 1fr); } }
-@media (max-width: 380px) { .rec-tiles { grid-template-columns: repeat(2, 1fr); } }
-
-a.menu-hero-m { display: block; border-radius: 50%; }
-a.menu-hero-m:hover .mascot { filter: drop-shadow(0 4px 10px color-mix(in srgb, var(--accent) 35%, transparent)); }
-
 /* しょうごうの ふだ */
 .title-tag {
   display: inline-flex; align-items: center; gap: 5px; padding: 3px 12px; border-radius: var(--radius-pill);

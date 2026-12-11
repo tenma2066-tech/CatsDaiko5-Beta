@@ -39,7 +39,7 @@ export default function titles() {
   paint();
 
   const el = h('section.titles',
-    screenHead(t('しょうごう', '称号'), { back: 'menu', sub: t('がんばると しょうごうが もらえるよ。すきな ものを つけよう', '頑張りに応じて称号がもらえます。好きなものを表示しよう') }),
+    screenHead(t('しょうごう', '称号'), { sub: t('がんばると しょうごうが もらえるよ。すきな ものを つけよう', '頑張りに応じて称号がもらえます。好きなものを表示しよう') }),
     h('div.panel', head),
     h('div.panel', list),
   );

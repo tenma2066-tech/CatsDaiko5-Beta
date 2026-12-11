@@ -52,13 +52,7 @@
   .start-go .btn { width: 100%; }
 }
 
-/* ---------- メニュー ---------- */
-.menu-hero { display: flex; align-items: center; gap: 18px; margin: 4px 0 18px; }
-.menu-hero-m { flex: none; }
-.menu-hero-text { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-.menu-bubble { font-size: 1.1rem; }
-.menu-meta { display: flex; gap: 8px; flex-wrap: wrap; }
-.menu-opts { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; margin-bottom: 18px; }
+/* ---------- メニューの小さなリンク（ホームは shell.css） ---------- */
 .menu-sub { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 22px; }
 .sublink {
   display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 8px 16px;
@@ -69,21 +63,6 @@
 .sublink:hover { border-color: var(--accent); color: var(--accent); }
 .sublink .ico { color: var(--accent); }
 [data-theme="sty"] .sublink { border-radius: var(--radius-sm); background: transparent; }
-.cards-modes { grid-template-columns: repeat(3, 1fr); }
-@media (max-width: 860px) { .cards-modes { grid-template-columns: repeat(2, 1fr); } }
-@media (max-width: 520px) {
-  .cards-modes { grid-template-columns: 1fr; }
-  .menu-hero-m .mascot { width: 72px; height: 72px; }
-  .menu-bubble { font-size: .98rem; }
-  .card { min-height: 0; padding: 14px; }
-}
-[data-theme="pop"] .cards-modes .card[data-mode="practice"] { background: linear-gradient(160deg, #E9FBF6, #fff 60%); }
-[data-theme="pop"] .cards-modes .card[data-mode="timeattack"] { background: linear-gradient(160deg, #FFEDE4, #fff 60%); }
-[data-theme="pop"] .cards-modes .card[data-mode="falling"] { background: linear-gradient(160deg, #EFEAFF, #fff 60%); }
-[data-theme="pop"] .cards-modes .card[data-mode="weak"] { background: linear-gradient(160deg, #FFEFE3, #fff 60%); }
-[data-theme="pop"] .cards-modes .card[data-mode="lesson"] { background: linear-gradient(160deg, #FFF6D9, #fff 60%); }
-[data-theme="pop"] .cards-modes .card[data-mode="battle"] { background: linear-gradient(160deg, #FFE6F2, #fff 60%); }
-[data-theme="pop"][data-scheme="dark"] .cards-modes .card { background: var(--surface); }
 
 /* ---------- ゲームの HUD ---------- */
 .play { display: flex; flex-direction: column; gap: 14px; }
@@ -240,17 +219,29 @@
   .kb-shift { display: none; }
 }
 
-/* 手 */
-.hands-wrap { display: flex; flex-direction: column; align-items: center; gap: 2px; }
-.hands { width: min(320px, 70vw); height: auto; }
-.hd-palm { fill: var(--key); stroke: var(--line); stroke-width: 1.5; }
-.hd-finger { fill: color-mix(in srgb, var(--fc) 22%, var(--surface)); stroke: color-mix(in srgb, var(--fc) 70%, var(--line)); stroke-width: 1.5; transition: fill .15s, transform .15s; }
-.hd-finger.f-4 { --fc: var(--f4); } .hd-finger.f-3 { --fc: var(--f3); } .hd-finger.f-2 { --fc: var(--f2); } .hd-finger.f-1 { --fc: var(--f1); } .hd-finger.f-0 { --fc: var(--f0); }
-.hd-finger.is-on { fill: var(--fc); stroke: color-mix(in srgb, var(--fc) 60%, #000); stroke-width: 2.5; }
-.hands-label { font-weight: 800; font-size: .9rem; min-height: 1.5em; padding: 0 12px; border-radius: 99px; }
-.hands-label.f-4 { color: color-mix(in srgb, var(--f4) 75%, var(--text)); } .hands-label.f-3 { color: color-mix(in srgb, var(--f3) 70%, var(--text)); }
-.hands-label.f-2 { color: color-mix(in srgb, var(--f2) 75%, var(--text)); } .hands-label.f-1 { color: color-mix(in srgb, var(--f1) 70%, var(--text)); }
-@media (max-width: 520px) { .hands { width: 220px; } }
+/* 手（ひとつながりの シルエット。使う指だけ 色がつく） */
+.hands-wrap { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.hands { width: min(300px, 70vw); height: auto; overflow: visible; }
+.hands { --skin: color-mix(in srgb, var(--surface) 70%, var(--key-side)); --skin-line: color-mix(in srgb, var(--key-side) 70%, var(--text) 14%); }
+.hd-out { fill: var(--skin-line); stroke: var(--skin-line); stroke-width: 5; stroke-linejoin: round; }
+.hd-palm, .hd-finger { fill: var(--skin); }
+.hd-finger.f-4, .hd-nail.f-4 { --fc: var(--f4); } .hd-finger.f-3, .hd-nail.f-3 { --fc: var(--f3); } .hd-finger.f-2, .hd-nail.f-2 { --fc: var(--f2); } .hd-finger.f-1, .hd-nail.f-1 { --fc: var(--f1); } .hd-finger.f-0 { --fc: var(--f0); }
+.hd-nail { fill: var(--fc); opacity: .55; }
+.hd-finger, .hd-nail, .hd-out { transition: fill .15s, opacity .15s; }
+.hd-finger.is-on { fill: var(--fc); }
+.hd-nail.is-on { fill: #fff; opacity: .7; }
+.hd-out.is-on { fill: color-mix(in srgb, var(--fc, var(--text)) 70%, #000); stroke: color-mix(in srgb, var(--fc, var(--text)) 70%, #000); }
+.hd-out.f-4 { --fc: var(--f4); } .hd-out.f-3 { --fc: var(--f3); } .hd-out.f-2 { --fc: var(--f2); } .hd-out.f-1 { --fc: var(--f1); } .hd-out.f-0 { --fc: var(--f0); }
+[data-theme="sty"] .hands { --skin: #1A2131; --skin-line: rgba(255, 255, 255, .16); }
+[data-theme="sty"][data-scheme="light"] .hands { --skin: #F1F4F9; --skin-line: #C9D0DE; }
+[data-theme="sty"] .hd-finger.is-on { filter: drop-shadow(0 0 6px var(--fc)); }
+.hands-label {
+  font-weight: 900; font-size: .9rem; min-height: 1.9em; padding: 2px 14px; border-radius: 99px; line-height: 1.6;
+  background: transparent; color: var(--text-2);
+}
+.hands-label.f-4, .hands-label.f-3, .hands-label.f-2, .hands-label.f-1, .hands-label.f-0 { background: color-mix(in srgb, var(--fc) 16%, var(--surface)); color: color-mix(in srgb, var(--fc) 55%, var(--text)); box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--fc) 45%, transparent); }
+.hands-label.f-4 { --fc: var(--f4); } .hands-label.f-3 { --fc: var(--f3); } .hands-label.f-2 { --fc: var(--f2); } .hands-label.f-1 { --fc: var(--f1); } .hands-label.f-0 { --fc: var(--f0); }
+@media (max-width: 520px) { .hands { width: 210px; } }
 
 /* ---------- 結果 ---------- */
 .result { display: flex; flex-direction: column; gap: 16px; }
@@ -335,12 +326,24 @@
 .fall-under { display: flex; justify-content: center; }
 
 /* ---------- レッスン ---------- */
-.lesson-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
-.lesson-card .card-ic { font-family: var(--font-mono); font-weight: 900; font-size: 1.05rem; }
-.lesson-stars { display: flex; gap: 2px; color: var(--line); margin-top: 4px; }
+.lesson-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(196px, 1fr)); gap: 12px; }
+.lesson-card { flex-direction: column; align-items: flex-start; gap: 10px; min-height: 0; padding: 16px; }
+.lesson-card .card-ic {
+  width: auto; min-width: 48px; height: 48px; padding: 0 12px; border-radius: 12px;
+  font-family: var(--font-mono); font-weight: 900; font-size: 1.1rem;
+  background: var(--key); color: var(--key-ink); border: 1px solid var(--line); box-shadow: inset 0 -4px 0 var(--key-side);
+}
+.lesson-card .card-title { font-size: 1rem; word-break: auto-phrase; text-wrap: balance; }
+.lesson-card .card-desc { font-size: .8rem; }
+.lesson-stars { position: absolute; top: 14px; right: 14px; display: flex; gap: 1px; color: var(--line); }
 .lesson-stars .is-on { color: var(--accent-3); }
 .lesson-stars .is-on .ico { fill: currentColor; }
-.lesson-group { margin: 22px 0 10px; font-size: 1rem; color: var(--text-2); font-weight: 800; letter-spacing: .06em; }
+.lesson-chal { align-self: flex-start; margin-top: 4px; padding: 1px 8px; border-radius: 99px; font-size: .72rem; font-weight: 800; background: color-mix(in srgb, var(--accent-3) 30%, transparent); color: var(--text); }
+.lesson-card.is-clear { border-color: color-mix(in srgb, var(--accent-3) 60%, var(--line)); }
+.lesson-group { margin: 28px 0 12px; font-size: 1.05rem; color: var(--text); font-weight: 900; letter-spacing: .04em; display: flex; align-items: center; gap: 10px; }
+.lesson-group::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.lessons > .sc-head + .lesson-group { margin-top: 0; }
+@media (max-width: 520px) { .lesson-list { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; } .lesson-card { padding: 12px; } }
 
 /* ---------- コレクション ---------- */
 .stamp-card { display: grid; grid-template-columns: repeat(auto-fill, minmax(46px, 1fr)); gap: 10px; max-width: 760px; }

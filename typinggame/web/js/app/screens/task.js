@@ -15,7 +15,7 @@ export default async function task(params) {
   rememberTask(null);   // ログインしなおしたかもしれないので 毎回よみなおす
   try { x = await loadTask(params.id); }
   catch (e) {
-    el.append(screenHead(t('かだい', '課題'), { back: get().profile.grade ? 'menu' : 'start' }),
+    el.append(screenHead(t('かだい', '課題'), { back: get().profile.grade ? 'auto' : 'start' }),
       h('div.notice.notice-warn', icon('wifi', 20), h('p', e.code === 'not-found' || e.status === 404 ? t('この リンクの かだいは みつからないよ。せんせいに きいてね', 'この課題は見つかりません。先生に確認してください') : e.message)));
     return { el, title: t('かだい', '課題') };
   }
@@ -33,7 +33,7 @@ export default async function task(params) {
   }[x.role] || [];
 
   el.append(
-    screenHead(tk.title || taskModeName(tk.mode), { back: get().profile.grade ? 'menu' : 'start', sub: tk.cls.name + ' ・ ' + gradeLabel(tk.cls.grade, true) }),
+    screenHead(tk.title || taskModeName(tk.mode), { back: get().profile.grade ? 'auto' : 'start', sub: tk.cls.name + ' ・ ' + gradeLabel(tk.cls.grade, true) }),
     ...(likelyNoKeyboard() ? [keyboardNotice()] : []),
     h('div.panel.stack.task-intro',
       h('div.row', mascot({ avatar: get().profile.avatar, face: 'happy', size: 72 }),

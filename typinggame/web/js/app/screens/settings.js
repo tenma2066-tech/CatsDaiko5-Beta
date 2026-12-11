@@ -21,7 +21,7 @@ export default function settings() {
       h('span.sw-dots', ...(th.id === 'pop' ? ['#FF6B3D', '#FFC23D', '#2EC4B6'] : th.id === 'std' ? ['#2563EB', '#10B39B', '#F5A524'] : th.id === 'sty' ? ['#00E5FF', '#FF3DCB', '#B8FF3D'] : ['#FF6B3D', '#2563EB', '#00E5FF']).map(c => h('i', { style: { background: c } })))));
 
     el.replaceChildren(
-      screenHead(t('せってい', '設定'), { back: get().profile.grade ? 'menu' : 'start' }),
+      screenHead(t('せってい', '設定'), { back: get().profile.grade ? 'auto' : 'start' }),
       h('div.panel',
         h('h2.panel-title', icon('star', 20), t('みため', '見た目')),
         h('div.set-row', h('div.theme-previews', { role: 'radiogroup', 'aria-label': t('テーマ', 'テーマ') }, themeBtns)),

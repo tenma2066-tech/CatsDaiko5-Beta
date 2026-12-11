@@ -401,7 +401,7 @@ export default async function account(params) {
       : null;
     el.replaceChildren(
       screenHead(u ? t('マイページ', 'マイページ') : t('アカウント', 'アカウント'), {
-        back: get().profile.grade ? 'menu' : 'start',
+        back: get().profile.grade ? 'auto' : 'start',
         sub: u ? '' : t('とうろく しなくても あそべるよ。とうろくすると ランキングと たいせんの なまえ、べつの きかいへの ひきつぎが できるよ。', '登録しなくても遊べます。登録するとランキング参加や、別の端末への引き継ぎができます。'),
       }),
       ...[offlineNote(), tabs, body].filter(Boolean),

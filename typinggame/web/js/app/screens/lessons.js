@@ -27,14 +27,14 @@ export default async function lessonsScreen() {
       const c = card({
         title: l.title,
         desc: (l.mode === 'ja' ? t('ローマじで かな', 'ローマ字でかな') : t('キーを そのまま', 'キーをそのまま')) + ` ・ ${l.items.length}` + t('もん', '問'),
-        cls: 'lesson-card',
-        badge: l.grade > g ? t('チャレンジ', 'チャレンジ') : '',
+        cls: 'lesson-card' + (n >= 3 ? '.is-clear' : ''),
         onclick: () => go('play', { mode: 'lesson', id: l.id }),
         attrs: { dataset: { lesson: l.id } },
       });
       const ic = h('span.card-ic', sample || '?');
       c.prepend(ic);
-      c.querySelector('.card-body').appendChild(h('span.lesson-stars', { 'aria-label': `${n} / 3` }, [1, 2, 3].map(i => h('span' + (i <= n ? '.is-on' : ''), icon('star', 16)))));
+      c.appendChild(h('span.lesson-stars', { 'aria-label': t(`ほし ${n} / 3`, `星 ${n} / 3`) }, [1, 2, 3].map(i => h('span' + (i <= n ? '.is-on' : ''), icon('star', 16)))));
+      if (l.grade > g) c.querySelector('.card-body').appendChild(h('span.lesson-chal', t('チャレンジ', 'チャレンジ')));
       return c;
     })));
   }

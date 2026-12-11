@@ -1,12 +1,14 @@
 // 共通の部品：画面の枠・ボタン・切り替え・おしらせ・ダイアログ。
 import { h, $ } from './dom.js';
 import { icon } from './mascot.js';
-import { go } from './router.js';
+import { go, buildingRoute } from './router.js';
+import { parentRoute } from './shell.js';
 import { sfx } from './audio.js';
 import { t } from './text.js';
 
 /** 画面の見出し（もどるボタンつき） */
-export function screenHead(title, { back = 'menu', sub = '', extra = null } = {}) {
+export function screenHead(title, { back = 'auto', sub = '', extra = null } = {}) {
+  if (back === 'auto') back = parentRoute(buildingRoute());
   return h('header.sc-head',
     back ? h('button.btn-icon.sc-back', { type: 'button', 'aria-label': t('もどる', '戻る'), onclick: () => { sfx.click(); go(back); } }, icon('back')) : null,
     h('div.sc-titles', h('h1.sc-title', title), sub ? h('p.sc-sub', sub) : null),
@@ -55,6 +57,8 @@ export function toast(msg, kind = 'info', ms = 3200) {
   if (!box) { box = h('div#toasts', { role: 'status', 'aria-live': 'polite' }); document.body.appendChild(box); }
   const el = h('div.toast.toast-' + kind, msg);
   box.appendChild(el);
+  // 一度に たくさん出たら 古いものから けす（見出しを かくさない）
+  while (box.children.length > 3) box.firstChild.remove();
   setTimeout(() => { el.classList.add('is-out'); setTimeout(() => el.remove(), 400); }, ms);
 }
 

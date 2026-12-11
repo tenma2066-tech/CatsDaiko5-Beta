@@ -107,31 +107,36 @@ export function createKeyboard({ mini = false } = {}) {
   return { el, highlight, flash, heat };
 }
 
-/** 両手のイラスト。指を色分けし、使う指を光らせる */
+/** 両手のイラスト。指を色分けし、使う指を光らせる。
+ *  ひとつながりの手（輪郭 → 指の色 → 手のひら の順に重ねる）。右手は左手を左右反転。 */
 export function createHands() {
-  // 指：x 位置・長さ・傾き
+  // 指：x（付け根の中心）・長さ・傾き。付け根は手のひらの中に かくれる
   const F = [
-    { f: '4', x: 22, len: 28, rot: -10 }, { f: '3', x: 37, len: 38, rot: -4 },
-    { f: '2', x: 52, len: 42, rot: 0 }, { f: '1', x: 67, len: 37, rot: 5 }, { f: '0', x: 78, len: 16, rot: 38, y: 74 },
+    { f: '4', x: 21, len: 30, rot: -14 }, { f: '3', x: 35, len: 39, rot: -5 },
+    { f: '2', x: 50, len: 43, rot: 0 }, { f: '1', x: 65, len: 38, rot: 6 },
   ];
+  const base = 60;
+  const finger = ({ f, x, len, rot }, side, cls, extra = '') =>
+    `<rect class="${cls} f-${f}" ${extra} data-f="${side + f}" x="${x - 7.5}" y="${base - len}" width="15" height="${len + 12}" rx="7.5" transform="rotate(${rot} ${x} ${base})"/>`;
+  const thumb = (side, cls) => `<rect class="${cls} f-0" data-f="T" x="76" y="66" width="15" height="27" rx="7.5" transform="rotate(34 83.5 79.5)"/>`;
+  const palm = 'M12 62 Q12 52 22 52 L68 52 Q78 52 78 62 L78 80 Q78 100 56 100 L34 100 Q12 100 12 80 Z';
   const hand = (side) => {
-    const flip = side === 'R' ? 'transform="translate(200,0) scale(-1,1)"' : '';
-    const fingers = F.map(({ f, x, len, rot, y = 54 }) =>
-      `<rect class="hd-finger f-${f}" data-f="${f === '0' ? 'T' : side + f}" x="${x - 7}" y="${y - len}" width="14" height="${len + 14}" rx="7" transform="rotate(${rot} ${x} ${y})"/>`).join('');
-    return `<g ${flip}><g transform="translate(${side === 'R' ? 0 : 0},0)">${fingers}<path class="hd-palm" d="M16 56 Q16 48 26 48 L70 48 Q80 48 80 58 L80 78 Q80 98 58 98 L38 98 Q16 98 16 80 Z"/></g></g>`;
+    const flip = side === 'R' ? 'transform="translate(200,0) scale(-1,1)"' : 'transform="translate(4,0)"';
+    const outline = F.map(x => finger(x, side, 'hd-out')).join('') + thumb(side, 'hd-out') + `<path class="hd-out" d="${palm}"/>`;
+    const fills = F.map(x => finger(x, side, 'hd-finger')).join('') + thumb(side, 'hd-finger');
+    const tips = F.map(({ f, x, len, rot }) => `<rect class="hd-nail f-${f}" data-f="${side + f}" x="${x - 4.5}" y="${base - len + 3}" width="9" height="8" rx="4" transform="rotate(${rot} ${x} ${base})"/>`).join('');
+    return `<g ${flip}>${outline}${fills}<path class="hd-palm" d="${palm}"/>${tips}</g>`;
   };
-  const el = svg(`<svg class="hands" viewBox="0 0 200 100" aria-hidden="true">
-    <g transform="translate(0,2)">${hand('L')}</g>
-    <g transform="translate(0,2)">${hand('R')}</g>
+  const el = svg(`<svg class="hands" viewBox="0 0 200 104" aria-hidden="true">
+    ${hand('L')}
+    ${hand('R')}
   </svg>`);
   // 右手は左右反転して右側に置く（上の flip は 200 幅基準）
   const label = h('div.hands-label', { 'aria-hidden': 'true' });
   const wrap = h('div.hands-wrap', el, label);
   function show(ch) {
     const f = fingerOf(ch);
-    el.querySelectorAll('.hd-finger').forEach(x => x.classList.toggle('is-on', !!f && x.dataset.f === f));
-    // 親指はどちらでも
-    if (f === 'T') el.querySelectorAll('.hd-finger.f-0').forEach(x => x.classList.add('is-on'));
+    el.querySelectorAll('.hd-finger, .hd-nail, .hd-out').forEach(x => x.classList.toggle('is-on', !!f && x.dataset.f === f));
     const kf = keyFor(ch);
     label.textContent = f ? fingerName(f) + (kf && kf.shift ? t(' ＋ シフト', ' ＋ Shift') : '') : '';
     label.className = 'hands-label ' + (f ? fingerClass(f) : '');

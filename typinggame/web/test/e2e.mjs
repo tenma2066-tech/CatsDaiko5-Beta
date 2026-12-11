@@ -167,7 +167,9 @@ try {
     assert(await page.getAttribute('html', 'data-theme') === 'pop', '小3 はポップ');
     await page.fill('#start-name', 'たろう');
     await page.click('#start-go');
-    await page.waitForSelector('.cards-modes');
+    await page.waitForSelector('.home');
+    assert(await page.getAttribute('html', 'data-shell') === 'on', 'ホームでは タブが出る');
+    assert((await page.$$('#tabbar .tab')).length === 5, 'タブは 5 つ');
     const save = await page.evaluate(() => JSON.parse(localStorage.getItem('tg.save.v1')));
     assert(save.profile.grade === 3 && save.profile.name === 'たろう', 'プロフィールが保存される');
     assert((await page.textContent('#user-chip')).includes('たろう'), 'ヘッダーに名前');
@@ -178,7 +180,7 @@ try {
   await test('theme-switching', async () => {
     const { ctx, page } = await fresh(browser, { grade: 1 });
     await page.goto(BASE + '#/menu');
-    await page.waitForSelector('.cards-modes');
+    await page.waitForSelector('.home');
     assert(await page.getAttribute('html', 'data-theme') === 'pop', '小1 ポップ');
     await page.goto(BASE + '#/start');
     await page.click('.grade-btn[data-g="5"]');
@@ -293,9 +295,10 @@ try {
   await test('english-mode', async () => {
     const { ctx, page } = await fresh(browser, { grade: 6, lang: 'en' });
     await page.goto(BASE + '#/menu');
-    await page.waitForSelector('.cards-modes');
+    await page.waitForSelector('.home');
     await page.click('.seg-btn[data-v="words"]');
-    await page.click('.card[data-mode="practice"]');
+    await page.click('#tabbar .tab[data-tab="practice"]');
+    await page.click('.tile[data-mode="practice"]');
     await page.waitForSelector('.wb-ascii .u');
     const meaning = await page.textContent('.wb-meaning');
     assert(meaning.trim().length > 0, '意味が出る');

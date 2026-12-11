@@ -42,17 +42,58 @@ export default async function features({ test, assert, fresh, typeByGuide, brows
   await test('menu-sections', async () => {
     const { ctx, page } = await fresh(browser, { grade: 3 });
     await page.goto(BASE + '#/menu');
-    await page.waitForSelector('.menu-secs');
-    const secs = await page.$$eval('.menu-sec', els => els.map(e => e.dataset.sec));
-    assert(secs.join() === 'play,practice,records', '3 つの区分け: ' + secs);
-    assert(await page.$('.menu-sec[data-sec="play"] .card[data-mode="practice"]'), 'あそぶ に れんしゅう');
-    assert(await page.$('.menu-sec[data-sec="play"] .card[data-mode="listen"]'), 'あそぶ に リスニング');
-    assert(await page.$('.menu-sec[data-sec="practice"] .card[data-mode="mywords"]'), 'れんしゅう に じぶんの もんだい');
-    assert(await page.$('.menu-sec[data-sec="practice"] .card[data-mode="romajitable"]'), 'れんしゅう に ローマ字ひょう');
-    for (const r of ['dressup', 'titles', 'calendar', 'growth', 'collection', 'ranking']) assert(await page.$(`.rec-tile[data-rec="${r}"]`), 'きろく: ' + r);
+    await page.waitForSelector('.home');
+    // 5 つの タブ（ホーム・あそぶ・れんしゅう・きろく・マイページ）
+    const tabs = await page.$$eval('#tabbar .tab', els => els.map(e => e.dataset.tab));
+    assert(tabs.join() === 'home,games,practice,records,me', '5 つの タブ: ' + tabs);
+    assert(await page.getAttribute('#tabbar .tab[data-tab="home"]', 'aria-current') === 'page', 'ホームが えらばれている');
+    // ことば・もんだいの きりかえには 見える ラベル
+    assert((await page.textContent('.home-opts')).includes('ことば'), 'ことばの ラベル');
+    // あそぶ
+    await page.click('#tabbar .tab[data-tab="games"]');
+    await page.waitForSelector('.hub-games');
+    assert(await page.$('.hub-games .tile-hero[data-mode="rpg"]'), 'あそぶ の 先頭は RPG');
+    for (const m of ['timeattack', 'falling', 'battle', 'shiritori', 'listen', 'daily']) assert(await page.$(`.hub-games .tile[data-mode="${m}"]`), 'あそぶ に ' + m);
+    // れんしゅう
+    await page.click('#tabbar .tab[data-tab="practice"]');
+    await page.waitForSelector('.hub-practice');
+    for (const m of ['practice', 'lesson', 'weak', 'mywords', 'romajitable']) assert(await page.$(`.hub-practice .tile[data-mode="${m}"]`), 'れんしゅう に ' + m);
+    // きろく
+    await page.click('#tabbar .tab[data-tab="records"]');
+    await page.waitForSelector('.hub-records');
+    for (const r of ['titles', 'calendar', 'growth', 'collection', 'ranking']) assert(await page.$(`.hub-records .tile[data-rec="${r}"]`), 'きろく: ' + r);
+    // マイページ
+    await page.click('#tabbar .tab[data-tab="me"]');
+    await page.waitForSelector('.hub-me');
+    for (const r of ['dressup', 'grade', 'account', 'classes', 'settings']) assert(await page.$(`.hub-me .tile[data-mode="${r}"]`), 'マイページ: ' + r);
+    // こまかい 画面の もどる は 親の タブへ
+    await page.click('.hub-me .tile[data-mode="settings"]');
+    await page.waitForSelector('.sc-back');
+    assert(await page.getAttribute('#tabbar .tab[data-tab="me"]', 'aria-current') === 'page', 'せっていは マイページの なか');
+    await page.click('.sc-back');
+    await page.waitForSelector('.hub-me');
+    // あそびの 画面では タブを かくす
+    await page.goto(BASE + '#/play?mode=practice');
+    await page.waitForSelector('.wb-units .u');
+    assert(await page.getAttribute('html', 'data-shell') === 'off', 'プレイ中は タブを かくす');
+    assert(await page.isHidden('#tabbar'), 'タブが 見えない');
+    // ホームの キーピー → きせかえ
+    await page.goto(BASE + '#/menu');
     await page.click('a.menu-hero-m');
     await page.waitForSelector('.dressup');
     assert(!page.errors.length, page.errors.join('\n'));
+    await ctx.close();
+  });
+
+  await test('home-continue', async () => {
+    const { ctx, page } = await fresh(browser, { grade: 5 });
+    await page.goto(BASE + '#/games');
+    await page.click('.tile[data-mode="timeattack"]');
+    await page.waitForSelector('.wb-units .u');
+    await page.goto(BASE + '#/menu');
+    await page.waitForSelector('.home-go');
+    assert((await page.textContent('.home-go')).includes('タイムアタック'), 'つづきから: ' + await page.textContent('.home-go'));
+    assert((await page.getAttribute('.home-go', 'href')) === '#/play?mode=timeattack', 'つづきからの 行き先');
     await ctx.close();
   });
 

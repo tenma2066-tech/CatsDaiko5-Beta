@@ -1,4 +1,5 @@
 // 毎日のおだい：きょうのことば・のこり回数・きょうのランキング（学年帯・ことばごと）。
+import { art } from '../art.js';
 import { h, fmtInt } from '../dom.js';
 import { get, update } from '../store.js';
 import { t, gradeLabel } from '../text.js';
@@ -22,7 +23,7 @@ export function dailyCard() {
   const done = st.left === 0;
   const dots = h('span.daily-dots', { 'aria-hidden': 'true' }, Array.from({ length: DAILY_TRIES }, (_, i) => h('span.daily-dot' + (i < st.tries ? '.is-on' : ''))));
   return h('button.card.daily-card' + (done ? '.is-done' : ''), { type: 'button', dataset: { mode: 'daily' }, onclick: () => go('daily') },
-    h('span.card-ic.daily-ic', icon('star', 28)),
+    h('span.daily-art', art('daily', 56)),
     h('span.card-body',
       h('span.card-title', t('きょうの おだい', '今日のおだい'), h('span.daily-date', dateLabel(jstToday()))),
       h('span.card-desc', done

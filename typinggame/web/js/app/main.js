@@ -11,12 +11,15 @@ import { unlockAudio } from './audio.js';
 import { gradeLabel, t } from './text.js';
 import { keepy } from './looks.js';
 import { initPWA } from './pwa.js';
+import { initShell, paint as paintShell } from './shell.js';
 
 const needProfile = (fn) => async (p, s) => (get().profile.grade ? fn(p, s) : { redirect: { name: 'start' } });
 const lazy = (path, exp = 'default') => async (p, s) => (await import(path))[exp](p, s);
 
 route('start', lazy('./screens/start.js'));
 route('menu', needProfile(lazy('./screens/menu.js')));
+// タブのトップ（ホームは menu）
+for (const n of ['games', 'practice', 'records', 'me']) route(n, needProfile(lazy('./screens/hub.js', n)));
 route('play', needProfile(lazy('./screens/play.js')));
 route('falling', needProfile(lazy('./screens/falling.js')));
 route('lessons', needProfile(lazy('./screens/lessons.js')));
@@ -69,7 +72,8 @@ async function boot() {
   $('#btn-sound').addEventListener('click', () => update(s => { s.settings.sound = !s.settings.sound; }));
   subscribe(paintChrome);
   onUser(paintChrome);
-  onRoute((name) => { document.getElementById('topbar').dataset.screen = name; });
+  initShell($('#tabbar'));
+  onRoute((name) => { document.getElementById('topbar').dataset.screen = name; paintShell(name); });
   paintChrome();
   initSync();
   await loadEngine();

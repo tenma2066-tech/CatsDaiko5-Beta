@@ -2,12 +2,14 @@
 import { clear, reducedMotion } from './dom.js';
 
 const routes = new Map();
-let mount = null, cur = null, curName = '', pending = null, seq = 0;
+let mount = null, cur = null, curName = '', building = '', pending = null, seq = 0;
 const listeners = new Set();
 
 export function route(name, loader) { routes.set(name, loader); }
 
 export function current() { return curName; }
+/** いま作っている（これから出る）画面の名前 */
+export function buildingRoute() { return building || curName; }
 export function onRoute(fn) { listeners.add(fn); return () => listeners.delete(fn); }
 
 /** go('play', { mode: 'timeattack' }, state) — state はメモリだけで渡す（結果など） */
@@ -35,6 +37,7 @@ export async function render() {
   let screen;
   try {
     const loader = routes.get(name);
+    building = name;
     screen = await loader(params, state);
   } catch (e) {
     console.error(e);

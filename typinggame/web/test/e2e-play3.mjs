@@ -15,8 +15,8 @@ export default async function ({ test, assert, fresh, browser, BASE, typeByGuide
 
   await test('rpg-map-story-and-clear', async () => {
     const { ctx, page } = await fresh(browser, { grade: 2 });
-    await page.goto(BASE + '#/menu');
-    await page.click('.card[data-mode="rpg"]');
+    await page.goto(BASE + '#/games');
+    await page.click('.tile[data-mode="rpg"]');
     await page.waitForSelector('.rpg-map');
     // はじめての章は おはなしが出る
     await page.waitForSelector('.rpg-talk');
@@ -161,8 +161,8 @@ export default async function ({ test, assert, fresh, browser, BASE, typeByGuide
 
   await test('shiritori-ja', async () => {
     const { ctx, page } = await fresh(browser, { grade: 2 });
-    await page.goto(BASE + '#/menu');
-    await page.click('.card[data-mode="shiritori"]');
+    await page.goto(BASE + '#/games');
+    await page.click('.tile[data-mode="shiritori"]');
     await page.waitForSelector('#shiri-start');
     await page.keyboard.press('Space');
     await page.waitForSelector('.shiri-cand');
@@ -254,7 +254,7 @@ export default async function ({ test, assert, fresh, browser, BASE, typeByGuide
   await test('pwa-offline', async () => {
     const { ctx, page } = await fresh(browser, { grade: 3 });
     await page.goto(BASE + '#/menu');
-    await page.waitForSelector('.cards-modes');
+    await page.waitForSelector('.home');
     // マニフェスト
     const mf = await page.evaluate(async () => (await fetch(document.querySelector('link[rel=manifest]').href)).json());
     assert(mf.name === 'タイピングゲーム' && mf.display === 'standalone', 'マニフェスト');
@@ -279,7 +279,7 @@ export default async function ({ test, assert, fresh, browser, BASE, typeByGuide
     // オフラインで よみこみなおしても あそべる
     await ctx.setOffline(true);
     await page.reload();
-    await page.waitForSelector('.cards-modes', { timeout: 10000 });
+    await page.waitForSelector('.home', { timeout: 10000 });
     await page.goto(BASE + '#/play?mode=practice');
     await page.waitForSelector('.wb-units .u', { timeout: 10000 });
     assert(await page.evaluate(() => fetch('api/me?x=' + Date.now()).then(() => 'online', () => 'offline')) === 'offline', 'ほんとうに オフライン');

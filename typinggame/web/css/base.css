@@ -91,11 +91,6 @@
   --scale: 1.1;
   --border-w: 2px;
   --bg: #FFF6E6;
-  --bg-grad:
-    radial-gradient(circle at 8% 12%, #FFE1A8 0 60px, transparent 61px),
-    radial-gradient(circle at 92% 20%, #FFD0DD 0 90px, transparent 91px),
-    radial-gradient(circle at 85% 88%, #C9F1E7 0 120px, transparent 121px),
-    radial-gradient(circle at 4% 92%, #D9E9FF 0 80px, transparent 81px);
   --surface: #FFFFFF;
   --surface-2: #FFF9F0;
   --surface-3: #FFEFD6;
@@ -121,10 +116,6 @@
 }
 [data-theme="pop"][data-scheme="dark"] {
   --bg: #2B2034;
-  --bg-grad:
-    radial-gradient(circle at 8% 12%, rgba(255, 194, 61, .14) 0 60px, transparent 61px),
-    radial-gradient(circle at 92% 20%, rgba(255, 107, 154, .14) 0 90px, transparent 91px),
-    radial-gradient(circle at 85% 88%, rgba(46, 196, 182, .14) 0 120px, transparent 121px);
   --surface: #3A2D45;
   --surface-2: #42344E;
   --surface-3: #4C3D59;

@@ -82,6 +82,7 @@ export default function start() {
 
   paint();
   const el = h('section.start',
+    !first ? h('button.btn-icon.sc-back.start-back', { type: 'button', 'aria-label': t('もどる', '戻る'), onclick: () => { sfx.click(); go('me'); } }, icon('back')) : null,
     h('div.start-hero', heroBox, h('div.start-hero-text', title, lead)),
     h('div.panel.start-panel',
       gradeHead, gradeGrid,
