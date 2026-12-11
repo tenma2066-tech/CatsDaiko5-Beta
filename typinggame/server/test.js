@@ -396,10 +396,10 @@ test('記録: rev と衝突', async () => {
     r = await a.get('/api/save');
     assert.deepEqual(r.json.save, { lv: 2 }); assert.equal(r.json.rev, 2);
     assert.equal((await a.post('/api/save', { save: [1], rev: 2 })).status, 400);
-    // 256KB を超える記録は断る。ちょうど収まるものは受け付ける
-    const big = { s: 'a'.repeat(256 * 1024) };
+    // 1MB を超える記録は断る。ちょうど収まるものは受け付ける
+    const big = { s: "a".repeat(1024 * 1024) };
     assert.equal((await a.post('/api/save', { save: big, rev: 2 })).status, 413);
-    const ok = { s: 'a'.repeat(200 * 1024) };
+    const ok = { s: "a".repeat(900 * 1024) };
     assert.equal((await a.post('/api/save', { save: ok, rev: 2 })).json.rev, 3);
   } finally { await stopApp(ctx); }
 });
@@ -604,5 +604,356 @@ test('WebSocket 中継: open / connect / data / close', async () => {
     try { for (;;) { const m = await host.next(300); if (m.k === 'data') got++; } } catch (e) { /* 来なくなった */ }
     assert.ok(got >= 30 && got <= 40, 'relayed ' + got);
     host.close(); g2.close();
+  } finally { await stopApp(ctx); }
+});
+
+/* =========================================================
+   毎日のおだい・れんしゅう・クラス・かだい・クラス対抗・アカウント削除・ランダム対戦（classroom.js）
+   ========================================================= */
+const { jstDay } = require('./classroom.js');
+const play = (o = {}) => ({ chars: 50, keys: 100, miss: 5, ms: 60000, ...o });
+
+test('毎日のおだい: 日付の確かめ・1日3回・いちばん良い回・ランキング', async () => {
+  const ctx = await startApp();
+  try {
+    const a = new Client(ctx.port), b = new Client(ctx.port), guest = new Client(ctx.port);
+    await signup(a, 'あさひ'); await signup(b, 'ゆうひ');
+    const today = jstDay();
+    const base = { date: today, lang: 'ja', band: 2 };
+    assert.equal((await guest.post('/api/daily', { ...base, ...play() })).status, 401);
+    assert.equal((await a.post('/api/daily', { ...base, date: '2020-01-01', ...play() })).json.error, 'daily-date');
+    assert.equal((await a.post('/api/daily', { ...base, band: 5, ...play() })).json.error, 'invalid');
+    assert.equal((await a.post('/api/daily', { ...base, ...play({ keys: 100000, ms: 60000 }) })).json.error, 'invalid');
+    let r = await a.post('/api/daily', { ...base, ...play() });
+    assert.equal(r.status, 200);
+    // score = round(chars/分 × acc²)
+    const acc = 100 / 105;
+    assert.equal(r.json.score, Math.round(50 * acc * acc));
+    assert.equal(r.json.tries, 1); assert.equal(r.json.left, 2); assert.equal(r.json.rank, 1);
+    r = await a.post('/api/daily', { ...base, ...play({ ms: 120000 }) });   // 遅い回は残らない
+    assert.equal(r.json.best, false); assert.equal(r.json.tries, 2);
+    r = await a.post('/api/daily', { ...base, ...play({ ms: 30000 }) });
+    assert.equal(r.json.best, true); assert.equal(r.json.left, 0);
+    r = await a.post('/api/daily', { ...base, ...play() });
+    assert.equal(r.status, 400); assert.equal(r.json.error, 'daily-limit');
+    await b.post('/api/daily', { ...base, ...play() });
+    // ほかの学年帯・ことばは別の表
+    await b.post('/api/daily', { ...base, lang: 'en', ...play() });
+    r = await guest.get(`/api/daily?lang=ja&band=2`);
+    assert.equal(r.json.date, today);
+    assert.deepEqual(r.json.rows.map((x) => x.nick), ['あさひ', 'ゆうひ']);
+    assert.ok(!('uid' in r.json.rows[0]) && !('loginId' in r.json.rows[0]));
+    assert.equal(r.json.me, null);
+    r = await a.get(`/api/daily?lang=ja&band=2&date=${today}`);
+    assert.deepEqual({ rank: r.json.me.rank, tries: r.json.me.tries, left: r.json.me.left }, { rank: 1, tries: 3, left: 0 });
+    assert.equal((await guest.get('/api/daily?lang=ja&band=1')).json.rows.length, 0);
+    assert.equal((await guest.get('/api/daily?lang=xx&band=1')).status, 400);
+  } finally { await stopApp(ctx); }
+});
+
+test('れんしゅうの記録: 確かめ・日ごとの合計・にがてキー', async () => {
+  const ctx = await startApp();
+  try {
+    const c = new Client(ctx.port);
+    assert.equal((await c.post('/api/practice', { mode: 'practice', lang: 'ja', ms: 30000, keys: 100, miss: 3, chars: 50 })).status, 401);
+    await signup(c);
+    const ok = { mode: 'practice', lang: 'ja', ms: 30000, keys: 100, miss: 3, chars: 50, weakKeys: ['k', 'j', 's'] };
+    assert.equal((await c.post('/api/practice', ok)).status, 200);
+    assert.equal((await c.post('/api/practice', { ...ok, keys: 5000 })).json.error, 'invalid');      // 速すぎ
+    assert.equal((await c.post('/api/practice', { ...ok, weakKeys: ['a', 'b', 'c', 'd', 'e', 'f'] })).status, 400);
+    assert.equal((await c.post('/api/practice', { ...ok, weakKeys: ['ab'] })).status, 400);
+    assert.equal((await c.post('/api/practice', { ...ok, mode: 'BAD MODE' })).status, 400);
+    assert.equal((await c.post('/api/practice', { ...ok, chars: 101 })).status, 400);
+    await c.post('/api/practice', { ...ok, ms: 60000, keys: 200, weakKeys: ['j'] });
+    const u = Object.values(ctx.app._internal.db.users)[0];
+    assert.equal(u.prac.plays, 2);
+    assert.equal(u.prac.ms, 90000);
+    assert.deepEqual(u.prac.d[jstDay()], [90000, 2, 300, 6]);
+    assert.equal(u.prac.best, 200);
+    assert.equal(Object.entries(u.prac.weak).sort((a, b) => b[1] - a[1])[0][0], 'j');
+  } finally { await stopApp(ctx); }
+});
+
+test('クラス: 作成・参加・ぬける・はずす・上限・見られる人', async () => {
+  const ctx = await startApp();
+  try {
+    const t = new Client(ctx.port), s1 = new Client(ctx.port), s2 = new Client(ctx.port), other = new Client(ctx.port), guest = new Client(ctx.port);
+    await signup(t, 'たんにん'); const sj = await signup(s1, 'いちご'); await signup(s2, 'みかん'); await signup(other, 'よそのこ');
+    assert.equal((await guest.post('/api/class/create', { name: '3年2組', grade: 3 })).status, 401);
+    assert.equal((await t.post('/api/class/create', { name: '', grade: 3 })).json.error, 'class-name');
+    assert.equal((await t.post('/api/class/create', { name: '<b>', grade: 3 })).json.error, 'class-name');
+    assert.equal((await t.post('/api/class/create', { name: 'ばかクラス', grade: 3 })).json.error, 'class-name');
+    assert.equal((await t.post('/api/class/create', { name: '3年2組', grade: 9 })).json.error, 'grade');
+    let r = await t.post('/api/class/create', { name: '3年2組', grade: 3 });
+    assert.equal(r.status, 200);
+    const cls = r.json.class;
+    assert.match(cls.code, /^[A-HJ-NP-Z2-9]{8}$/);
+    // 先生は 5 つまで
+    for (let i = 0; i < 4; i++) assert.equal((await t.post('/api/class/create', { name: 'クラス' + i, grade: 4 })).status, 200);
+    assert.equal((await t.post('/api/class/create', { name: 'むっつめ', grade: 4 })).json.error, 'class-limit');
+    // 参加（小文字・区切りでも）
+    assert.equal((await s1.post('/api/class/join', { code: 'ZZZZZZZZ' })).json.error, 'bad-code');
+    r = await s1.post('/api/class/join', { code: cls.code.toLowerCase().slice(0, 4) + '-' + cls.code.slice(4).toLowerCase() });
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    assert.equal(r.json.class.name, '3年2組');
+    assert.equal((await s1.post('/api/class/join', { code: cls.code })).status, 200);   // 2 回目も同じ
+    assert.equal((await t.post('/api/class/join', { code: cls.code })).json.error, 'own-class');
+    await s2.post('/api/class/join', { code: cls.code });
+    r = await s1.get('/api/class/mine');
+    assert.equal(r.json.joined.length, 1); assert.equal(r.json.teaching.length, 0);
+    assert.ok(!('code' in r.json.joined[0]), '生徒にコードは返さない');
+    // 生徒は 3 クラスまで
+    const mine = (await t.get('/api/class/mine')).json.teaching;
+    assert.equal(mine.length, 5); assert.equal(mine.find((c) => c.id === cls.id).count, 2);
+    await s1.post('/api/class/join', { code: mine[1].code }); await s1.post('/api/class/join', { code: mine[2].code });
+    assert.equal((await s1.post('/api/class/join', { code: mine[3].code })).json.error, 'join-limit');
+    // ダッシュボードは先生だけ
+    assert.equal((await s1.get('/api/class/dashboard?id=' + cls.id)).status, 403);
+    assert.equal((await other.get('/api/class/dashboard?id=' + cls.id)).status, 403);
+    assert.equal((await guest.get('/api/class/dashboard?id=' + cls.id)).status, 401);
+    assert.equal((await t.get('/api/class/dashboard?id=nope')).status, 404);
+    await s1.post('/api/practice', { mode: 'timeattack', lang: 'ja', ms: 60000, keys: 120, miss: 10, chars: 60, weakKeys: ['r', 'n'] });
+    r = await t.get('/api/class/dashboard?id=' + cls.id);
+    assert.equal(r.status, 200);
+    assert.equal(r.json.students.length, 2);
+    const st = r.json.students.find((x) => x.nick === 'いちご');
+    assert.equal(st.loginId, sj.user.loginId);
+    assert.equal(st.plays, 1); assert.equal(st.totalMs, 60000); assert.equal(st.weekMs, 60000); assert.equal(st.bestCpm, 120);
+    assert.equal(st.acc, 92.3); assert.deepEqual(st.weak, ['r', 'n']); assert.equal(st.days.length, 14); assert.equal(st.days[13], 60000);
+    assert.ok(!('pass' in st) && !('sessions' in st));
+    // 先生以外は はずせない・コードを変えられない・消せない
+    assert.equal((await s2.post('/api/class/remove', { id: cls.id, uid: st.uid })).status, 403);
+    assert.equal((await s2.post('/api/class/code', { id: cls.id })).status, 403);
+    assert.equal((await s2.post('/api/class/delete', { id: cls.id })).status, 403);
+    // 先生がはずす
+    assert.equal((await t.post('/api/class/remove', { id: cls.id, uid: st.uid })).json.class.count, 1);
+    assert.equal((await t.post('/api/class/remove', { id: cls.id, uid: st.uid })).status, 404);
+    // 生徒がぬける
+    assert.equal((await s2.post('/api/class/leave', { id: cls.id })).status, 200);
+    assert.equal((await s2.post('/api/class/leave', { id: cls.id })).status, 404);
+    // コードを変えると 前のコードは使えない
+    const old = cls.code;
+    const nc = (await t.post('/api/class/code', { id: cls.id })).json.class.code;
+    assert.notEqual(nc, old);
+    assert.equal((await s2.post('/api/class/join', { code: old })).json.error, 'bad-code');
+    assert.equal((await s2.post('/api/class/join', { code: nc })).status, 200);
+    // クラスを消す
+    assert.equal((await t.post('/api/class/delete', { id: cls.id })).status, 200);
+    assert.equal((await s2.get('/api/class/mine')).json.joined.length, 0);
+  } finally { await stopApp(ctx); }
+});
+
+test('クラス: 60 人まで・参加コードのまちがいは 1 時間 20 回まで', async () => {
+  const ctx = await startApp({ limits: { apiPerMin: 10000, authPer10Min: 10000, signupPerHour: 10000 } });
+  try {
+    const t = new Client(ctx.port);
+    await signup(t);
+    const cls = (await t.post('/api/class/create', { name: 'おおきい クラス', grade: 5 })).json.class;
+    const db = ctx.app._internal.db;
+    for (let i = 0; i < 60; i++) db.classes[cls.id].members['u_' + String(i).padStart(16, '0')] = Date.now();
+    const s = new Client(ctx.port); await signup(s);
+    assert.equal((await s.post('/api/class/join', { code: cls.code })).json.error, 'class-full');
+    const x = new Client(ctx.port); await signup(x);
+    for (let i = 0; i < 20; i++) assert.equal((await x.post('/api/class/join', { code: 'AAAAAAA' + 'BCDEFGHJKLMNPQRSTUVWX'[i] })).status, 404);
+    assert.equal((await x.post('/api/class/join', { code: cls.code })).status, 429);
+  } finally { await stopApp(ctx); }
+});
+
+test('かだい（授業用リンク）: 作成・見る・送信・ダッシュボード', async () => {
+  const ctx = await startApp({ limits: { taskPerMin: 1000 } });
+  try {
+    const t = new Client(ctx.port), s = new Client(ctx.port), other = new Client(ctx.port), guest = new Client(ctx.port);
+    await signup(t, 'たんにん'); await signup(s, 'すもも'); await signup(other, 'よそ');
+    const cls = (await t.post('/api/class/create', { name: '5年1組', grade: 5 })).json.class;
+    await s.post('/api/class/join', { code: cls.code });
+    const base = { cls: cls.id, lang: 'ja', grade: 5, minutes: 3 };
+    assert.equal((await s.post('/api/task/create', { ...base, mode: 'practice' })).status, 403);
+    assert.equal((await t.post('/api/task/create', { ...base, mode: 'nope' })).status, 400);
+    assert.equal((await t.post('/api/task/create', { ...base, mode: 'practice', minutes: 0 })).status, 400);
+    assert.equal((await t.post('/api/task/create', { ...base, mode: 'lesson' })).status, 400);
+    assert.equal((await t.post('/api/task/create', { ...base, mode: 'custom', words: [] })).json.error, 'task-words');
+    assert.equal((await t.post('/api/task/create', { ...base, mode: 'custom', words: Array(101).fill('ねこ') })).json.error, 'task-words');
+    assert.equal((await t.post('/api/task/create', { ...base, mode: 'custom', words: ['漢字だけ'] })).json.error, 'task-words');
+    assert.equal((await t.post('/api/task/create', { ...base, mode: 'custom', words: ['しね'] })).json.error, 'task-words');
+    assert.equal((await t.post('/api/task/create', { ...base, lang: 'en', mode: 'custom', words: ['ねこ'] })).json.error, 'task-words');
+    // 100 こ・長い ことばでも 本文 32KB 以内
+    const many = Array.from({ length: 100 }, (_, i) => ({ t: '学校の かえりみち' + i, k: 'がっこうの かえりみち' + i }));
+    let r = await t.post('/api/task/create', { ...base, mode: 'custom', words: many, title: 'ふくしゅう' });
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    r = await t.post('/api/task/create', { ...base, mode: 'custom', words: ['ネコ', { t: '犬', k: 'いぬ' }], title: 'どうぶつ' });
+    const task = r.json.task;
+    assert.match(task.id, /^[A-HJ-NP-Z2-9]{10}$/);
+    assert.deepEqual(task.words, [{ k: 'ネコ'.toLowerCase() }, { t: '犬', k: 'いぬ' }]);
+    // 見る：ログインなしでも中身は見える（れんしゅうだけ）
+    r = await guest.get('/api/task?id=' + task.id.toLowerCase());
+    assert.equal(r.status, 200); assert.equal(r.json.role, 'guest'); assert.equal(r.json.task.cls.name, '5年1組');
+    assert.ok(!('results' in r.json.task));
+    assert.equal((await other.get('/api/task?id=' + task.id)).json.role, 'other');
+    assert.equal((await s.get('/api/task?id=' + task.id)).json.role, 'member');
+    assert.equal((await t.get('/api/task?id=' + task.id)).json.role, 'teacher');
+    assert.equal((await guest.get('/api/task?id=XXXXXXXXXX')).status, 404);
+    // 送信：メンバーだけ・時間は かだいの長さまで
+    const res = { id: task.id, chars: 80, keys: 160, miss: 8, ms: 180000 };
+    assert.equal((await guest.post('/api/task/submit', res)).status, 401);
+    assert.equal((await other.post('/api/task/submit', res)).json.error, 'not-member');
+    assert.equal((await s.post('/api/task/submit', { ...res, ms: 10 * 60000 })).json.error, 'invalid');
+    r = await s.post('/api/task/submit', res);
+    assert.equal(r.status, 200); assert.equal(r.json.best, true);
+    assert.equal(r.json.score, Math.round(80 * (160 / 168) ** 2));
+    await s.post('/api/task/submit', { ...res, chars: 10, keys: 20 });
+    r = await t.get('/api/class/dashboard?id=' + cls.id);
+    const tk = r.json.tasks.find((x) => x.id === task.id);
+    assert.equal(tk.results.length, 1); assert.equal(tk.results[0].nick, 'すもも'); assert.equal(tk.results[0].tries, 2);
+    assert.equal(tk.results[0].score, Math.round(80 * (160 / 168) ** 2));
+    // けす（先生だけ）
+    assert.equal((await s.post('/api/task/delete', { id: task.id })).status, 403);
+    assert.equal((await t.post('/api/task/delete', { id: task.id })).status, 200);
+    assert.equal((await guest.get('/api/task?id=' + task.id)).status, 404);
+    // 30 こまで
+    for (let i = 0; i < 29; i++) await t.post('/api/task/create', { ...base, mode: 'timeattack' });
+    assert.equal((await t.post('/api/task/create', { ...base, mode: 'daily' })).json.error, 'task-limit');
+  } finally { await stopApp(ctx); }
+});
+
+test('クラス対抗: 3 人以上あそんだクラスだけ・平均・名前と学年だけ', async () => {
+  const ctx = await startApp({ limits: { scorePerMin: 1000 } });
+  try {
+    const ta = (c, chars) => c.post('/api/score', { mode: 'timeattack', grade: 4, lang: 'ja', chars, keys: chars * 2, miss: 0, ms: 60000 });
+    const tA = new Client(ctx.port), tB = new Client(ctx.port);
+    await signup(tA); await signup(tB);
+    const A = (await tA.post('/api/class/create', { name: '4年1組', grade: 4 })).json.class;
+    const B = (await tB.post('/api/class/create', { name: '4年2組', grade: 4 })).json.class;
+    const kids = [];
+    for (let i = 0; i < 6; i++) { const c = new Client(ctx.port); await signup(c, 'こ' + i); await c.post('/api/class/join', { code: (i < 3 ? A : B).code }); kids.push(c); }
+    // A: 3 人（100・200・300 → 平均 200）。上位 3 回の平均: 0 番は 100,100,100,10 → 100
+    for (const n of [100, 100, 100, 10]) await ta(kids[0], n);
+    await ta(kids[1], 200); await ta(kids[2], 300);
+    // B: 2 人しか あそんでいない → のらない
+    await ta(kids[3], 450); await ta(kids[4], 450);
+    let r = await kids[0].get('/api/class/ranking?lang=ja');
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.json.rows, [{ name: '4年1組', grade: 4, score: 200, players: 3 }]);
+    assert.deepEqual(r.json.mine, [{ name: '4年1組', grade: 4, rank: 1, players: 3 }]);
+    await ta(kids[5], 300);
+    r = await new Client(ctx.port).get('/api/class/ranking?lang=ja');
+    assert.deepEqual(r.json.rows.map((x) => x.name), ['4年2組', '4年1組']);
+    assert.equal(r.json.rows[0].score, 400);
+    assert.equal((await new Client(ctx.port).get('/api/class/ranking?lang=en')).json.rows.length, 0);
+    assert.equal((await new Client(ctx.port).get('/api/class/ranking?lang=xx')).status, 400);
+  } finally { await stopApp(ctx); }
+});
+
+test('アカウントを消す: パスワードの確かめ・ランキング・クラス・かだいから消える', async () => {
+  const ctx = await startApp();
+  try {
+    const t = new Client(ctx.port), s = new Client(ctx.port), view = new Client(ctx.port);
+    const tj = await signup(t, 'たんにん', 'ねこねこ1234');
+    const sj = await signup(s, 'きえるこ', 'いぬいぬ5678');
+    const cls = (await t.post('/api/class/create', { name: '6年1組', grade: 6 })).json.class;
+    await s.post('/api/class/join', { code: cls.code });
+    const task = (await t.post('/api/task/create', { cls: cls.id, mode: 'timeattack', lang: 'ja', grade: 6, minutes: 2 })).json.task;
+    await s.post('/api/task/submit', { id: task.id, chars: 50, keys: 100, miss: 1, ms: 60000 });
+    await s.post('/api/score', { mode: 'timeattack', grade: 6, lang: 'ja', chars: 50, keys: 100, miss: 1, ms: 60000 });
+    await s.post('/api/daily', { date: jstDay(), lang: 'ja', band: 3, chars: 50, keys: 100, miss: 1, ms: 60000 });
+    await s.post('/api/save', { save: { hello: 1 }, rev: 0 });
+    await s.post('/api/practice', { mode: 'practice', lang: 'ja', ms: 20000, keys: 50, miss: 2, chars: 25 });
+    // 書き出し
+    let r = await s.get('/api/account/export');
+    assert.equal(r.status, 200);
+    assert.equal(r.json.user.loginId, sj.user.loginId);
+    assert.deepEqual(r.json.save, { hello: 1 });
+    assert.equal(r.json.scores.length, 2); assert.equal(r.json.daily.length, 1); assert.equal(r.json.tasks.length, 1);
+    assert.equal(r.json.classes.joined[0].name, '6年1組');
+    assert.ok(r.json.practice.plays === 1);
+    assert.ok(!JSON.stringify(r.json).includes('"hash"'), 'ハッシュは出さない');
+    assert.equal((await view.get('/api/account/export')).status, 401);
+    assert.equal((await view.get('/api/ranking?mode=timeattack&grade=6&lang=ja')).json.rows.length, 1);
+    // パスワードちがい
+    assert.equal((await s.post('/api/account/delete', { pass: 'ちがうちがう' })).json.error, 'bad-pass');
+    assert.equal((await view.post('/api/account/delete', { pass: 'いぬいぬ5678' })).status, 401);
+    r = await s.post('/api/account/delete', { pass: 'いぬいぬ5678' });
+    assert.equal(r.status, 200);
+    assert.equal((await s.get('/api/me')).json.user, null);
+    // ランキング・おだい・クラス・かだいから消える
+    assert.equal((await view.get('/api/ranking?mode=timeattack&grade=6&lang=ja')).json.rows.length, 0);
+    assert.equal((await view.get('/api/ranking?mode=timeattack&grade=6&lang=ja&period=week')).json.rows.length, 0);
+    assert.equal((await view.get('/api/daily?lang=ja&band=3')).json.rows.length, 0);
+    r = await t.get('/api/class/dashboard?id=' + cls.id);
+    assert.equal(r.json.students.length, 0); assert.equal(r.json.tasks[0].results.length, 0);
+    const db = ctx.app._internal.db;
+    assert.ok(!db.users[sj.user.uid]);
+    assert.ok(!JSON.stringify(db).includes(sj.user.uid), 'uid が どこにも残らない');
+    assert.ok(!fs.existsSync(path.join(ctx.dir, 'saves', sj.user.uid + '.json')), 'セーブのファイルも消える');
+    // 同じ ID でまた作れる・前のパスワードではログインできない
+    assert.equal((await view.post('/api/login', { loginId: sj.user.loginId, pass: 'いぬいぬ5678' })).status, 401);
+    // 先生を消すと クラス・かだいも消える
+    const s2 = new Client(ctx.port); await signup(s2, 'のこるこ');
+    await s2.post('/api/class/join', { code: cls.code });
+    assert.equal((await t.post('/api/account/delete', { pass: 'ねこねこ1234' })).status, 200);
+    assert.equal(Object.keys(db.classes).length, 0); assert.equal(Object.keys(db.tasks).length, 0);
+    assert.equal((await s2.get('/api/class/mine')).json.joined.length, 0);
+    assert.equal((await view.get('/api/task?id=' + task.id)).status, 404);
+    assert.ok(!db.users[tj.user.uid]);
+  } finally { await stopApp(ctx); }
+});
+
+test('ランダム対戦: ことばと学年帯でわける・2 人は待ってから・4 人ですぐ・部屋主はそのまま部屋', async () => {
+  const ctx = await startApp({ limits: { mmWaitMs: 300 } });
+  try {
+    const c = new Client(ctx.port);
+    await signup(c, 'ログインさん');
+    const cookie = Object.entries(c.jar).map(([k, v]) => `${k}=${v}`).join('; ');
+    // ログインしている人の WebSocket（Cookie つき）
+    const wsWithCookie = () => new Promise((resolve) => {
+      const req = http.request({ host: '127.0.0.1', port: ctx.port, path: '/ws', headers: {
+        Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': crypto.randomBytes(16).toString('base64'), Origin: ORIGIN, Cookie: cookie } });
+      req.on('upgrade', () => resolve(true)); req.end();
+    });
+    assert.ok(await wsWithCookie());
+    const p = [];
+    for (let i = 0; i < 6; i++) p.push(await wsConnect(ctx.port));
+    const until = async (ws, k) => { for (;;) { const m = await ws.next(3000); if (m.k === k) return m; } };
+    // おかしな入力
+    p[0].send({ k: 'queue', lang: 'xx', band: 1 });
+    assert.deepEqual(await p[0].next(), { k: 'err', e: 'queue' });
+    // 部屋を開いた接続は並べない
+    p[5].send({ k: 'open', id: 'kp-ROOM99' }); await p[5].next();
+    p[5].send({ k: 'queue', lang: 'ja', band: 2 });
+    assert.deepEqual(await p[5].next(), { k: 'err', e: 'queue' });
+    // 4 人そろうと すぐ（NG のニックネームは「プレイヤー」に）
+    p[0].send({ k: 'queue', lang: 'ja', band: 2, nick: 'しね' });
+    assert.deepEqual(await p[0].next(), { k: 'queued', n: 1 });
+    p[0].send({ k: 'queue', lang: 'ja', band: 2 });   // 2 回目は断る
+    assert.deepEqual(await p[0].next(), { k: 'err', e: 'queue' });
+    p[4].send({ k: 'queue', lang: 'en', band: 2, nick: 'えいご' });   // ちがう ことば
+    for (let i = 1; i < 4; i++) p[i].send({ k: 'queue', lang: 'ja', band: 2, nick: 'さくら' + i });
+    const ms = await Promise.all(p.slice(0, 4).map((w) => until(w, 'match')));
+    assert.equal(ms.filter((m) => m.host).length, 1);
+    assert.ok(ms[0].host, 'いちばん先に並んだ人が部屋主');
+    assert.ok(ms.every((m) => m.room === ms[0].room && m.pin === ms[0].pin && m.n === 4));
+    assert.match(ms[0].room, /^kp-rm[A-Za-z0-9]{12}$/);
+    assert.equal(ms[0].nick, 'プレイヤー'); assert.equal(ms[1].nick, 'さくら1');
+    // ゲストは そのまま部屋主へ つなげる
+    p[1].send({ k: 'open', id: 'kp-G1abc' }); assert.equal((await p[1].next()).k, 'opened');
+    p[1].send({ k: 'connect', to: ms[0].room, cid: 'x1' });
+    assert.equal((await until(p[0], 'conn')).from, 'kp-G1abc');
+    // 1 人だけでは はじまらない。2 人目が来て waitMs たつと はじまる
+    await new Promise((r) => setTimeout(r, 700));
+    p[4].send({ k: 'unqueue' });
+    assert.equal((await until(p[4], 'unqueued')).k, 'unqueued');
+    const q = await wsConnect(ctx.port), q2 = await wsConnect(ctx.port);
+    q.send({ k: 'queue', lang: 'en', band: 3 });
+    assert.deepEqual(await q.next(), { k: 'queued', n: 1 });
+    await assert.rejects(q.next(600), /ws timeout/);   // 1 人だけでは いつまでも はじまらない
+    q2.send({ k: 'queue', lang: 'en', band: 3 });
+    const [m1, m2] = await Promise.all([until(q, 'match'), until(q2, 'match')]);
+    assert.equal(m1.n, 2); assert.ok(m1.host && !m2.host);
+    // 切れたら列から消える
+    const r1 = await wsConnect(ctx.port);
+    r1.send({ k: 'queue', lang: 'ja', band: 4 }); await r1.next();
+    r1.close();
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(ctx.app._internal.mm._queues.size, 0);
+    [...p, q, q2].forEach((w) => w.close());
   } finally { await stopApp(ctx); }
 });

@@ -14,6 +14,7 @@ const crypto = require('crypto');
 const Store = require('./store.js');
 const WA = require('./webauthn.js');
 const { checkNick, hasNg } = require('./ngwords.js');
+const Classroom = require('./classroom.js');
 
 const DAY = 86400000;
 const SESSION_MS = 30 * DAY;
@@ -21,7 +22,7 @@ const MAX_SESSIONS = 10;
 const MAX_PASSKEYS = 10;
 const CHALLENGE_MS = 5 * 60000;
 const BODY_MAX = 16 * 1024;
-const SAVE_MAX = 256 * 1024;
+const SAVE_MAX = 1024 * 1024;
 const SAVE_BODY_MAX = SAVE_MAX + 16 * 1024;
 const SCRYPT = { N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
 const RECOVERY_ABC = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';   // 見まちがえやすい 0 O 1 I は使わない
@@ -58,6 +59,7 @@ const MESSAGES = {
   'passkey-used': 'その パスキーは もう とうろく されているよ',
   'not-found': 'みつからないよ',
   server: 'サーバーで こまったことが おきたよ。すこし まってね',
+  ...Classroom.MESSAGES,
 };
 
 /* ---------- 頻度制限（メモリだけ・固定窓） ---------- */
@@ -487,6 +489,7 @@ function createApp(opts = {}) {
     };
     best = put(all, 'all');
     put(week, 'week');
+    if (mode === 'timeattack') classroom.noteTimeAttack(u, lang, score);
     store.save();
     const rows = sorted('all', key);
     const i = rows.findIndex((r) => r.uid === u.uid);
@@ -504,6 +507,12 @@ function createApp(opts = {}) {
       rows: rows.slice(0, RANK_ROWS).map((r) => { const ru = db.users[r.uid]; return { nick: ru.nick, grade: ru.grade, score: r.score, cpm: r.cpm, acc: r.acc, at: r.at }; }),
       me,
     };
+  });
+
+  /* 毎日のおだい・れんしゅうの記録・クラス・かだい・クラス対抗・アカウント削除（classroom.js） */
+  const classroom = Classroom.install({
+    on, HttpError, db, store, lim, L, needUser, sessionOf, pub, rankCache, jstWeekId, MODE_RE,
+    users: { byLogin, bySession, byCred }, checkSecret, normPass, clearSid,
   });
 
   /* ---------- HTTP ---------- */
@@ -562,10 +571,12 @@ function createApp(opts = {}) {
   const ids = new Map();   // id -> Conn
   const conns = new Set();
   const ipConns = new Map();
+  // ランダム対戦のマッチング。ログイン中ならアカウントのニックネーム（NG 語は登録時に確かめ済み）を使う
+  const mm = classroom.matchmaker({ ids, nickOf: (c) => (c.uid && db.users[c.uid] ? db.users[c.uid].nick : '') });
 
   class Conn {
-    constructor(sock, ip) {
-      this.sock = sock; this.ip = ip; this.buf = Buffer.alloc(0);
+    constructor(sock, ip, uid) {
+      this.sock = sock; this.ip = ip; this.uid = uid || null; this.buf = Buffer.alloc(0);
       this.id = null; this.vc = new Map();   // cid -> 相手 Conn
       this.win = Date.now(); this.n = 0; this.strikes = 0; this.seen = Date.now();
       conns.add(this);
@@ -622,6 +633,7 @@ function createApp(opts = {}) {
           if (typeof id !== 'string' || !/^kp-[A-Za-z0-9_-]{3,37}$/.test(id)) return this.send({ k: 'err', e: 'bad-id' });
           if (this.id === id) return this.send({ k: 'opened', id });
           if (this.id || ids.has(id)) return this.send({ k: 'err', e: 'unavailable-id' });
+          mm.remove(this);   // 部屋に入るなら 待ち行列から抜ける
           this.id = id; ids.set(id, this);
           return this.send({ k: 'opened', id });
         }
@@ -640,6 +652,9 @@ function createApp(opts = {}) {
           if (peer) peer.send({ k: 'data', cid: m.cid, d: m.d });
           return;
         }
+        case 'queue':
+        case 'unqueue':
+          return mm.onMessage(this, m);
         case 'close': {
           if (!cidOk) return;
           const peer = this.vc.get(m.cid);
@@ -653,6 +668,7 @@ function createApp(opts = {}) {
     }
     onClose() {
       if (!conns.delete(this)) return;
+      mm.remove(this);
       const n = (ipConns.get(this.ip) || 1) - 1;
       if (n > 0) ipConns.set(this.ip, n); else ipConns.delete(this.ip);
       if (this.id && ids.get(this.id) === this) ids.delete(this.id);
@@ -677,7 +693,8 @@ function createApp(opts = {}) {
     const accept = crypto.createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
     sock.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + accept + '\r\n\r\n');
     sock.setNoDelay(true);
-    new Conn(sock, ip);
+    const ses = sessionOf(req);
+    new Conn(sock, ip, ses ? ses.u.uid : null);
   });
 
   /* ---------- 片づけ ---------- */
@@ -692,11 +709,11 @@ function createApp(opts = {}) {
     }
   }, 25000);
   sweeper.unref();
-  server.on('close', () => { clearInterval(sweeper); store.flush(); });
+  server.on('close', () => { clearInterval(sweeper); mm.stop(); store.flush(); });
 
   function closeAll() { for (const c of conns) c.sock.destroy(); }
 
-  return { server, store, closeAll, _internal: { lim, db, ids } };
+  return { server, store, closeAll, _internal: { lim, db, ids, mm } };
 }
 
 module.exports = { createApp, jstWeekId, MESSAGES };

@@ -1,9 +1,20 @@
 {
   "name": "タイピングゲーム",
   "short_name": "タイピング",
-  "start_url": "./#/menu",
+  "description": "小学生から大人まで。学年に合わせたことばで、ローマ字タイピングと英語タイピングを練習できるゲーム。",
+  "lang": "ja",
+  "dir": "ltr",
+  "start_url": "../",
+  "scope": "../",
   "display": "standalone",
+  "orientation": "any",
   "background_color": "#FFF6E6",
   "theme_color": "#FF6B3D",
-  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+  "categories": ["education", "games", "kids"],
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
 }

@@ -7,6 +7,7 @@ import { createPasskey, loginPasskey, passkeySupported, conditionalSupported, pa
 import { applyUserToProfile, syncNow, syncStatus, onSync } from '../sync.js';
 import { screenHead, segmented, button, toast, dialog } from '../ui.js';
 import { icon, mascot } from '../mascot.js';
+import { myPagePanels } from '../mypage.js';
 
 function field(label, input, hint = '') {
   return h('label.field', h('span.field-label', label), input, hint ? h('span.field-hint', hint) : null);
@@ -371,6 +372,7 @@ export default async function account(params) {
       h('div.panel', h('h2.panel-title', icon('passkey', 20), t('パスキー', 'パスキー')), pkList, pkErr, passkeySupported() ? h('div.row', add) : null),
       h('div.panel', h('h2.panel-title', icon('wifi', 20), t('きろくの どうき', '記録の同期')), syncLine,
         h('div.row', button(t('いま どうきする', '今すぐ同期'), { kind: 'ghost', onclick: () => syncNow() }))),
+      ...myPagePanels(u, { onDeleted: () => render('login') }),   // クラス・データ・アカウントを けす（mypage.js）
       h('div.row.row-end', button(t('ログアウト', 'ログアウト'), {
         kind: 'danger', attrs: { id: 'logout' }, onclick: async () => {
           try { await post('logout'); } catch { /* オフラインでも端末は抜ける */ }

@@ -2,6 +2,9 @@
 import { update, get } from './store.js';
 import { todayKey } from './dom.js';
 import { t } from './text.js';
+import { trackRun } from './progress.js';
+import { grantTitles } from './titles.js';
+import { newlyUnlocked, stageFor } from './looks.js';
 
 // 1分あたりの正打鍵（cpm）で決まるランク（名前はオリジナル）
 export const RANKS = [
@@ -90,6 +93,12 @@ export function record(r) {
     if (s.stamps.length >= 7) give('stamp7');
     if (s.stamps.length >= 30) give('stamp30');
     if (st.keys >= 10000) give('keys10k');
+    // れんしゅうカレンダー・せいちょうグラフ・しょうごう・きせかえ（progress.js / titles.js / looks.js）
+    const before = Math.max(0, st.keys - (r.keys || 0));
+    trackRun(s, r);
+    out.newTitles = grantTitles(s);
+    out.newItems = newlyUnlocked(before, st.keys).map(x => x.id);
+    out.stageUp = stageFor(st.keys) > stageFor(before) ? stageFor(st.keys) : 0;
   });
   return out;
 }

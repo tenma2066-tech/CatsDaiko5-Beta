@@ -10,6 +10,9 @@ import { go } from '../router.js';
 import { sfx } from '../audio.js';
 import { confetti } from '../fx.js';
 import { post, currentUser } from '../api.js';
+import { afterResult } from '../school.js';
+import { keepy, itemById, STAGES } from '../looks.js';
+import { titleById, titleName } from '../titles.js';
 
 function medal(rank) {
   const el = svg(`<svg class="medal" viewBox="0 0 120 120" aria-hidden="true">
@@ -66,9 +69,14 @@ export default function result(_params, r) {
   const worst = Object.entries(r.missMap || {}).sort((a, b) => b[1] - a[1]).slice(0, 3);
 
   const rankLine = h('p.res-net.muted.small');
+  const schoolLine = h('div.res-school', { 'aria-live': 'polite' });   // おだい・かだいの送信（school.js）
   const newBadges = out.newBadges.map(id => BADGES.find(b => b.id === id)).filter(Boolean);
 
-  const m = mascot({ avatar: s.profile.avatar, face: good ? 'happy' : 'wink', size: 110 });
+  const m = keepy({ me: true, face: good ? 'happy' : 'wink', size: 110 });
+  // しょうごう・きせかえアイテム・そだち（titles.js / looks.js）
+  const newTitles = (out.newTitles || []).map(titleById).filter(Boolean);
+  const newItems = (out.newItems || []).map(itemById).filter(Boolean);
+  const grown = out.stageUp ? STAGES[out.stageUp - 1] : null;
   m.classList.add('mascot-jump');
 
   const el = h('section.result',
@@ -79,6 +87,7 @@ export default function result(_params, r) {
         h('p.res-score', h('span.res-score-l', t('スコア', 'スコア')), scoreEl),
         bestLine,
         rankLine,
+        schoolLine,
       ),
       h('div.res-m', m),
     ),
@@ -95,7 +104,10 @@ export default function result(_params, r) {
         h('h2.panel-title', icon('star', 20), t('もらったもの', '獲得したもの')),
         out.stamp ? h('div.get-item', h('span.get-ic.stamp-ic', icon('heart', 22)), h('span', t('きょうの スタンプ', '今日のスタンプ'))) : null,
         ...newBadges.map(b => h('div.get-item', h('span.get-ic', icon(b.icon, 22)), h('span', t(b.kana, b.normal)), h('span.tag-new', 'NEW'))),
-        (!out.stamp && !newBadges.length) ? h('p.muted.small', t('あそぶと スタンプや バッジが もらえるよ', 'スタンプやバッジを集めよう')) : null,
+        ...newTitles.map(x => h('div.get-item', h('span.get-ic', icon('medal', 22)), h('span', t('しょうごう「', '称号「') + titleName(x) + '」'), h('span.tag-new', 'NEW'))),
+        grown ? h('div.get-item', h('span.get-ic', icon('leaf', 22)), h('span', t(`キーピーが「${grown.kana}」に そだった！`, `キーピーが「${grown.normal}」に成長！`))) : null,
+        newItems.length ? h('a.get-item.get-link', { href: '#/dressup' }, h('span.get-ic', icon('star', 22)), h('span', t('きせかえ ', '着せ替え ') + newItems.map(x => t(x.kana, x.normal)).join('・')), h('span.tag-new', 'NEW')) : null,
+        (!out.stamp && !newBadges.length && !newTitles.length && !newItems.length) ? h('p.muted.small', t('あそぶと スタンプや バッジが もらえるよ', 'スタンプやバッジを集めよう')) : null,
         h('a.sublink.small', { href: '#/collection' }, t('コレクションを みる', 'コレクションを見る')),
       ),
     ),
@@ -136,7 +148,12 @@ export default function result(_params, r) {
       countUp(scoreEl, r.score);
       if (out.best) { setTimeout(() => { sfx.best(); confetti(70); }, 500); }
       newBadges.forEach((b, i) => setTimeout(() => { sfx.stamp(); toast(t('バッジ ゲット！ ', 'バッジ獲得！ ') + t(b.kana, b.normal), 'good'); }, 900 + i * 700));
+      const t0 = 900 + newBadges.length * 700;
+      newTitles.forEach((x, i) => setTimeout(() => { sfx.stamp(); toast(t('しょうごう ゲット！ ', '称号獲得！ ') + titleName(x), 'good'); }, t0 + i * 700));
+      if (grown) setTimeout(() => toast(t(`キーピーが「${grown.kana}」に そだったよ！`, `キーピーが「${grown.normal}」に成長しました！`), 'good'), t0 + newTitles.length * 700);
+      if (newItems.length) setTimeout(() => toast(t('あたらしい きせかえが ふえたよ！', '新しい着せ替えアイテム！'), 'good'), t0 + (newTitles.length + (grown ? 1 : 0)) * 700);
       send();
+      afterResult(r, schoolLine);
     },
     onKey(e) {
       if (e.repeat || performance.now() - shownAt < 700) { if (e.key.length === 1 || e.key === 'Enter') e.preventDefault(); return; }

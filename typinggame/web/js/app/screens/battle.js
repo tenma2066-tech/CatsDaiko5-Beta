@@ -8,11 +8,15 @@ import { createBoard } from '../board.js';
 import { pool, maxLenForGrade } from '../words.js';
 import { screenHead, button, segmented, toggle, toast, keyboardNotice, likelyNoKeyboard } from '../ui.js';
 import { mascot, icon } from '../mascot.js';
+import { keepy, encodeLook, savedLook } from '../looks.js';
 import { sfx } from '../audio.js';
 import { burst, confetti } from '../fx.js';
 import { record } from '../ranks.js';
 import { countdown, createImeHint, swallow, watchBlur } from '../gamekit.js';
 import { currentUser } from '../api.js';
+import { Relay } from '../relay.js';
+import { gradeBand, bandLabel } from '../daily.js';
+import { reportPractice } from '../school.js';
 
 const WHY = {
   pin: ['へやの ばんごうが ちがうみたい', '部屋番号が違うようです'],
@@ -30,9 +34,10 @@ const why = (k) => { const x = WHY[k] || ['つながらなかったよ', '接続
 
 export default function battle() {
   const s = get();
-  const me = { name: s.profile.name || currentUser()?.nick || 'プレイヤー', grade: s.profile.grade, av: s.profile.avatar };
+  const me = { name: s.profile.name || currentUser()?.nick || 'プレイヤー', grade: s.profile.grade, av: s.profile.avatar, lk: encodeLook(savedLook(s)) };
   const el = h('section.battle');
   let room = null, offs = [], view = 'home', race = null, cpuLevel = 2, cpuCount = 2;
+  let mmRelay = null, autoTimer = 0;   // ランダム対戦の待ち行列・自動スタート
 
   const unwatch = watchBlur(() => { /* 対戦は止めない（みんなの時間は進む） */ });
 
@@ -106,6 +111,11 @@ export default function battle() {
     put(el, 
       screenHead(t('たいせん', '対戦'), { sub: t('おなじ ことばを はやく うてたら かち！ チャットは なしで スタンプで おうえん', '同じ言葉を速く打てたら勝ち。チャットなし・スタンプで応援') }),
       likelyNoKeyboard() ? keyboardNotice() : null,
+      h('div.panel.stack.random-panel',
+        h('h2.panel-title', icon('globe', 22), t('ランダムたいせん', 'ランダム対戦')),
+        h('p.muted.small', t(`おなじ くらいの がくねん（${bandLabel(gradeBand(me.grade))}）の だれかと 2〜4にんで たいせん。なまえと スタンプだけ だよ`, `同じくらいの学年（${bandLabel(gradeBand(me.grade))}）の誰かと2〜4人で対戦。表示は名前とスタンプだけです`)),
+        h('div.row', button(t('ランダムたいせん', 'ランダム対戦'), { kind: 'primary', size: 'lg', icon: 'globe', attrs: { id: 'random-go' }, onclick: () => startRandom() })),
+      ),
       h('div.battle-grid',
         h('div.panel.stack',
           h('h2.panel-title', icon('flag', 22), t('ともだちと', '友だちと')),
@@ -143,13 +153,17 @@ export default function battle() {
     const meId = r.isHost ? 'h' : r.you;
     const mine = ps.find(p => p.id === meId);
     const list = h('ul.players', ps.map(p => h('li.player', { dataset: { pid: p.id } },
-      mascot({ avatar: p.av, face: p.ready ? 'happy' : 'idle', size: 40 }),
+      keepy({ avatar: p.av, look: p.lk, face: p.ready ? 'happy' : 'idle', size: 40 }),
       h('span.grow', p.name, p.id === meId ? t('（じぶん）', '（自分）') : '', p.host ? h('span.chip', { style: { marginLeft: '6px' } }, t('へやぬし', '部屋主')) : null),
       h('span.chip', gradeLabel(p.grade)),
       p.ready ? h('span.ready', icon('check', 16), t('OK', 'OK')) : h('span.notready', t('じゅんびちゅう', '準備中')),
     )));
     const controls = [];
-    if (r.isHost) {
+    if (r.random) {
+      controls.push(h('p.muted.small#random-note', r.isHost && r.players.length < 2
+        ? t('あいてを まっているよ…', '相手を待っています…')
+        : t('みんな そろったら じどうで はじまるよ', '全員そろうと自動で始まります')));
+    } else if (r.isHost) {
       controls.push(
         h('div.set-row', h('span.set-label', t('ことばの かず', '単語数')),
           segmented('n', [{ id: '5', label: '5' }, { id: '8', label: '8' }, { id: '12', label: '12' }], String(r.cfg.n), v => r.setCfg({ ...r.cfg, n: Number(v) }))),
@@ -172,8 +186,8 @@ export default function battle() {
       h('div.battle-grid',
         h('div.panel.stack',
           h('h2.panel-title', icon('key', 20), t('へやの ばんごう', '部屋番号')),
-          h('p.room-code#room-code', { 'aria-live': 'polite' }, r.isHost ? r.code : '・・・'),
-          r.isHost ? h('p.muted.small', t('この ばんごうを ともだちに おしえてね', 'この番号を友だちに伝えてください')) : h('p.muted.small', t('はいれたよ！', '入室しました')),
+          h('p.room-code#room-code', { 'aria-live': 'polite' }, r.random ? t('ランダム', 'ランダム') : r.isHost ? r.code : '・・・'),
+          r.random ? null : r.isHost ? h('p.muted.small', t('この ばんごうを ともだちに おしえてね', 'この番号を友だちに伝えてください')) : h('p.muted.small', t('はいれたよ！', '入室しました')),
           ...controls,
         ),
         h('div.panel.stack',
@@ -188,7 +202,7 @@ export default function battle() {
 
   function emoteBar() {
     return h('div.emotes', { role: 'group', 'aria-label': t('スタンプ', 'スタンプ') }, EMOTES.map((e, i) =>
-      h('button.emote-btn.emote-txt', { type: 'button', 'aria-label': e.text, title: e.text, onclick: () => room?.emote(i) }, mascot({ avatar: get().profile.avatar, face: e.face, size: 26 }), h('span', e.text))));
+      h('button.emote-btn.emote-txt', { type: 'button', 'aria-label': e.text, title: e.text, onclick: () => room?.emote(i) }, keepy({ me: true, face: e.face, size: 26 }), h('span', e.text))));
   }
 
   function showEmote({ id, s: idx }) {
@@ -219,7 +233,7 @@ export default function battle() {
     const pos = new Map();
     const laneEls = r.players.map(p => {
       const fill = h('div.lane-fill');
-      const av = h('span.lane-av', mascot({ avatar: p.av, face: 'idle', size: 34 }));
+      const av = h('span.lane-av', keepy({ avatar: p.av, look: p.lk, face: 'idle', size: 34 }));
       const pct = h('span.lane-pct.num', '0%');
       const ln = h('div.lane' + (p.id === meId ? '.is-me' : ''), { dataset: { pid: p.id } },
         h('span.lane-name', p.name), h('div.lane-track', fill, av), pct);
@@ -256,7 +270,7 @@ export default function battle() {
         setLane(meId, 1, 1);
         status.textContent = t('ゴール！ みんなを まっているよ…', 'ゴール！ 他の人を待っています…');
         sfx.finish();
-        race.res = res;
+        if (race) race.res = res; // 結果が先に届いて race が片付いていることがある
       },
     });
     function report() {
@@ -291,6 +305,7 @@ export default function battle() {
     const place = mine?.place || 0;
     if (race?.res) {
       record({ ...race.res, mode: 'battle', lang: get().profile.lang, grade: get().profile.grade, ranked: false, place });
+      reportPractice({ ...race.res, mode: 'battle', lang: get().profile.lang });
     }
     race = null;
     if (place === 1) { sfx.best(); confetti(80); } else sfx.finish();
@@ -302,12 +317,13 @@ export default function battle() {
         const p = r.players.find(y => y.id === x.id) || { name: '?', av: 0, grade: 1 };
         return h('div.podium-row' + (x.id === meId ? '.is-me' : ''),
           h('span.podium-place', String(x.place)),
-          mascot({ avatar: p.av, face: x.place === 1 ? 'happy' : 'idle', size: 44 }),
+          keepy({ avatar: p.av, look: p.lk, face: x.place === 1 ? 'happy' : 'idle', size: 44 }),
           h('span.grow', h('strong', p.name), ' ', h('span.chip', gradeLabel(p.grade))),
           h('span.small.muted.num', x.ms ? `${fmtTime(x.ms)} ・ ${fmtPct(x.acc)} ・ ${x.cpm}/${t('ぷん', '分')}` : t('ゴール ならず', '未完走')));
       }))),
       h('div.res-actions',
-        r.isHost ? button(r.online ? t('もういちど（ロビーへ）', 'もう一度（ロビーへ）') : t('もういちど', 'もう一度'), {
+        r.random ? button(t('もういちど さがす', 'もう一度さがす'), { kind: 'primary', size: 'lg', icon: 'globe', attrs: { id: 'again-random' }, onclick: () => { leave(); startRandom(); } })
+        : r.isHost ? button(r.online ? t('もういちど（ロビーへ）', 'もう一度（ロビーへ）') : t('もういちど', 'もう一度'), {
           kind: 'primary', size: 'lg', icon: 'play', attrs: { id: 'again' },
           onclick: async () => { r.backToLobby(); if (r.online) renderLobby(); else await r.start(); },
         }) : h('p.muted', t('へやぬしが もういちどを おすと ロビーに もどるよ', '部屋主の操作を待っています')),
@@ -319,8 +335,69 @@ export default function battle() {
 
   function leave() {
     offs.forEach(f => f()); offs = [];
+    stopRandom();
     room?.leave(); room = null; race = null;
     renderHome();
+  }
+
+  /* ---------- ランダム対戦（サーバーの待ち行列 → 組めたら 部屋主は そのまま部屋・ほかは 入る） ---------- */
+  function stopRandom() {
+    clearInterval(autoTimer); autoTimer = 0;
+    if (mmRelay) { try { mmRelay.unqueue(); } catch { /* noop */ } if (!room || room.relay !== mmRelay) mmRelay.close(); mmRelay = null; }
+  }
+  async function startRandom() {
+    view = 'random';
+    const lang = get().profile.lang;
+    const band = gradeBand(me.grade);
+    const count = h('p.small.muted#random-count', { 'aria-live': 'polite' }, t('さがしているよ…', '探しています…'));
+    put(el,
+      screenHead(t('ランダムたいせん', 'ランダム対戦'), { back: null }),
+      h('div.panel.random-wait',
+        mascot({ avatar: get().profile.avatar, face: 'wow', size: 72 }),
+        h('h2.panel-title', t('あいてを さがしているよ', '対戦相手を探しています')),
+        h('div.random-dots', { 'aria-hidden': 'true' }, h('span'), h('span'), h('span')),
+        h('p.small', (lang === 'en' ? t('えいご', '英語') : t('にほんご', '日本語')) + ' ・ ' + bandLabel(band)),
+        count,
+        button(t('やめる', 'やめる'), { kind: 'ghost', attrs: { id: 'random-cancel' }, onclick: () => { stopRandom(); renderHome(); } }),
+      ),
+    );
+    const relay = new Relay();
+    mmRelay = relay;
+    try { await relay.connect(); } catch { if (mmRelay === relay) { mmRelay = null; toast(why('down'), 'bad'); renderHome(); } return; }
+    if (mmRelay !== relay) { relay.close(); return; }
+    relay.onDown = () => { if (mmRelay === relay) { mmRelay = null; toast(why('down'), 'bad'); renderHome(); } };
+    relay.onQueue = async (m) => {
+      if (mmRelay !== relay) return;
+      if (m.k === 'queued') count.textContent = t(`いま ${m.n}にん まっているよ`, `いま ${m.n}人が待っています`);
+      else if (m.k === 'err') { mmRelay = null; relay.close(); toast(why(''), 'bad'); renderHome(); }
+      else if (m.k === 'match') {
+        relay.onQueue = null;
+        mmRelay = null;
+        if (m.host) {
+          const r = new HostRoom({ me, makeWords });
+          bind(r); r.adopt(relay, m);
+          renderLobby();
+          autoStart(r);
+        } else {
+          const r = new GuestRoom({ me });
+          bind(r);
+          try { await r.joinRandom(relay, m); r.setReady(true); renderLobby(); }
+          catch (x) { toast(why(x.message === 'ws' ? 'down' : x.message), 'bad'); r.leave(); room = null; renderHome(); }
+        }
+      }
+    };
+    relay.queue({ lang, band, nick: me.name });
+  }
+  /** 部屋主：組まれた人数がそろうか 12 秒たったら（2 人以上・全員準備OK）はじめる。20 秒たっても 1 人なら やめる */
+  function autoStart(r) {
+    const t0 = Date.now();
+    clearInterval(autoTimer);
+    autoTimer = setInterval(() => {
+      if (room !== r || r.phase !== 'lobby') { clearInterval(autoTimer); autoTimer = 0; return; }
+      const n = r.players.length, ready = n >= 2 && r.players.every(p => p.ready);
+      if (ready && (n >= (r.expect || 2) || Date.now() - t0 > 12000)) { clearInterval(autoTimer); autoTimer = 0; r.start(); }
+      else if (n < 2 && Date.now() - t0 > 20000) { clearInterval(autoTimer); autoTimer = 0; toast(t('あいてが こなかったよ。もういちど さがしてね', '相手が来ませんでした。もう一度探してください'), 'bad'); leave(); }
+    }, 300);
   }
 
   renderHome();
@@ -329,6 +406,6 @@ export default function battle() {
     onKey(e) {
       if (view === 'race' && race) race.onKey(e);
     },
-    destroy() { unwatch(); offs.forEach(f => f()); room?.leave(); },
+    destroy() { unwatch(); offs.forEach(f => f()); stopRandom(); room?.leave(); },
   };
 }

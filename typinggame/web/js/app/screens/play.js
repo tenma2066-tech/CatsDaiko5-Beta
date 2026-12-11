@@ -14,6 +14,10 @@ import { countdown, createImeHint, createPause, stat, watchBlur, swallow } from 
 import { currentKind } from './menu.js';
 import { weakKeys } from '../ranks.js';
 import { keyboardNotice, likelyNoKeyboard } from '../ui.js';
+import { extSource } from '../playsrc.js';
+import { listPool } from '../mywords.js';
+import { keepy } from '../looks.js';
+import { readAloudButton } from './listen.js';
 
 const TA_MS = 60000;
 const PRACTICE_N = 10;
@@ -42,15 +46,22 @@ async function weakItems(lang, grade, kind) {
 
 export default async function play(params) {
   const s = get();
-  const mode = ['practice', 'timeattack', 'weak', 'lesson'].includes(params.mode) ? params.mode : 'practice';
+  // 毎日のおだい・授業用リンクのかだい（playsrc.js）は 出題・時間・結果を外から決める
+  const ext = await extSource(params, s);
+  if (ext && ext.redirect) return ext;
+  const mode = ext ? ext.mode : ['practice', 'timeattack', 'weak', 'lesson'].includes(params.mode) ? params.mode : 'practice';
   const grade = s.profile.grade;
-  let lang = s.profile.lang;
+  let lang = ext ? ext.lang : s.profile.lang;
   const kind = currentKind(lang, grade);
-  const timed = mode === 'timeattack';
+  const LIMIT = ext?.limitMs || TA_MS;
+  const timed = mode === 'timeattack' || !!ext?.limitMs;
+  const fmtLeft = (ms) => { const sec = Math.ceil(ms / 1000); return LIMIT > 60000 ? `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}` : String(sec); };
 
   /* ---- 出題を用意 ---- */
   let items = [], title = modeName(mode), lesson = null, weakInfo = [];
-  if (mode === 'lesson') {
+  if (ext) {
+    items = ext.items; title = ext.title;
+  } else if (mode === 'lesson') {
     const all = await lessons();
     lesson = all.find(x => x.id === params.id);
     if (!lesson) return { redirect: { name: 'lessons' } };
@@ -58,6 +69,12 @@ export default async function play(params) {
     const raw = lesson.items.map(x => typeof x === 'string' ? x : (x.k || x.t || ''));
     items = raw.filter(Boolean).map(x => ({ t: x, k: x }));
     lang = lesson.mode === 'en' || (lesson.mode !== 'ja' && items.every(x => /^[\x20-\x7e]+$/.test(x.k))) ? 'en' : 'ja';
+  } else if (params.list && mode !== 'weak') {
+    // じぶんの もんだい・ローマ字ひょうの行（mywords.js）
+    const L = await listPool(params.list);
+    if (!L) return { redirect: { name: 'menu' } };
+    lang = L.lang; title = L.name;
+    items = pick(L.items, timed ? 200 : Math.min(20, L.items.length));
   } else if (mode === 'weak') {
     const r = await weakItems(lang, grade, kind);
     items = r.items; weakInfo = r.weak;
@@ -78,21 +95,23 @@ export default async function play(params) {
   /* ---- 画面 ---- */
   const board = createBoard({ lang, keyboard: true, hands: mode !== 'timeattack' });
   const ime = createImeHint();
-  const face = mascot({ avatar: s.profile.avatar, face: 'idle', size: 56 });
+  const face = keepy({ me: true, face: 'idle', size: 56 });
   const faceBox = h('div.hud-mascot', face);
-  const setFace = (f) => { const m = mascot({ avatar: get().profile.avatar, face: f, size: 56 }); faceBox.replaceChildren(m); };
+  const setFace = (f) => { const m = keepy({ me: true, face: f, size: 56 }); faceBox.replaceChildren(m); };
 
   const stScore = stat(t('スコア', 'スコア'), '0');
   const stCombo = stat(t('コンボ', 'コンボ'), '0', 'hud-combo');
   const stAcc = stat(t('せいかく', '正確さ'), '100%');
-  const stProg = stat(timed ? t('のこり', '残り') : t('すすみ', '進み'), timed ? '60' : `0/${total}`, 'hud-main');
+  const stProg = stat(timed ? t('のこり', '残り') : t('すすみ', '進み'), timed ? fmtLeft(LIMIT) : `0/${total}`, 'hud-main');
   const bar = h('div.hud-bar', h('div.hud-bar-fill'));
   const barFill = bar.firstChild;
 
   const pauseBtn = h('button.btn-icon.hud-pause', { type: 'button', 'aria-label': t('いちじ ていし', '一時停止'), onclick: () => doPause() }, icon('pause'));
+  const readAloud = readAloudButton(lang); // 英語の「よみあげ」（listen.js）
   const hud = h('div.hud',
     h('div.hud-left', faceBox, h('div.hud-title', h('span.hud-mode', title), h('span.hud-kind', lang === 'en' ? t('えいご', '英語') : t('にほんご', '日本語')))),
     h('div.hud-stats', stProg.el, stScore.el, stCombo.el, stAcc.el),
+    lang === 'en' ? readAloud.el : null,
     pauseBtn,
   );
   const startHint = h('p.start-hint', h('span.kbd', 'Space'), ' ', t('か さいしょの もじを うつと はじまるよ', 'または最初の文字を打つとスタート'));
@@ -114,7 +133,7 @@ export default async function play(params) {
   let started = false, finished = false, raf = 0;
   const session = new Session({
     lang, next,
-    onChange: (x) => { board.render(x); paintStats(); },
+    onChange: (x) => { board.render(x); paintStats(); readAloud.item(x.item); },
     onKey: (ok, ch, x) => {
       board.flash(ch, ok);
       if (ok) {
@@ -149,11 +168,11 @@ export default async function play(params) {
   function tick() {
     if (finished) return;
     if (timed && started) {
-      const left = Math.max(0, TA_MS - session.elapsed());
-      stProg.set(String(Math.ceil(left / 1000)));
-      barFill.style.transform = `scaleX(${left / TA_MS})`;
+      const left = Math.max(0, LIMIT - session.elapsed());
+      stProg.set(fmtLeft(left));
+      barFill.style.transform = `scaleX(${left / LIMIT})`;
       stProg.el.classList.toggle('is-low', left < 10000);
-      if (left <= 0) { session.endMs = TA_MS; session.end(); return; }
+      if (left <= 0) { session.endMs = LIMIT; session.end(); return; }
     }
     raf = requestAnimationFrame(tick);
   }
@@ -179,14 +198,15 @@ export default async function play(params) {
     cancelAnimationFrame(raf);
     sfx.finish();
     const r = session.result();
-    if (timed) r.ms = TA_MS;
+    if (timed) r.ms = LIMIT;
     let stars = 0;
     if (lesson) stars = r.acc >= 0.95 ? 3 : r.acc >= 0.85 ? 2 : 1;
     go('result', {}, {
       ...r, mode, lang, grade, kind,
-      ranked: timed, title,
+      ranked: timed && !params.list && !ext, title, list: params.list || undefined,
       lessonId: lesson?.id, stars,
-      retry: { name: 'play', params: { mode, id: lesson?.id } },
+      retry: ext ? ext.retry : { name: 'play', params: { mode, id: lesson?.id, list: params.list } },
+      ...(ext ? ext.decorate(r) : {}),
     });
   }
 
@@ -201,6 +221,7 @@ export default async function play(params) {
   const unwatch = watchBlur(doPause);
 
   board.render(session);
+  readAloud.item(session.item);
   paintStats();
   if (!timed) { started = true; startHint.remove(); stage.classList.add('is-live'); tick(); }
 
@@ -226,7 +247,7 @@ export default async function play(params) {
       if (session.handle(e)) { e.preventDefault(); ime.hide(); }
       else swallow(e);
     },
-    destroy() { finished = true; cancelAnimationFrame(raf); unwatch(); },
+    destroy() { finished = true; cancelAnimationFrame(raf); unwatch(); readAloud.stop(); },
   };
 }
 

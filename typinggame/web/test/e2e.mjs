@@ -35,7 +35,7 @@ async function loadPlaywright() {
 }
 
 /* ---------- 配信と中継 ---------- */
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json', '.png': 'image/png' };
 function startWeb(apiPort, { tls = null, port = 0 } = {}) {
   const handler = (req, res) => {
     const u = new URL(req.url, 'http://x');
@@ -50,8 +50,10 @@ function startWeb(apiPort, { tls = null, port = 0 } = {}) {
     let f = path.join(WEB, decodeURIComponent(u.pathname));
     if (!f.startsWith(WEB)) { res.writeHead(403); return res.end(); }
     if (u.pathname.endsWith('/')) f = path.join(f, 'index.html');
-    fs.readFile(f, (e, d) => {
+    fs.readFile(f, async (e, d) => {
       if (e) { res.writeHead(404); return res.end(); }
+      // 本番のデプロイと同じく、sw.js にはいまのファイル一覧を入れて配る
+      if (u.pathname === '/sw.js') d = (await import('./sw-files.mjs')).swWithFiles(d.toString('utf8'));
       res.writeHead(200, { 'Content-Type': TYPES[path.extname(f)] || 'application/octet-stream', 'Cache-Control': 'no-store' });
       res.end(d);
     });
@@ -359,6 +361,15 @@ try {
     }
   });
 
+  /* ---------- 機能ごとの追加テスト（test/e2e/*.mjs。default export に道具を渡す） ---------- */
+  const EXTRA = path.join(HERE, 'e2e');
+  if (fs.existsSync(EXTRA)) {
+    for (const f of fs.readdirSync(EXTRA).filter(x => x.endsWith('.mjs')).sort()) {
+      const mod = await import(pathToFileURL(path.join(EXTRA, f)).href);
+      await mod.default({ test, assert, fresh, typeByGuide, shot, browser, BASE, api, SHOTS });
+    }
+  }
+
   /* ---------- サーバーあり ---------- */
   if (api) {
     await test('account-signup-login-ranking', async () => {
@@ -489,7 +500,8 @@ try {
         await page.goto('https://localhost/#/account');
         await page.waitForSelector('#pk-login');
         await cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId, enabled: true });
-        await page.click('#pk-login');
+        // 自動入力（conditional）で先にログインできて ボタンが消えることもある（どちらでも パスキーでログイン）
+        await page.click('#pk-login', { timeout: 4000 }).catch(() => {});
         await page.waitForSelector('#logout', { timeout: 8000 });
         assert((await page.textContent('#user-chip')).includes('パスキーくん'), 'パスキーでログインできた');
         // パスキーを消す
@@ -547,6 +559,12 @@ try {
       await A.ctx.close(); await B.ctx.close();
     });
   }
+
+  /* ---------- 学校まわり（おだい・クラス・授業用リンク・ランダム対戦・アカウント削除）: e2e-school.mjs ---------- */
+  if (api) await (await import('./e2e-school.mjs')).default({ test, assert, fresh, browser, BASE, typeByGuide, shot });
+
+  /* ---------- タイピングRPG・しりとり・オフライン（PWA）: e2e-play3.mjs ---------- */
+  await (await import('./e2e-play3.mjs')).default({ test, assert, fresh, browser, BASE, typeByGuide, shot });
 
   /* ---------- スクリーンショット ---------- */
   if (SHOTS) {

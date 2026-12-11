@@ -64,6 +64,9 @@ export default function ranking(params) {
       meLine,
       list,
     ),
+    h('div.menu-sub',
+      h('a.sublink', { href: '#/daily' }, icon('star', 20), t('きょうの おだい', '今日のおだい')),
+      h('a.sublink', { href: '#/classrank' }, icon('flag', 20), t('クラスたいこう', 'クラス対抗'))),
   );
   load();
   return { el, title: t('ランキング', 'ランキング') };

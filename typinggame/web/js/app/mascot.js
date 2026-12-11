@@ -10,7 +10,7 @@ export const AVATARS = [
   { body: '#FFD93D', top: '#FFEA94', name: 'きいろ' },
 ];
 
-const FACES = {
+export const FACES = {
   happy: `<path d="M41 55 q4 -5 8 0" class="mk-eye-arc"/><path d="M71 55 q4 -5 8 0" class="mk-eye-arc"/>
           <path d="M53 66 q7 8 14 0" class="mk-mouth"/>`,
   idle: `<ellipse cx="45" cy="55" rx="4.2" ry="5.4" class="mk-eye"/><ellipse cx="75" cy="55" rx="4.2" ry="5.4" class="mk-eye"/>
@@ -82,6 +82,8 @@ const ICONS = {
   bolt: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
   robot: '<rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 4v4M9 13h.01M15 13h.01M9 17h6"/>',
   wifi: '<path d="M2 9a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M12 19.5h.01"/>',
+  sword: '<path d="M14.5 3H21v6.5L10 20.5 3.5 14z"/><path d="m6 12 6 6M3 21l3-3"/>',
+  chain: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
 };
 
 export function icon(name, size = 22, cls = '') {

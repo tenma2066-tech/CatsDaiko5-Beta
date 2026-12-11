@@ -9,6 +9,8 @@ import { route, startRouter, onRoute } from './router.js';
 import { mascot, icon } from './mascot.js';
 import { unlockAudio } from './audio.js';
 import { gradeLabel, t } from './text.js';
+import { keepy } from './looks.js';
+import { initPWA } from './pwa.js';
 
 const needProfile = (fn) => async (p, s) => (get().profile.grade ? fn(p, s) : { redirect: { name: 'start' } });
 const lazy = (path, exp = 'default') => async (p, s) => (await import(path))[exp](p, s);
@@ -24,6 +26,16 @@ route('settings', lazy('./screens/settings.js'));
 route('account', lazy('./screens/account.js'));
 route('ranking', lazy('./screens/ranking.js'));
 route('battle', needProfile(lazy('./screens/battle.js')));
+// 毎日のおだい・クラス（先生モード）・授業用リンク・クラス対抗（task はプロフィールなしでも開ける）
+route('daily', needProfile(lazy('./screens/daily.js')));
+route('classes', lazy('./screens/classes.js'));
+route('teacher', lazy('./screens/teacher.js'));
+route('task', lazy('./screens/task.js'));
+route('classrank', lazy('./screens/classrank.js'));
+route('rpg', needProfile(lazy('./screens/rpg.js')));
+route('shiritori', needProfile(lazy('./screens/shiritori.js')));
+// きろく・きせかえ・じぶんの もんだい ほか（features.css）
+for (const n of ['calendar', 'growth', 'dressup', 'titles', 'mywords', 'romajitable', 'listen']) route(n, needProfile(lazy(`./screens/${n}.js`)));
 route('_default', async () => ({ redirect: { name: get().profile.grade ? 'menu' : 'start' } }));
 
 function paintChrome() {
@@ -38,7 +50,7 @@ function paintChrome() {
   const chip = $('#user-chip');
   const u = currentUser();
   clear(chip).append(
-    h('span.uc-av', mascot({ avatar: s.profile.avatar, face: 'idle', size: 28 })),
+    h('span.uc-av', keepy({ me: true, face: 'idle', size: 28 })),
     h('span.uc-text',
       h('span.uc-name', s.profile.name || (u ? u.nick : t('おためし', 'ゲスト'))),
       h('span.uc-sub', (s.profile.grade ? gradeLabel(s.profile.grade) : '') + (u ? ' ・ ' + t('ログイン中', 'ログイン中') : '')),
@@ -63,6 +75,7 @@ async function boot() {
   await loadEngine();
   refreshMe(); // 待たない（オフラインでも遊べる）
   startRouter($('#main'));
+  initPWA();
 }
 
 boot().catch(e => {

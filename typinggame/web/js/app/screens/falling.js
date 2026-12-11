@@ -13,14 +13,16 @@ import { go } from '../router.js';
 import { countdown, createImeHint, createPause, stat, watchBlur, swallow } from '../gamekit.js';
 import { currentKind } from './menu.js';
 import { keyboardNotice, likelyNoKeyboard } from '../ui.js';
+import { listPool } from '../mywords.js';
 
-export default async function falling() {
+export default async function falling(params = {}) {
   const s = get();
   const grade = s.profile.grade;
-  const lang = s.profile.lang;
+  const L = params.list ? await listPool(params.list) : null; // じぶんの もんだい（mywords.js）
+  const lang = L ? L.lang : s.profile.lang;
   let kind = currentKind(lang, grade);
   if (kind === 'sentences') kind = 'words'; // 文章は長すぎるのでことばで
-  const src = await pool({ lang, grade, kind });
+  const src = L ? L.items : await pool({ lang, grade, kind });
   const max = Math.max(3, maxLenForGrade(grade) || 8);
   let bag = [];
   const draw = () => { if (!bag.length) bag = pick(src, 60, { maxLen: max, preferShort: grade <= 3 }); return bag.pop() || { t: 'a', k: 'a' }; };
@@ -194,7 +196,7 @@ export default async function falling() {
     cancelAnimationFrame(raf);
     sfx.finish();
     const r = session.result();
-    go('result', {}, { ...r, mode: 'falling', lang, grade, kind, ranked: true, title: modeName('falling'), retry: { name: 'falling', params: {} } });
+    go('result', {}, { ...r, mode: 'falling', lang, grade, kind, ranked: !L, list: L ? params.list : undefined, title: L ? L.name : modeName('falling'), retry: { name: 'falling', params: { list: L ? params.list : undefined } } });
   }
 
   function doPause() { if (!started || finished || pause.open) return; session.pause(); pause.show(); }

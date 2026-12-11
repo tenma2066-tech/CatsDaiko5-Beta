@@ -1,0 +1,84 @@
+/* =========================================================
+   毎日のおだい・クラス（先生モード）・授業用リンク・クラス対抗・マイページの追加欄
+   ========================================================= */
+
+/* ---------- メニューの「きょうのおだい」 ---------- */
+.daily-card { width: 100%; margin-bottom: 14px; flex-direction: row; align-items: center; --c: #F2A007;
+  background: linear-gradient(120deg, color-mix(in srgb, var(--c) 14%, var(--surface)), var(--surface) 70%); }
+.daily-card .daily-ic { background: color-mix(in srgb, var(--c) 20%, transparent); color: var(--c); }
+.daily-card .card-title { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.daily-date { font-size: .8rem; font-weight: 700; color: var(--text-2); }
+.daily-card.is-done { --c: var(--good); }
+.daily-status { margin-left: auto; display: flex; align-items: center; padding-left: 10px; }
+.daily-dots { display: inline-flex; gap: 6px; }
+.daily-dot { width: 14px; height: 14px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--c) 60%, var(--line)); }
+.daily-dot.is-on { background: var(--c); border-color: var(--c); }
+[data-theme="sty"] .daily-card { background: linear-gradient(120deg, color-mix(in srgb, var(--c) 12%, transparent), transparent 70%); }
+
+/* ---------- おだいの画面 ---------- */
+.daily-grid { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.daily-grid .panel + .panel { margin-top: 0; }
+@media (max-width: 760px) { .daily-grid { grid-template-columns: minmax(0, 1fr); } }
+.daily-words { display: flex; flex-wrap: wrap; gap: 6px; }
+.daily-word { font-size: .9rem; color: var(--text); background: var(--surface-2); }
+.daily-me { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.daily-tries { display: flex; gap: 8px; }
+.daily-try { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; background: var(--surface-3); color: var(--text-2); }
+.daily-try.is-on { background: var(--accent); color: var(--accent-ink); }
+
+/* ---------- 結果画面の おだい／かだいの行 ---------- */
+.res-school:empty { display: none; }
+.school-line { margin-top: 6px; color: var(--text-2); display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+
+/* ---------- クラス ---------- */
+.class-list, .task-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.class-item { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--surface-2); }
+.class-ic { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); flex: none; }
+.grow { flex: 1; min-width: 0; }
+.class-code-in { max-width: 11em; letter-spacing: .14em; text-transform: uppercase; }
+.class-cards { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
+.class-card .card-badge { font-family: var(--font-mono); letter-spacing: .08em; }
+.class-create-row { display: grid; gap: 12px; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+@media (max-width: 520px) { .class-create-row { grid-template-columns: minmax(0, 1fr); } }
+.danger-zone summary { cursor: pointer; margin-bottom: 0; color: var(--bad); list-style: none; }
+.danger-zone summary::-webkit-details-marker { display: none; }
+.danger-zone[open] summary { margin-bottom: 12px; }
+
+/* ---------- 先生のダッシュボード ---------- */
+.teacher-top { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); margin-bottom: 16px; }
+.teacher-top .panel + .panel { margin-top: 0; }
+@media (max-width: 760px) { .teacher-top { grid-template-columns: minmax(0, 1fr); } }
+.teacher-code .code-mid { font-size: 1.6rem; letter-spacing: .2em; }
+.teacher-big { font-size: 2.4rem; font-weight: 800; line-height: 1.1; }
+.panel-head { align-items: center; margin-bottom: 4px; }
+.panel-head .panel-title { margin-bottom: 0; }
+.teacher-table td, .teacher-table th { white-space: nowrap; }
+.teacher-table .kbd { margin-right: 3px; }
+.spark { display: inline-flex; align-items: flex-end; gap: 2px; height: 26px; width: 84px; }
+.spark-bar { flex: 1; min-height: 2px; border-radius: 2px 2px 0 0; background: var(--accent); opacity: .8; }
+.task-item details { border: var(--border-w) solid var(--line); border-radius: var(--radius-sm); background: var(--surface); }
+.task-item summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 14px; cursor: pointer; list-style: none; }
+.task-item summary::-webkit-details-marker { display: none; }
+.task-item summary::before { content: '▸'; color: var(--accent); transition: transform var(--t-fast); }
+.task-item details[open] summary::before { transform: rotate(90deg); }
+.task-title { font-weight: 800; }
+.task-count { margin-left: auto; font-weight: 800; color: var(--accent); }
+.task-body { padding: 0 14px 14px; }
+.task-url { word-break: break-all; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--surface-3); user-select: all; }
+.task-link { align-items: flex-start; }
+textarea.input { min-height: 7em; resize: vertical; font-family: inherit; line-height: 1.6; }
+
+/* ---------- 授業用リンク ---------- */
+.task-intro { max-width: 640px; margin: 0 auto; }
+.task-chips { flex-wrap: wrap; gap: 6px; }
+.task-role[data-role="member"] { border-color: color-mix(in srgb, var(--good) 50%, var(--line)); }
+
+/* ---------- ランダム対戦 ---------- */
+.random-wait { display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center; padding: 10px 0; }
+.random-dots { display: inline-flex; gap: 8px; }
+.random-dots span { width: 12px; height: 12px; border-radius: 50%; background: var(--accent); animation: random-pulse 1.2s infinite ease-in-out; }
+.random-dots span:nth-child(2) { animation-delay: .2s; }
+.random-dots span:nth-child(3) { animation-delay: .4s; }
+@keyframes random-pulse { 0%, 100% { opacity: .25; transform: scale(.8); } 50% { opacity: 1; transform: scale(1); } }
+[data-motion="off"] .random-dots span { animation: none; opacity: .7; }
+@media (prefers-reduced-motion: reduce) { .random-dots span { animation: none; opacity: .7; } }

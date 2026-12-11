@@ -34,6 +34,8 @@ export const MODES = {
   weak: { icon: 'target', kana: 'にがてキー とっくん', normal: '苦手キー特訓', desc: ['まちがえやすい キーを とっくん', 'ミスしやすいキーを集中練習'] },
   lesson: { icon: 'book', kana: 'レッスン', normal: 'レッスン', desc: ['ホームポジションから じゅんばんに', 'ホームポジションから順番に'] },
   battle: { icon: 'flag', kana: 'たいせん', normal: '対戦', desc: ['ともだちや CPU と きょうそう', '友だちや CPU と競争'] },
+  rpg: { icon: 'sword', kana: 'タイピングRPG', normal: 'タイピングRPG', desc: ['ことばで こうげき！ ぼうけんの たび', '言葉で攻撃！ 冒険の旅'] },
+  shiritori: { icon: 'chain', kana: 'しりとり', normal: 'しりとりタイピング', desc: ['3つから えらんで つなげよう', '3つの候補から選んでつなげる'] },
 };
 
 export function modeName(id) { const m = MODES[id]; return m ? t(m.kana, m.normal) : id; }

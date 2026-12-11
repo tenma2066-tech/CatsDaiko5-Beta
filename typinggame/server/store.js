@@ -49,8 +49,9 @@ function create(dataDir) {
     try { return JSON.parse(fs.readFileSync(saveFile(uid), 'utf8')); } catch (e) { return null; }
   }
   function writeSave(uid, obj) { writeAtomic(saveFile(uid), JSON.stringify(obj)); }
+  function deleteSave(uid) { try { fs.unlinkSync(saveFile(uid)); } catch (e) { /* もとから無い */ } }
 
-  return { db, save, flush, readSave, writeSave, dataDir };
+  return { db, save, flush, readSave, writeSave, deleteSave, dataDir };
 }
 
 module.exports = { create, writeAtomic };

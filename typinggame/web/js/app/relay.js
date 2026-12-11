@@ -30,6 +30,7 @@ export class Relay {
   constructor() {
     this.ws = null; this.id = null; this.vc = new Map(); this.pending = new Map();
     this.onConn = null; this.onDown = null; this.waitOpen = null;
+    this.onQueue = null;   // ランダム対戦の知らせ { k:'queued'|'unqueued'|'match', … }
   }
 
   url() {
@@ -62,7 +63,15 @@ export class Relay {
     if (!m || typeof m !== 'object') return;
     switch (m.k) {
       case 'opened': this.id = m.id; this.waitOpen?.resolve(m.id); this.waitOpen = null; break;
+      case 'queued': case 'unqueued': this.onQueue?.(m); break;
+      case 'match': {
+        if (typeof m.room !== 'string' || !/^kp-[A-Za-z0-9_-]{3,37}$/.test(m.room) || typeof m.pin !== 'string') break;
+        if (m.host === true) this.id = m.room;   // サーバーがこの接続を部屋の id にしてくれている
+        this.onQueue?.(m);
+        break;
+      }
       case 'err': {
+        if (m.e === 'queue') { this.onQueue?.({ k: 'err' }); break; }
         if (m.cid && this.pending.has(m.cid)) { this.pending.get(m.cid).reject(new Error(m.e || 'err')); this.pending.delete(m.cid); }
         else if (this.waitOpen) { this.waitOpen.reject(new Error(m.e || 'err')); this.waitOpen = null; }
         break;
@@ -102,6 +111,10 @@ export class Relay {
       setTimeout(() => { if (this.waitOpen) { this.waitOpen = null; reject(new Error('timeout')); } }, timeoutMs);
     });
   }
+
+  /** ランダム対戦の待ち行列に並ぶ（サーバーが ことば・学年帯で 2〜4 人を組む） */
+  queue({ lang, band, nick }) { return this._send({ k: 'queue', lang, band, nick: String(nick || '').slice(0, 12) }); }
+  unqueue() { return this._send({ k: 'unqueue' }); }
 
   /** 相手 id へ仮想接続を開く */
   dial(to, timeoutMs = 6000) {

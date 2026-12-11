@@ -358,6 +358,14 @@ if [ -f "$TYPING_WEB/index.html" ]; then
   cp -R "$TYPING_WEB/." "$APP_DIR/typing-www/"
   # 公開フォルダに紛れ込んだ隠しファイル・説明書きは配らない
   find "$APP_DIR/typing-www" \( -name '.*' -o -name '*.md' -o -name test \) -prune -exec rm -rf {} + 2>/dev/null || true
+  # オフライン用の Service Worker（sw.js）に、配るファイルの一覧と版（中身のハッシュ）を書き込む。
+  # 版が変わると、端末は新しいファイルをまとめて取り直す（古い JS と新しい JS が混ざらない）。
+  if [ -f "$APP_DIR/typing-www/sw.js" ]; then
+    TYPING_FILES="$(cd "$APP_DIR/typing-www" && find . -type f ! -name sw.js \( -name '*.js' -o -name '*.mjs' -o -name '*.css' -o -name '*.html' -o -name '*.svg' -o -name '*.png' -o -name '*.webmanifest' -o -name '*.json' -o -name '*.woff2' \) | sed 's#^\./##' | LC_ALL=C sort | awk 'BEGIN { printf "[\"./\"" } { printf ",\"%s\"", $0 } END { printf "]" }')"
+    TYPING_VER="$(cd "$APP_DIR/typing-www" && find . -type f ! -name sw.js | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-12)"
+    sed -i "s#/\*FILES\*/.*/\*END\*/#/*FILES*/$TYPING_FILES/*END*/#; s#^const VERSION = '[^']*';#const VERSION = '$TYPING_VER';#" "$APP_DIR/typing-www/sw.js"
+    echo "typing: sw.js version $TYPING_VER"
+  fi
   chmod -R a+rX "$APP_DIR/typing-www"
   TYPING_API_ROUTE=""
   if printf '%s' "$PROFILES" | tr ',' '\n' | grep -qx typing; then
@@ -379,7 +387,7 @@ $TYPING_HOST {
 		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()"
 		Cross-Origin-Opener-Policy "same-origin"
 		Cross-Origin-Resource-Policy "same-origin"
-		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' wss://$TYPING_HOST; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' wss://$TYPING_HOST; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 		-Server
 	}
 $TYPING_API_ROUTE
@@ -387,8 +395,16 @@ $TYPING_API_ROUTE
 		root * /srv/typing
 		@page path / /index.html
 		header @page Cache-Control "no-cache"
-		@code path *.js *.mjs *.css
+		@code {
+			path *.js *.mjs *.css
+			not path /sw.js
+		}
 		header @code Cache-Control "public, max-age=600"
+		# Service Worker は毎回確かめる（新しい版にすぐ気づけるように）
+		@sw path /sw.js
+		header @sw Cache-Control "no-cache"
+		@manifest path *.webmanifest
+		header @manifest Content-Type "application/manifest+json"
 		@media path *.png *.jpg *.jpeg *.webp *.gif *.svg *.ico *.woff2 *.woff *.mp3 *.ogg *.wav
 		header @media Cache-Control "public, max-age=86400"
 		file_server

@@ -99,4 +99,4 @@ jobs:
         run: node --test typinggame/server/test.js
 
       - name: Engine and data tests
-        run: node --test typinggame/web/test/engine.test.mjs typinggame/web/test/data.test.mjs
+        run: node --test typinggame/web/test/engine.test.mjs typinggame/web/test/data.test.mjs typinggame/web/test/rpg.test.mjs

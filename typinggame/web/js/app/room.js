@@ -19,6 +19,8 @@ const isStr = (v, max) => typeof v === 'string' && v.length <= max;
 const isInt = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
 const isNum = (v, lo, hi) => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi;
 const isBool = (v) => typeof v === 'boolean';
+// きせかえ（looks.js の encodeLook）。なくてもよい・古い相手は無視する。中身は受けた側が一覧と照らして使う
+const isLk = (v) => v === undefined || (typeof v === 'string' && v.length <= 60 && /^[a-z0-9-]{1,10}(\.[a-z0-9-]{1,10}){4}$/.test(v));
 
 /** 子どもに見せる名前：文字・数字だけ、12 文字まで、長い数字（電話番号など）は伏せる */
 export function cleanName(s) {
@@ -28,7 +30,7 @@ export function cleanName(s) {
 }
 
 const GUEST_SCHEMA = {
-  hello: (m) => isInt(m.v, 1, 9) && isStr(m.pin, 4) && isStr(m.name, 40) && isInt(m.grade, 1, 7) && isInt(m.av, 0, 5),
+  hello: (m) => isInt(m.v, 1, 9) && isStr(m.pin, 4) && isStr(m.name, 40) && isInt(m.grade, 1, 7) && isInt(m.av, 0, 5) && isLk(m.lk),
   ready: (m) => isBool(m.on),
   prog: (m) => isNum(m.p, 0, 1) && isInt(m.w, 0, 100),
   fin: (m) => isInt(m.keys, 0, 20000) && isInt(m.miss, 0, 20000) && isInt(m.ms, 500, 900000),
@@ -36,7 +38,7 @@ const GUEST_SCHEMA = {
   bye: () => true,
 };
 const word = (w) => w && isStr(w.t, 80) && isStr(w.k, 80) && (w.m === undefined || isStr(w.m, 60));
-const player = (p) => p && isStr(p.id, 12) && isStr(p.name, 40) && isInt(p.grade, 1, 7) && isInt(p.av, 0, 5) && isBool(p.ready) && isBool(p.host) && isBool(p.cpu);
+const player = (p) => p && isStr(p.id, 12) && isStr(p.name, 40) && isInt(p.grade, 1, 7) && isInt(p.av, 0, 5) && isLk(p.lk) && isBool(p.ready) && isBool(p.host) && isBool(p.cpu);
 const HOST_SCHEMA = {
   welcome: (m) => isStr(m.you, 12),
   reject: (m) => isStr(m.why, 24),
@@ -86,7 +88,7 @@ export class HostRoom extends Emitter {
     super();
     this.isHost = true; this.online = online; this.makeWords = makeWords;
     this.you = 'h';
-    this.players = [{ id: 'h', name: cleanName(me.name), grade: me.grade, av: me.av, ready: true, host: true, cpu: false }];
+    this.players = [{ id: 'h', name: cleanName(me.name), grade: me.grade, av: me.av, lk: isLk(me.lk) ? me.lk : undefined, ready: true, host: true, cpu: false }];
     this.cfg = { n: 8, hc: true };
     this.phase = 'lobby';
     this.conns = new Map(); // id → { conn, bucket, strikes }
@@ -115,6 +117,16 @@ export class HostRoom extends Emitter {
     throw new Error('busy');
   }
 
+  /** ランダム対戦：サーバーが組んだ部屋（relay はもう部屋の id で登録ずみ）をそのまま使う */
+  adopt(relay, { pin, n, nick }) {
+    this.relay = relay;
+    this.random = true; this.expect = n;
+    this.pin = pin; this.code = '';
+    if (nick) this.players[0].name = cleanName(nick);
+    relay.onDown = () => { this.emit('closed', 'down'); };
+    relay.onConn = (c) => this._incoming(c);
+  }
+
   _incoming(conn) {
     const rec = { conn, bucket: new Bucket(15, 30), strikes: 0, id: null };
     const helloTimer = setTimeout(() => { if (!rec.id) conn.close(); }, 6000);
@@ -131,7 +143,7 @@ export class HostRoom extends Emitter {
         if (this.players.length >= MAX_PLAYERS) return this._reject(conn, 'full');
         rec.id = 'p' + (++this.seq);
         this.conns.set(rec.id, rec);
-        this.players.push({ id: rec.id, name: cleanName(m.name), grade: m.grade, av: m.av, ready: false, host: false, cpu: false });
+        this.players.push({ id: rec.id, name: cleanName(m.name), grade: m.grade, av: m.av, lk: m.lk, ready: false, host: false, cpu: false });
         conn.send({ t: 'welcome', you: rec.id });
         this._lobby();
         this.emit('join', rec.id);
@@ -176,7 +188,7 @@ export class HostRoom extends Emitter {
   }
 
   _lobby() {
-    const msg = { t: 'lobby', ps: this.players.map(({ id, name, grade, av, ready, host, cpu }) => ({ id, name, grade, av, ready, host, cpu })), cfg: this.cfg, phase: this.phase };
+    const msg = { t: 'lobby', ps: this.players.map(({ id, name, grade, av, lk, ready, host, cpu }) => ({ id, name, grade, av, lk, ready, host, cpu })), cfg: this.cfg, phase: this.phase };
     this._bcast(msg);
     this.emit('lobby', msg);
   }
@@ -340,9 +352,20 @@ export class GuestRoom extends Emitter {
     if (!m) throw new Error('code');
     this.relay = new Relay();
     await this.relay.connect();
+    return this._enter('kp-tg' + m[1], m[2]);
+  }
+
+  /** ランダム対戦：サーバーが組んだ部屋へ（待ち行列に使った relay のまま） */
+  async joinRandom(relay, { room, pin, nick }) {
+    this.relay = relay; this.random = true;
+    if (nick) this.me = { ...this.me, name: nick };
+    return this._enter(room, pin);
+  }
+
+  async _enter(roomId, pin) {
     await this.relay.open('kp-tgg' + rnd(10));
     let conn;
-    try { conn = await this.relay.dial('kp-tg' + m[1]); } catch { this.relay.close(); throw new Error('noroom'); }
+    try { conn = await this.relay.dial(roomId); } catch { this.relay.close(); throw new Error('noroom'); }
     this.conn = conn;
     return new Promise((resolve, reject) => {
       const to = setTimeout(() => { reject(new Error('timeout')); this.leave(); }, 7000);
@@ -356,7 +379,7 @@ export class GuestRoom extends Emitter {
       };
       conn.onClose = () => { clearTimeout(to); reject(new Error('closed')); if (this.phase !== 'closed') this.emit('closed', 'host'); };
       this.relay.onDown = () => { if (this.phase !== 'closed') this.emit('closed', 'down'); };
-      conn.send({ t: 'hello', v: PROTO, pin: m[2], name: cleanName(this.me.name), grade: this.me.grade, av: this.me.av });
+      conn.send({ t: 'hello', v: PROTO, pin, name: cleanName(this.me.name), grade: this.me.grade, av: this.me.av, lk: isLk(this.me.lk) ? this.me.lk : undefined });
     });
   }
 
