@@ -3,7 +3,8 @@ FROM node:20-alpine
 
 WORKDIR /app
 
-COPY server.js store.js webauthn.js ngwords.js ./
+# サーバーの .js は全部入れる（test.js は .dockerignore で外す）
+COPY *.js ./
 
 ENV NODE_ENV=production
 ENV PORT=8080

@@ -93,10 +93,17 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "20"  # 本番の typing-api と同じ（node:20-alpine）
 
       - name: Server tests
         run: node --test typinggame/server/test.js
+
+      - name: Server starts from the files the image copies
+        run: |
+          d=$(mktemp -d); cp typinggame/server/*.js "$d"; rm -f "$d/test.js"
+          (cd "$d" && TYPING_DATA_DIR="$d/data" TYPING_HOST=localhost PORT=18080 node server.js & echo $! > "$d/pid")
+          for i in $(seq 1 20); do curl -fsS http://127.0.0.1:18080/api/health && break; sleep 0.5; done
+          curl -fsS http://127.0.0.1:18080/api/health; kill "$(cat "$d/pid")"
 
       - name: Engine and data tests
         run: node --test typinggame/web/test/engine.test.mjs typinggame/web/test/data.test.mjs typinggame/web/test/rpg.test.mjs
