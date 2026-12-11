@@ -145,6 +145,8 @@ cp -a "$D/data/." "$T/data/" 2>/dev/null || true
 [ -d "$D/osero-data" ] && cp -a "$D/osero-data" "$T/" 2>/dev/null || true
 # ミニゲーム（彩狩）のアカウントと戦績も残す
 [ -d "$D/hunt-data" ] && cp -a "$D/hunt-data" "$T/" 2>/dev/null || true
+# タイピングゲームのアカウント・記録・スコアも残す
+[ -d "$D/typing-data" ] && cp -a "$D/typing-data" "$T/" 2>/dev/null || true
 # 台帳（SQLite）は使用中でも壊れない写し方で取り直す
 for f in $(find "$D/data" -name '*.sqlite3' 2>/dev/null); do
   rel=${f#"$D/data/"}
@@ -312,6 +314,14 @@ else
   docker compose --profile chinchiro rm -sf chinchiro >/dev/null 2>&1 || true
   echo "chinchiro: online disabled (no source)"
 fi
+# --- タイピングゲームのサーバー（typing-api。画面は下の 4.97 で Caddy が配る）---
+if [ -f "$APP_DIR/src/typinggame/server/server.js" ] && [ -f "$APP_DIR/src/typinggame/server/Dockerfile" ]; then
+  PROFILES="${PROFILES:+$PROFILES,}typing"
+  echo "typing-api: enabled (/api/* /ws on the typing host)"
+else
+  docker compose --profile typing rm -sf typing-api >/dev/null 2>&1 || true
+  echo "typing-api: disabled (no source)"
+fi
 [ -n "$PROFILES" ] && echo "COMPOSE_PROFILES=$PROFILES" >> .env
 
 # 4.93)（撤去）WAF 突破用のブラウザサービス（waf）は廃止。VPS のビルド環境が pypi に繋がらず
@@ -322,13 +332,14 @@ docker compose --profile waf rm -sf waf >/dev/null 2>&1 || true
 
 # 4.95) ミニゲームが書き込む場所。コンテナは node ユーザ（uid 1000）で動くので、持ち主を合わせておく
 #       （root のままだと書き込めず、戦績や採取ファイルが保存されない）
-mkdir -p "$APP_DIR/osero-data" "$APP_DIR/dya-data" "$APP_DIR/hunt-data"
-chown 1000:1000 "$APP_DIR/osero-data" "$APP_DIR/dya-data" "$APP_DIR/hunt-data" 2>/dev/null || true
-chmod 700 "$APP_DIR/hunt-data" 2>/dev/null || true
+mkdir -p "$APP_DIR/osero-data" "$APP_DIR/dya-data" "$APP_DIR/hunt-data" "$APP_DIR/typing-data"
+chown 1000:1000 "$APP_DIR/osero-data" "$APP_DIR/dya-data" "$APP_DIR/hunt-data" "$APP_DIR/typing-data" 2>/dev/null || true
+chmod 700 "$APP_DIR/hunt-data" "$APP_DIR/typing-data" 2>/dev/null || true
 
-# 4.97) タイピング（キーポン タイピング アイランド。このリポジトリの typing/）。
-#       お店とは別のホスト名（既定 typing.<IP>.sslip.io）で、Caddy が静的ファイルとして直接配る（コンテナなし）。
-#       オリジンが別なので、お店の Cookie・localStorage とは共有しない。公開するのは index.html と vendor/ だけ。
+# 4.97) タイピングゲーム（このリポジトリの typinggame/）。
+#       お店とは別のホスト名（既定 typing.<IP>.sslip.io）で、画面（typinggame/web/ の中身）は Caddy が静的ファイルとして直接配る。
+#       同じホスト名の /api/* と /ws だけ typing-api コンテナ（typinggame/server/）へ回す。
+#       オリジンが別なので、お店の Cookie・localStorage とは共有しない。
 TYPING_HOST="${7:-}"
 # Secret に https:// ・末尾の / ・大文字・空白・ポートが付いていても、ホスト名だけにそろえる
 TYPING_HOST="$(printf '%s' "$TYPING_HOST" | tr -d '[:space:]' | tr 'A-Z' 'a-z' | sed -E 's#^[a-z]+://##; s#[/?\#].*$##; s#:[0-9]+$##; s#\.$##')"
@@ -336,18 +347,30 @@ if ! printf '%s' "$TYPING_HOST" | grep -Eq '^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$'; t
   [ -z "$TYPING_HOST" ] || echo "::warning::タイピングのホスト名（TYPING_DOMAIN）が正しくないので、既定の typing.$SITE_HOST で配ります"
   TYPING_HOST="typing.$SITE_HOST"
 fi
+# typing-api はこのホスト名でパスキーの RP ID と Origin を確かめる（compose が .env から読む）
+sed -i '/^TYPING_HOST=/d' .env
+echo "TYPING_HOST=$TYPING_HOST" >> .env
 mkdir -p "$APP_DIR/typing-www"
-if [ -f "$APP_DIR/src/typing/index.html" ]; then
+TYPING_WEB="$APP_DIR/src/typinggame/web"
+if [ -f "$TYPING_WEB/index.html" ]; then
   # Caddy はこのフォルダをマウントしているので、フォルダごと作り直さず中身だけ入れ替える（作り直すと古い方を見続ける）
   find "$APP_DIR/typing-www" -mindepth 1 -delete
-  cp "$APP_DIR/src/typing/index.html" "$APP_DIR/typing-www/"
-  if [ -d "$APP_DIR/src/typing/vendor" ]; then cp -r "$APP_DIR/src/typing/vendor" "$APP_DIR/typing-www/"; fi
+  cp -R "$TYPING_WEB/." "$APP_DIR/typing-www/"
+  # 公開フォルダに紛れ込んだ隠しファイル・説明書きは配らない
+  find "$APP_DIR/typing-www" \( -name '.*' -o -name '*.md' -o -name test \) -prune -exec rm -rf {} + 2>/dev/null || true
   chmod -R a+rX "$APP_DIR/typing-www"
+  TYPING_API_ROUTE=""
+  if printf '%s' "$PROFILES" | tr ',' '\n' | grep -qx typing; then
+    TYPING_API_ROUTE="	# サーバー（typing-api）。reverse_proxy は WebSocket（/ws）もそのまま通す
+	@typingapi path /api/* /ws
+	handle @typingapi {
+		reverse_proxy typing-api:8080
+	}"
+  fi
   cat > "$APP_DIR/caddy-sites/typing.caddy" <<CADDY
 # remote-setup.sh が毎回書き直す（手で直しても次のデプロイで戻る）
 $TYPING_HOST {
 	encode gzip
-	root * /srv/typing
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		X-Content-Type-Options "nosniff"
@@ -356,13 +379,20 @@ $TYPING_HOST {
 		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()"
 		Cross-Origin-Opener-Policy "same-origin"
 		Cross-Origin-Resource-Policy "same-origin"
-		Content-Security-Policy "frame-ancestors 'none'"
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' wss://$TYPING_HOST; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 		-Server
 	}
-	@page path / /index.html
-	header @page Cache-Control "no-cache"
-	header /vendor/* Cache-Control "public, max-age=31536000, immutable"
-	file_server
+$TYPING_API_ROUTE
+	handle {
+		root * /srv/typing
+		@page path / /index.html
+		header @page Cache-Control "no-cache"
+		@code path *.js *.mjs *.css
+		header @code Cache-Control "public, max-age=600"
+		@media path *.png *.jpg *.jpeg *.webp *.gif *.svg *.ico *.woff2 *.woff *.mp3 *.ogg *.wav
+		header @media Cache-Control "public, max-age=86400"
+		file_server
+	}
 }
 CADDY
   echo "typing: enabled (https://$TYPING_HOST/)"
@@ -474,6 +504,16 @@ if [ -f "$APP_DIR/caddy-sites/typing.caddy" ]; then
     sleep 5
   done
   if [ "$TY" = "200" ]; then echo "typing: OK https://$TYPING_HOST/"; else echo "::warning::タイピング（https://$TYPING_HOST/）をサーバー内から確認できません（HTTP ${TY:-?}）。証明書の取得待ちか、DNS がこの VPS を向いていない可能性があります。"; fi
+  # サーバー（typing-api）が Caddy の先で応えるか（初回はビルドと起動に少しかかる。届かなくてもデプロイは止めない）
+  if grep -q '@typingapi' "$APP_DIR/caddy-sites/typing.caddy"; then
+    TA=""
+    for i in $(seq 1 12); do
+      TA=$(curl -s -m 5 -o /dev/null -w '%{http_code}' --resolve "$TYPING_HOST:443:127.0.0.1" "https://$TYPING_HOST/api/health" 2>/dev/null || true)
+      [ "$TA" = "200" ] && break
+      sleep 5
+    done
+    if [ "$TA" = "200" ]; then echo "typing-api: OK"; else echo "::warning::タイピングのサーバー（/api/health）が応えません（HTTP ${TA:-?}）。docker compose logs typing-api を確認してください。"; fi
+  fi
 fi
 # 新しいコンテナ（または変更なしで動き続けたコンテナ）で、実行の開始を再び受け付ける
 for i in $(seq 1 30); do

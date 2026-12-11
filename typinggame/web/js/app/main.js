@@ -1,0 +1,72 @@
+// 入口：テーマ・エンジン・ログイン確認・画面の登録。
+import { $, clear, h } from './dom.js';
+import { get, update, subscribe } from './store.js';
+import { initTheme } from './theme.js';
+import { loadEngine } from './engine.js';
+import { refreshMe, onUser, currentUser } from './api.js';
+import { initSync } from './sync.js';
+import { route, startRouter, onRoute } from './router.js';
+import { mascot, icon } from './mascot.js';
+import { unlockAudio } from './audio.js';
+import { gradeLabel, t } from './text.js';
+
+const needProfile = (fn) => async (p, s) => (get().profile.grade ? fn(p, s) : { redirect: { name: 'start' } });
+const lazy = (path, exp = 'default') => async (p, s) => (await import(path))[exp](p, s);
+
+route('start', lazy('./screens/start.js'));
+route('menu', needProfile(lazy('./screens/menu.js')));
+route('play', needProfile(lazy('./screens/play.js')));
+route('falling', needProfile(lazy('./screens/falling.js')));
+route('lessons', needProfile(lazy('./screens/lessons.js')));
+route('result', needProfile(lazy('./screens/result.js')));
+route('collection', needProfile(lazy('./screens/collection.js')));
+route('settings', lazy('./screens/settings.js'));
+route('account', lazy('./screens/account.js'));
+route('ranking', lazy('./screens/ranking.js'));
+route('battle', needProfile(lazy('./screens/battle.js')));
+route('_default', async () => ({ redirect: { name: get().profile.grade ? 'menu' : 'start' } }));
+
+function paintChrome() {
+  const s = get();
+  const snd = $('#btn-sound');
+  clear(snd).appendChild(icon(s.settings.sound ? 'sound' : 'mute'));
+  snd.setAttribute('aria-pressed', String(!!s.settings.sound));
+  snd.setAttribute('aria-label', s.settings.sound ? t('おと オン', '音 オン') : t('おと オフ', '音 オフ'));
+  const set = $('#btn-settings');
+  clear(set).appendChild(icon('gear'));
+  set.setAttribute('aria-label', t('せってい', '設定'));
+  const chip = $('#user-chip');
+  const u = currentUser();
+  clear(chip).append(
+    h('span.uc-av', mascot({ avatar: s.profile.avatar, face: 'idle', size: 28 })),
+    h('span.uc-text',
+      h('span.uc-name', s.profile.name || (u ? u.nick : t('おためし', 'ゲスト'))),
+      h('span.uc-sub', (s.profile.grade ? gradeLabel(s.profile.grade) : '') + (u ? ' ・ ' + t('ログイン中', 'ログイン中') : '')),
+    ),
+  );
+  chip.setAttribute('aria-label', t('アカウント', 'アカウント'));
+  chip.classList.toggle('is-in', !!u);
+  const mark = $('#brand-mark');
+  if (!mark.firstChild) mark.appendChild(mascot({ avatar: 0, face: 'happy', size: 36 }));
+  document.querySelector('.skip').textContent = t('ほんぶんへ すすむ', '本文へ移動');
+}
+
+async function boot() {
+  initTheme();
+  unlockAudio();
+  $('#btn-sound').addEventListener('click', () => update(s => { s.settings.sound = !s.settings.sound; }));
+  subscribe(paintChrome);
+  onUser(paintChrome);
+  onRoute((name) => { document.getElementById('topbar').dataset.screen = name; });
+  paintChrome();
+  initSync();
+  await loadEngine();
+  refreshMe(); // 待たない（オフラインでも遊べる）
+  startRouter($('#main'));
+}
+
+boot().catch(e => {
+  console.error(e);
+  const m = $('#main');
+  clear(m).appendChild(h('div.notice', h('p', 'よみこみに しっぱいしました。ページを よみこみなおしてね。')));
+});

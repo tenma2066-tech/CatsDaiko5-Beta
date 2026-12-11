@@ -83,7 +83,7 @@ jobs:
           python -m unittest -v test_price_parity.py
 
   typing:
-    # タイピング（typing/）。index.html が src/ から作り直したものと一致するか（ビルド時に禁止API・語彙も検査）と、ユニットテスト。
+    # タイピングゲーム（typinggame/）。サーバー・エンジン・単語データのテスト。
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -95,12 +95,8 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Build matches committed index.html
-        working-directory: typing
-        run: |
-          node tools/build.js
-          git diff --exit-code -- index.html || { echo "::error::typing/index.html が src/ と一致しません。node tools/build.js を実行してコミットしてください"; exit 1; }
+      - name: Server tests
+        run: node --test typinggame/server/test.js
 
-      - name: Unit tests
-        working-directory: typing
-        run: node --test tests/*.test.js
+      - name: Engine and data tests
+        run: node --test typinggame/web/test/engine.test.mjs typinggame/web/test/data.test.mjs

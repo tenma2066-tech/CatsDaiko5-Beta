@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ja" data-theme="std" data-scheme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f6f7fb">
+  <meta name="description" content="小学生から大人まで。学年に合わせたことばで、ローマ字タイピングと英語タイピングを練習できるゲーム。">
+  <title>タイピングゲーム</title>
+  <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="assets/manifest.webmanifest">
+  <link rel="stylesheet" href="css/base.css">
+  <link rel="stylesheet" href="css/components.css">
+  <link rel="stylesheet" href="css/game.css">
+  <script type="module" src="js/app/main.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">ほんぶんへ すすむ</a>
+  <div id="app">
+    <header class="topbar" id="topbar">
+      <a class="brand" href="#/menu" aria-label="タイピングゲーム ホーム">
+        <span class="brand-mark" id="brand-mark" aria-hidden="true"></span>
+        <span class="brand-name">タイピング<span class="brand-name-2">ゲーム</span></span>
+      </a>
+      <nav class="topnav" aria-label="メニュー">
+        <button type="button" class="btn-icon" id="btn-sound" aria-pressed="true" aria-label="おと"></button>
+        <a class="btn-icon" id="btn-settings" href="#/settings" aria-label="せってい"></a>
+        <a class="user-chip" id="user-chip" href="#/account"></a>
+      </nav>
+    </header>
+    <main id="main" tabindex="-1">
+      <div class="boot" aria-busy="true">
+        <div class="boot-dot"></div><div class="boot-dot"></div><div class="boot-dot"></div>
+        <noscript><p>このゲームは JavaScript を つかいます。</p></noscript>
+      </div>
+    </main>
+  </div>
+  <div id="live" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+</body>
+</html>

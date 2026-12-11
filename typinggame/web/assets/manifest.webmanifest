@@ -1,0 +1,9 @@
+{
+  "name": "タイピングゲーム",
+  "short_name": "タイピング",
+  "start_url": "./#/menu",
+  "display": "standalone",
+  "background_color": "#FFF6E6",
+  "theme_color": "#FF6B3D",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

@@ -286,6 +286,12 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-12-11（タイピングゲームをゼロから作り直し・旧キーポンを削除）
+- 内容：子ども（小1〜小6）〜大人向けの「タイピングゲーム」を新規作成。画面 `typinggame/web/`（学年で見た目が変わる・日本語/英語・れんしゅう/タイムアタック/おちもの/にがてキー/レッスン/CPU・オンライン対戦）、サーバー `typinggame/server/`（Node・依存なし。ログインコード＋合言葉・復活用コード・パスキー・セーブ同期・ランキング・対戦の中継）。旧 `typing/`（キーポン）は削除。
+- 公開：`tn-typing.duckdns.org`（Secret `TYPING_DOMAIN`）。Caddy が画面を配り、`/api/*`・`/ws` を新コンテナ `typing-api` へ。データは `/opt/catsdaiko/typing-data/`（毎日のバックアップに追加）。
+- 理由：オーナーの依頼（操作なしで公開・デザイン重視・英語・対戦・パスキー）。お店（app）には触れていない。
+- 主なファイル：`typinggame/**`、`deploy/vps/docker-compose.yml`、`deploy/vps/remote-setup.sh`、`.github/workflows/ci.yml`、`docs/VPS_DEPLOY.md`。
+
 ### 2026-12-06（大型アップデート バッチ2・4：見た目＋別の目のレビューで出た不具合の修正）
 - 取引ページ：状態を色付きバッジに・「払った」の前に確認ダイアログ。**コードと相手の鍵を Cookie（セッション）に入れない**ように（署名のみで暗号化されず長いと捨てられる）。Cookie には ID だけ、コードは `/admin/deals?show=<id>`（管理者・no-store）でサーバーから読む（`deals.key_of`・`deals.revealed`）。
 - `admin_link.py`：期限（10分の取り消し・引数の消去・30分の結果消去）を Mac が止まっていても効かせる（画面表示・操作を頼むときにも掃除＝`_tidy`）。

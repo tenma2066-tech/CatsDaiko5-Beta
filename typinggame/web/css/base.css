@@ -1,0 +1,306 @@
+/* =========================================================
+   タイピングゲーム — 土台（テーマの変数・文字・レイアウト）
+   テーマ: data-theme = pop | std | sty、data-scheme = light | dark
+   ========================================================= */
+
+:root {
+  /* 指の色（色覚の違いに配慮した Okabe–Ito 系） */
+  --f4: #CC79A7; /* 小指 */
+  --f3: #56B4E9; /* 薬指 */
+  --f2: #009E73; /* 中指 */
+  --f1: #E69F00; /* 人さし指 */
+  --f0: #9AA0A6; /* 親指 */
+
+  --font-jp: "Hiragino Sans", "Hiragino Kaku Gothic ProN", "BIZ UDPGothic", "Yu Gothic UI", "Yu Gothic", "Meiryo", "Noto Sans JP", system-ui, sans-serif;
+  --font-round: "Hiragino Maru Gothic ProN", "Hiragino Maru Gothic Pro", "BIZ UDPGothic", "Yu Gothic UI", "Meiryo", "Noto Sans JP", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Menlo", "Consolas", "Roboto Mono", monospace;
+  --font: var(--font-jp);
+  --font-display: var(--font-jp);
+
+  --radius: 16px;
+  --radius-sm: 10px;
+  --radius-pill: 999px;
+  --gap: 16px;
+  --maxw: 1080px;
+  --ease: cubic-bezier(.2, .8, .2, 1);
+  --ease-bounce: cubic-bezier(.34, 1.56, .64, 1);
+  --t-fast: 120ms;
+  --t-med: 240ms;
+  --scale: 1;
+  --border-w: 1px;
+  --focus: 3px solid var(--focus-c);
+}
+
+/* ---------- スタンダード（小4〜6） ---------- */
+:root, [data-theme="std"] {
+  --bg: #F3F6FB;
+  --bg-grad: radial-gradient(1200px 600px at 85% -10%, #E3EEFF 0%, transparent 60%), radial-gradient(900px 500px at -10% 10%, #E5FAF3 0%, transparent 55%);
+  --surface: #FFFFFF;
+  --surface-2: #F6F8FC;
+  --surface-3: #EAF0F8;
+  --line: #DCE3EE;
+  --text: #17202E;
+  --text-2: #546178;
+  --accent: #2563EB;
+  --accent-hi: #1D4FD0;
+  --accent-ink: #FFFFFF;
+  --accent-soft: #E4EDFF;
+  --accent-2: #10B39B;
+  --accent-3: #F5A524;
+  --good: #0072B2;
+  --bad: #D55E00;
+  --warn: #E69F00;
+  --focus-c: #F5A524;
+  --shadow-1: 0 1px 2px rgba(23, 32, 46, .06), 0 2px 8px rgba(23, 32, 46, .05);
+  --shadow-2: 0 8px 28px rgba(23, 32, 46, .10), 0 2px 6px rgba(23, 32, 46, .06);
+  --glow: none;
+  --key: #FFFFFF;
+  --key-ink: #2A3446;
+  --key-side: #CBD5E3;
+  --hero: linear-gradient(135deg, #2563EB 0%, #10B39B 100%);
+}
+[data-theme="std"][data-scheme="dark"] {
+  --bg: #0D1422;
+  --bg-grad: radial-gradient(1000px 600px at 90% -10%, rgba(37, 99, 235, .22) 0%, transparent 60%), radial-gradient(800px 500px at -10% 20%, rgba(16, 179, 155, .14) 0%, transparent 55%);
+  --surface: #151F31;
+  --surface-2: #1A263B;
+  --surface-3: #22304A;
+  --line: #2A3A56;
+  --text: #E8EEF8;
+  --text-2: #9DAAC2;
+  --accent: #5B8DFF;
+  --accent-hi: #7AA3FF;
+  --accent-ink: #0B1220;
+  --accent-soft: rgba(91, 141, 255, .16);
+  --accent-2: #2DD4B5;
+  --good: #56B4E9;
+  --bad: #FF8A4C;
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, .3);
+  --shadow-2: 0 10px 30px rgba(0, 0, 0, .35);
+  --key: #1E2A40;
+  --key-ink: #DDE5F2;
+  --key-side: #0B1220;
+}
+
+/* ---------- ポップ（小1〜3） ---------- */
+[data-theme="pop"] {
+  --font: var(--font-round);
+  --font-display: var(--font-round);
+  --radius: 26px;
+  --radius-sm: 16px;
+  --scale: 1.1;
+  --border-w: 2px;
+  --bg: #FFF6E6;
+  --bg-grad:
+    radial-gradient(circle at 8% 12%, #FFE1A8 0 60px, transparent 61px),
+    radial-gradient(circle at 92% 20%, #FFD0DD 0 90px, transparent 91px),
+    radial-gradient(circle at 85% 88%, #C9F1E7 0 120px, transparent 121px),
+    radial-gradient(circle at 4% 92%, #D9E9FF 0 80px, transparent 81px);
+  --surface: #FFFFFF;
+  --surface-2: #FFF9F0;
+  --surface-3: #FFEFD6;
+  --line: #F2DEC0;
+  --text: #3B2A22;
+  --text-2: #7A5E4E;
+  --accent: #FF6B3D;
+  --accent-hi: #F2552A;
+  --accent-ink: #FFFFFF;
+  --accent-soft: #FFE6DB;
+  --accent-2: #2EC4B6;
+  --accent-3: #FFC23D;
+  --good: #0072B2;
+  --bad: #D55E00;
+  --warn: #E69F00;
+  --focus-c: #0072B2;
+  --shadow-1: 0 3px 0 rgba(122, 72, 38, .12);
+  --shadow-2: 0 6px 0 rgba(122, 72, 38, .12), 0 14px 30px rgba(122, 72, 38, .12);
+  --key: #FFFFFF;
+  --key-ink: #3B2A22;
+  --key-side: #EBCFA8;
+  --hero: linear-gradient(135deg, #FF8A4C 0%, #FF6B9A 100%);
+}
+[data-theme="pop"][data-scheme="dark"] {
+  --bg: #2B2034;
+  --bg-grad:
+    radial-gradient(circle at 8% 12%, rgba(255, 194, 61, .14) 0 60px, transparent 61px),
+    radial-gradient(circle at 92% 20%, rgba(255, 107, 154, .14) 0 90px, transparent 91px),
+    radial-gradient(circle at 85% 88%, rgba(46, 196, 182, .14) 0 120px, transparent 121px);
+  --surface: #3A2D45;
+  --surface-2: #42344E;
+  --surface-3: #4C3D59;
+  --line: #5A4A68;
+  --text: #FFF3E6;
+  --text-2: #D9C3B4;
+  --accent: #FF8A5C;
+  --accent-hi: #FFA27A;
+  --accent-ink: #2B1A10;
+  --accent-soft: rgba(255, 138, 92, .18);
+  --good: #56B4E9;
+  --bad: #FF9A5C;
+  --shadow-1: 0 3px 0 rgba(0, 0, 0, .25);
+  --shadow-2: 0 6px 0 rgba(0, 0, 0, .25), 0 14px 30px rgba(0, 0, 0, .25);
+  --key: #4A3B57;
+  --key-ink: #FFF3E6;
+  --key-side: #1E1626;
+}
+
+/* ---------- スタイリッシュ（中学生以上） ---------- */
+[data-theme="sty"] {
+  --radius: 14px;
+  --radius-sm: 8px;
+  --bg: #07090F;
+  --bg-grad:
+    radial-gradient(900px 500px at 100% 0%, rgba(0, 229, 255, .10) 0%, transparent 60%),
+    radial-gradient(800px 600px at 0% 100%, rgba(255, 61, 203, .09) 0%, transparent 60%),
+    linear-gradient(rgba(255, 255, 255, .025) 1px, transparent 1px) 0 0 / 100% 32px;
+  --surface: rgba(20, 24, 36, .82);
+  --surface-2: rgba(255, 255, 255, .04);
+  --surface-3: rgba(255, 255, 255, .07);
+  --line: rgba(255, 255, 255, .10);
+  --text: #E9EDF6;
+  --text-2: #8E97AE;
+  --accent: #00E5FF;
+  --accent-hi: #66F0FF;
+  --accent-ink: #001318;
+  --accent-soft: rgba(0, 229, 255, .12);
+  --accent-2: #FF3DCB;
+  --accent-3: #B8FF3D;
+  --good: #56B4E9;
+  --bad: #FF8A4C;
+  --warn: #F0E442;
+  --focus-c: #F0E442;
+  --shadow-1: 0 0 0 1px rgba(255, 255, 255, .06);
+  --shadow-2: 0 0 0 1px rgba(255, 255, 255, .08), 0 20px 50px rgba(0, 0, 0, .5);
+  --glow: 0 0 18px rgba(0, 229, 255, .45), 0 0 2px rgba(0, 229, 255, .9);
+  --glow-2: 0 0 18px rgba(255, 61, 203, .45);
+  --key: #121725;
+  --key-ink: #C9D2E6;
+  --key-side: #04060A;
+  --hero: linear-gradient(120deg, #00E5FF 0%, #7A5CFF 50%, #FF3DCB 100%);
+}
+[data-theme="sty"][data-scheme="light"] {
+  --bg: #EEF1F7;
+  --bg-grad: radial-gradient(900px 500px at 100% 0%, rgba(0, 145, 168, .10) 0%, transparent 60%), radial-gradient(800px 600px at 0% 100%, rgba(194, 24, 143, .08) 0%, transparent 60%);
+  --surface: #FFFFFF;
+  --surface-2: #F5F7FB;
+  --surface-3: #E9EDF5;
+  --line: #D5DBE7;
+  --text: #0E1220;
+  --text-2: #586178;
+  --accent: #007C91;
+  --accent-hi: #006577;
+  --accent-ink: #FFFFFF;
+  --accent-soft: rgba(0, 124, 145, .10);
+  --accent-2: #B5177F;
+  --accent-3: #5C8A00;
+  --good: #0072B2;
+  --bad: #C24E00;
+  --focus-c: #B5177F;
+  --shadow-1: 0 1px 2px rgba(14, 18, 32, .08);
+  --shadow-2: 0 12px 34px rgba(14, 18, 32, .12);
+  --glow: 0 0 0 1px rgba(0, 124, 145, .25);
+  --key: #FFFFFF;
+  --key-ink: #1C2333;
+  --key-side: #C9D0DE;
+}
+
+/* ---------- コントラストを高く ---------- */
+:root[data-contrast="high"][data-scheme] {
+  --border-w: 2px;
+  --line: currentColor;
+  --text-2: var(--text);
+  --shadow-1: none;
+  --shadow-2: none;
+  --glow: none;
+  --bg-grad: none;
+}
+:root[data-contrast="high"][data-scheme="light"][data-theme] { --bg: #FFFFFF; --surface: #FFFFFF; --surface-2: #FFFFFF; --text: #000000; --accent: #0033AA; --accent-hi: #002277; --accent-ink: #FFFFFF; --good: #004C80; --bad: #A33A00; --key: #FFFFFF; --key-ink: #000; --focus-c: #000; }
+:root[data-contrast="high"][data-scheme="dark"][data-theme] { --bg: #000000; --surface: #000000; --surface-2: #0A0A0A; --text: #FFFFFF; --accent: #7FF0FF; --accent-ink: #000; --good: #8FD3FF; --bad: #FFB07A; --key: #000; --key-ink: #FFF; --focus-c: #FFE600; }
+
+/* ---------- 文字の大きさ ---------- */
+html { font-size: calc(16px * var(--scale)); }
+html[data-fs="s"] { font-size: calc(14px * var(--scale)); }
+html[data-fs="l"] { font-size: calc(18.5px * var(--scale)); }
+html[data-fs="xl"] { font-size: calc(21px * var(--scale)); }
+
+/* ---------- 基本 ---------- */
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  min-height: 100dvh;
+  font-family: var(--font);
+  color: var(--text);
+  background: var(--bg-grad), var(--bg);
+  background-color: var(--bg);
+  background-attachment: fixed;
+  line-height: 1.65;
+  letter-spacing: .02em;
+  font-feature-settings: "palt" 1;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+[data-theme="pop"] body { letter-spacing: .04em; }
+img, svg { display: block; max-width: 100%; }
+button, input, select, textarea { font: inherit; color: inherit; letter-spacing: inherit; }
+button { cursor: pointer; }
+a { color: var(--accent); text-underline-offset: .2em; }
+h1, h2, h3 { font-family: var(--font-display); line-height: 1.3; margin: 0; letter-spacing: .03em; }
+p { margin: 0; }
+ruby rt { font-size: .5em; letter-spacing: 0; color: var(--text-2); }
+
+:focus { outline: none; }
+:focus-visible { outline: var(--focus); outline-offset: 3px; border-radius: 6px; }
+[tabindex="-1"]:focus, [tabindex="-1"]:focus-visible { outline: none; }
+
+.sr-only { position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.skip { position: absolute; left: 8px; top: -60px; z-index: 100; padding: 10px 16px; border-radius: var(--radius-sm); background: var(--accent); color: var(--accent-ink); font-weight: 700; transition: top var(--t-fast); }
+.skip:focus { top: 8px; }
+
+.num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; letter-spacing: 0; }
+[data-theme="pop"] .num { font-family: var(--font-round); }
+
+/* ---------- 枠 ---------- */
+#app { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; }
+.topbar {
+  position: sticky; top: 0; z-index: 20;
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 10px max(16px, env(safe-area-inset-left)) 10px max(16px, env(safe-area-inset-right));
+  background: color-mix(in srgb, var(--bg) 78%, transparent);
+  backdrop-filter: saturate(1.4) blur(14px);
+  -webkit-backdrop-filter: saturate(1.4) blur(14px);
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+}
+.brand { display: flex; align-items: center; gap: 10px; text-decoration: none; color: var(--text); min-width: 0; }
+.brand-mark { width: 36px; height: 36px; flex: none; }
+.brand-name { font-family: var(--font-display); font-weight: 800; font-size: 1.08rem; white-space: nowrap; letter-spacing: .04em; }
+.brand-name-2 { color: var(--accent); }
+[data-theme="sty"] .brand-name { letter-spacing: .14em; font-weight: 700; font-size: .95rem; }
+[data-theme="sty"] .brand-name-2 { text-shadow: var(--glow); }
+.topnav { display: flex; align-items: center; gap: 8px; }
+
+main { flex: 1; width: 100%; max-width: var(--maxw); margin: 0 auto; padding: 20px 16px 48px; }
+[data-screen="play"] main, [data-screen="falling"] main { padding-top: 12px; }
+
+.boot { display: flex; gap: 8px; justify-content: center; padding: 30vh 0; }
+.boot-dot { width: 12px; height: 12px; border-radius: 50%; background: var(--accent); animation: bootdot 1s infinite var(--ease); }
+.boot-dot:nth-child(2) { animation-delay: .15s; } .boot-dot:nth-child(3) { animation-delay: .3s; }
+@keyframes bootdot { 0%, 100% { transform: translateY(0); opacity: .4; } 50% { transform: translateY(-10px); opacity: 1; } }
+
+.screen-enter { animation: screen-in .36s var(--ease) both; }
+@keyframes screen-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+
+@media (max-width: 520px) {
+  .brand-name-2 { display: none; }
+  main { padding: 14px 16px 40px; }
+}
+@media (max-width: 360px) {
+  .brand-name { font-size: .95rem; }
+}
+
+/* 動きを減らす */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
+}
+[data-motion="off"] *, [data-motion="off"] *::before, [data-motion="off"] *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; }

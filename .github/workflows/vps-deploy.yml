@@ -3,7 +3,7 @@ name: Deploy to VPS
 # 必要なシークレット: VPS_HOST（IPアドレス）, ADMIN_PASSWORD, VPS_PASSWORD（または VPS_SSH_KEY）
 # 任意: VPS_USER（既定 root）, SITE_DOMAIN（独自ドメイン。なければ <IP>.sslip.io で自動HTTPS）
 # 任意: DYA_PIN（ミニゲームの暗証番号・数字4〜12桁）。ミニゲームはこのリポジトリの dya/ を /dya/ で動かす。
-# 任意: TYPING_DOMAIN（タイピング typing/ を出すホスト名。なければ typing.<IP>.sslip.io。お店とは別のホストで配る）
+# 任意: TYPING_DOMAIN（タイピングゲーム typinggame/ を出すホスト名。なければ typing.<IP>.sslip.io。お店とは別のホストで配る）
 on:
   push:
     branches: [main]
