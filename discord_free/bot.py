@@ -2761,6 +2761,7 @@ class FreeBot(discord.Client):
                 await self.xbot_tick()
                 await self.muse_tick()
                 await self.freellm_tick()
+                await self.codexrc_tick()
             except Exception:  # noqa: BLE001  見張りが落ちてもお店は止めない
                 log.exception("free: watch failed")
             await asyncio.sleep(self.WATCH_EVERY)
@@ -2860,6 +2861,21 @@ class FreeBot(discord.Client):
 
     # ---- 🤝 Muse Bridge（くわしくは musebridge.py・2026-12-07）
     MUSE_EVERY = 60
+
+    async def codexrc_tick(self) -> None:
+        """📱 Codex のリモート操作（discord_free/codexrc.py）：止まっていれば起こす（1分ごと・設定 codex_rc_on が False なら何もしない）。"""
+        if self.settings.get("codex_rc_on") is False:
+            return
+        if time.time() - getattr(self, "_codexrc_at", 0.0) < 60:
+            return
+        self._codexrc_at = time.time()
+        from discord_free import codexrc
+        try:
+            if await asyncio.to_thread(codexrc.installed) and not await asyncio.to_thread(codexrc.running):
+                line = await asyncio.to_thread(codexrc.start)
+                log.warning("free: Codex のリモート操作を起動しました（%s）", line[:80])
+        except Exception:  # noqa: BLE001  Codex の不調でお店は止めない
+            log.exception("free: codexrc tick failed")
 
     async def freellm_tick(self) -> None:
         """🆓 FreeLLM（discord_free/freellm.py）：入れてあって止まっていれば起こす（1分ごと・設定 freellm_on が False なら何もしない）。"""
