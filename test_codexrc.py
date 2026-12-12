@@ -33,5 +33,15 @@ class CodexRC(unittest.TestCase):
             self.assertEqual(C.pair(), "AB12-CD34")
 
 
+class Launchd(unittest.TestCase):
+    def test_managed_when_plist_exists(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "x.plist"
+            with patch.object(C, "DAEMON_PLIST", f):
+                self.assertFalse(C.launchd_managed())
+                f.write_text("x")
+                self.assertTrue(C.launchd_managed())
+
+
 if __name__ == "__main__":
     unittest.main()

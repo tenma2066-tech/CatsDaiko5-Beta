@@ -2871,6 +2871,8 @@ class FreeBot(discord.Client):
         self._codexrc_at = time.time()
         from discord_free import codexrc
         try:
+            if await asyncio.to_thread(codexrc.launchd_managed):
+                return   # root の見張り役（LaunchDaemon）がいる → ボットは見張らない（二重にしない）
             if await asyncio.to_thread(codexrc.installed) and not await asyncio.to_thread(codexrc.running):
                 line = await asyncio.to_thread(codexrc.start)
                 log.warning("free: Codex のリモート操作を起動しました（%s）", line[:80])

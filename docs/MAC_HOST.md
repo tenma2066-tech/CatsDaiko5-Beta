@@ -18,6 +18,7 @@ TN SHOP の本番は自宅の MacBook Air（M2・macOS 15.4）で動いている
 | `com.tnshop.boot.tor` | Tor（ツムツムのログイン用 SOCKS 127.0.0.1:9050） | nakayamatoshirou | `~/catsdaiko-host/logs/boot-tor.log` |
 | `com.tnshop.boot.shop` | お店（Flask＋Discord ボット。`~/catsdaiko-host/run.sh`） | nakayamatoshirou | `~/catsdaiko-host/logs/app.log` |
 | `com.tnshop.boot.claude` | Claude Code Remote Control（`claude remote-control --name MacBook-Air`） | nakayamatoshirou | `~/Library/Logs/ClaudeRemote/output.log` |
+| `com.tnshop.boot.codex` | Codex のリモート操作の見張り（iPhone の Codex アプリから使う・`~/catsdaiko-host/unattended/start-codex.sh`→`codex-loop.sh`・30秒ごとに起こす・2026-12-12） | nakayamatoshirou | `~/Library/Logs/CodexRemote/output.log` |
 
 - どれも `KeepAlive`（落ちたら15秒後に起動し直す。ネットの見張りは30秒）。
 - 起動スクリプトは `~/catsdaiko-host/unattended/start-{tor,shop,claude}.sh`。共通部品 `common.sh`：

@@ -1,10 +1,12 @@
 """📱 Codex のリモート操作（iPhone の Codex アプリからこの Mac を使う）を常駐させる（2026-12-12 オーナー「Codex も Claude と同じように永久常駐に」）。
 
-- Claude の常駐は LaunchDaemon（root・オーナーがコンソールで入れたもの）。こちらは sudo を使えないので、
-  お店のボット（Mac の起動と同時に動く）が1分ごとに見張って、止まっていれば `codex remote-control start` で起こす。
+- 2026-12-12：オーナーが sudo を渡したので、Claude と同じ LaunchDaemon（com.tnshop.boot.codex）を入れた。
+  見張り役 ~/catsdaiko-host/unattended/start-codex.sh → codex-loop.sh が30秒ごとに確かめて起こす（ボットに頼らない）。
+  LaunchDaemon が無いときだけ、お店のボットが1分ごとに見張る（前の形・予備）。
 - 動いているかは、Codex の窓口（~/.codex/app-server-control/app-server-control.sock）につながるかで見る。
-- iPhone とつなぐコードは `codex remote-control pair`（短い時間だけ使える）。止めるときは設定 codex_rc_on=False（ボットはもう起こさない）
-  ＋ `codex remote-control stop`。
+- iPhone とつなぐコードは `codex remote-control pair`（短い時間だけ使える）。
+- 止めるとき：`sudo launchctl bootout system/com.tnshop.boot.codex`（見張り役を外す）＋ `codex remote-control stop`。
+  LaunchDaemon を外したあとボットにも見張らせないなら、設定 codex_rc_on=False。
 """
 from __future__ import annotations
 
@@ -14,11 +16,17 @@ import subprocess
 from pathlib import Path
 
 CODEX = "/opt/homebrew/bin/codex"
+DAEMON_PLIST = Path("/Library/LaunchDaemons/com.tnshop.boot.codex.plist")   # 2026-12-12 オーナーが sudo を渡して「完全体」に＝Claude と同じ root の見張り役
 SOCK = Path.home() / ".codex" / "app-server-control" / "app-server-control.sock"
 
 
 def installed() -> bool:
     return os.path.exists(CODEX)
+
+
+def launchd_managed() -> bool:
+    """LaunchDaemon（~/catsdaiko-host/unattended/start-codex.sh・30秒ごとの見張り）が入っていれば、ボットは見張らない（二重にしない）。"""
+    return DAEMON_PLIST.exists()
 
 
 def running() -> bool:
