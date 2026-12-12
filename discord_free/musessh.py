@@ -47,7 +47,10 @@ def _write_config() -> None:
         f"SetEnv PATH={PATH_ENV}", ""]), encoding="utf-8")
     (DIR / "torrc").write_text("\n".join([
         "SocksPort 0", f"DataDirectory {DIR / 'tor-data'}", f"HiddenServiceDir {DIR / 'onion'}",
-        f"HiddenServicePort 22 127.0.0.1:{PORT}", f"Log notice file {DIR / 'tor.log'}", ""]), encoding="utf-8")
+        f"HiddenServicePort 22 127.0.0.1:{PORT}", f"Log notice file {DIR / 'tor.log'}",
+        # 2026-12-12 オーナー「もっと最速に」：シングルオニオン（Mac 側の遠回り＝3ホップをやめる・アドレスはそのまま）。
+        # 入れる人・入れる道は変わらない（鍵だけ・この入口だけ）。代わりに「この入口がこの Mac だ」と隠す力は弱くなる。
+        "HiddenServiceSingleHopMode 1", "HiddenServiceNonAnonymousMode 1", ""]), encoding="utf-8")
 
 
 def _pid_alive(name: str) -> int:
