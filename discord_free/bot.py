@@ -2760,6 +2760,7 @@ class FreeBot(discord.Client):
                 await self.invite_tick()
                 await self.xbot_tick()
                 await self.muse_tick()
+                await self.freellm_tick()
             except Exception:  # noqa: BLE001  見張りが落ちてもお店は止めない
                 log.exception("free: watch failed")
             await asyncio.sleep(self.WATCH_EVERY)
@@ -2859,6 +2860,21 @@ class FreeBot(discord.Client):
 
     # ---- 🤝 Muse Bridge（くわしくは musebridge.py・2026-12-07）
     MUSE_EVERY = 60
+
+    async def freellm_tick(self) -> None:
+        """🆓 FreeLLM（discord_free/freellm.py）：入れてあって止まっていれば起こす（1分ごと・設定 freellm_on が False なら何もしない）。"""
+        if self.settings.get("freellm_on") is False:
+            return
+        if time.time() - getattr(self, "_freellm_at", 0.0) < 60:
+            return
+        self._freellm_at = time.time()
+        from discord_free import freellm
+        try:
+            if await asyncio.to_thread(freellm.installed) and not await asyncio.to_thread(freellm.pid):
+                n = await asyncio.to_thread(freellm.start)
+                log.warning("free: FreeLLM を起動しました（%s）", n)
+        except Exception:  # noqa: BLE001  FreeLLM の不調でお店は止めない
+            log.exception("free: freellm tick failed")
 
     async def muse_tick(self) -> None:
         """1分ごと：muse-bridge を取り込み、お願いを振り分ける（重い道具もあるので裏で・重ならないように）。"""
