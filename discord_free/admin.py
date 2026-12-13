@@ -32,7 +32,7 @@ TITLES = {"admin_orders": "🧾 注文・売上", "admin_users": "👥 お客さ
 SHOP_JA = {"nyanko": "🐱 にゃんこ", "tsum": "🟢 ツムツム", "puni": "👻 ぷにぷに", "ticket": "🎫 チケット", "support": "💝 支援",
            "source": "📦 ソース", "ai": "🤖 AIチャット", "kuji": "🎰 くじ",
            # 2026-12-09：売上の内訳で内部の名前（boku など）のまま出ていたものを足した
-           "boku": "👹 ボク殺3", "psp": "⚾ プロスピ", "psp2": "⚾ プロスピ（新）", "psp_acct": "⚾ プロスピ初期垢",
+           "boku": "👹 ボク殺3", "psp": "⚾ プロスピ", "psp2": "⚾ プロスピ（新）", "psp_acct": "⚾ プロスピ初期垢", "phanpara": "🌀 ファンパレ",
            "promo": "📣 有料宣伝", "vend": "🥤 自販機", "vp_fee": "🤝 VEGA Pro 契約"}
 PAID_STATES = ("paid", "starting", "started", "done")
 
@@ -65,6 +65,11 @@ def section_text(kind: str, bot) -> str:
         first = P.stock_summary(bot.psp_stock.items()).splitlines()[0]
         return (head + "プロスピ代行の作業待ち（手作業の代行）と、リセマラ垢の在庫。\n"
                 + f"🎌 作業待ち：**{bot.psp_creds.count()}件**　／　{first}")
+    if kind == "admin_phanpara":
+        from discord_free import phanpara as PP
+        live = "✅ 自動実行オン（PHANPARA_LIVE）" if PP.live_on() else "✋ 自動実行オフ（PHANPARA_LIVE=1 で有効・オーナー作業待ち）"
+        return (head + "ファンパレ代行の作業待ち（廻珠回収・初期垢作成）。\n"
+                + f"🌀 作業待ち：**{bot.phanpara_creds.count()}件**　／　{live}")
     if kind == "admin_emergency":
         return head + EMERGENCY_TEXT
     if kind == "admin_vend":
@@ -453,7 +458,7 @@ ACTIONS = {"jobs": _jobs, "recent": _recent, "sales": _sales, "pause": _pause, "
 # ================================================================ 💴 料金・割引（5枚目）
 import payments  # noqa: E402
 
-PRICE_GROUPS = {"nyanko": "🐱 にゃんこ", "tsum": "🟢 ツムツム", "puni": "👻 ぷにぷに", "boku": "👹 ボク殺3", "psp2": "🎌 プロスピ（新）", "other": "🎫 チケット・ソース"}
+PRICE_GROUPS = {"nyanko": "🐱 にゃんこ", "tsum": "🟢 ツムツム", "puni": "👻 ぷにぷに", "boku": "👹 ボク殺3", "psp2": "🎌 プロスピ（新）", "phanpara": "🌀 ファンパレ", "other": "🎫 チケット・ソース"}
 DEFAULT_KYASH_OFF = 20
 
 
@@ -466,6 +471,8 @@ def price_group(key: str) -> str:
         return "boku"
     if key.startswith("psp2_"):
         return "psp2"
+    if key.startswith("phanpara_"):
+        return "phanpara"
     if key.startswith(("ticket_", "source_")):
         return "other"
     return "nyanko"
@@ -1518,6 +1525,53 @@ async def _psp2_wait(ia):
                 title="🎌 プロスピ（新）作業待ち", view=v)
 
 
+def phanpara_run_button(ref: str) -> discord.ui.Button:
+    """ファンパレ作業待ちの注文を、手動で再実行する（管理者だけ）。"""
+    b = discord.ui.Button(label=f"▶️ 再実行 {ref[:12]}", style=discord.ButtonStyle.success)
+
+    async def cb(ia):
+        if not _guard(ia):
+            return await ia.response.send_message(DENIED, ephemeral=True)
+        await _run_op(ia, "phanpara_run", {"ref": ref}, defer=True)
+    b.callback = cb
+    return b
+
+
+def phanpara_stop_button(ref: str) -> discord.ui.Button:
+    b = discord.ui.Button(label=f"⏹ 止める {ref[:12]}", style=discord.ButtonStyle.danger)
+
+    async def cb(ia):
+        if not _guard(ia):
+            return await ia.response.send_message(DENIED, ephemeral=True)
+        await _run_op(ia, "phanpara_stop", {"ref": ref}, defer=True)
+    b.callback = cb
+    return b
+
+
+async def _phanpara_wait(ia):
+    """ファンパレで、支払い済み・結果なしの注文の一覧＋再実行／停止ボタン。"""
+    await _thinking(ia)
+    from discord_free import bot as B
+    from discord_free import phanpara as PP
+    rows = await ia.client.phanpara_wait_rows()
+    if not rows:
+        return await _send(ia, "🌀 作業待ちのファンパレ代行はありません。", title="🌀 ファンパレ作業待ち")
+    out, v = [], discord.ui.View(timeout=900)
+    for r in rows[:15]:
+        when = time.strftime("%m/%d %H:%M", time.localtime(r["at"])) if r["at"] else "--/--"
+        who = f"<@{r['uid']}>" if r["uid"] else "（不明）"
+        state = f"実行中（{r['elapsed'] // 60}分）" if r["running"] else "作業待ち"
+        out.append(f"`{when}` {PP.menu_label(r['menu'])}　{who}／{state}"
+                   + (f"／{r['detail']}" if r["detail"] else "")
+                   + f"（受付番号 `{r['ref']}`）")
+        if len(v.children) < 24:   # 1注文=3ボタン（Discord の上限25以内に収める）
+            v.add_item(B.phanpara_cred_button(r["ref"]))
+            v.add_item(phanpara_run_button(r["ref"]))
+            v.add_item(phanpara_stop_button(r["ref"]))
+    await _send(ia, "\n".join(out) + "\n-# 🔑 連携情報・▶️ 再実行・⏹ 止める（項目の区切りで止まります）。",
+                title="🌀 ファンパレ作業待ち", view=v)
+
+
 async def _psp_addstock(ia):
     await ia.response.send_modal(PspStockModal())
 
@@ -1557,7 +1611,7 @@ class PspBulkModal(discord.ui.Modal, title="新規垢を量産して在庫へ"):
 
 ACTIONS.update({"report": _report, "aicost": _aicost, "kujihist": _kujihist, "safe_restart": _safe_restart,
                 "cancel_restart": _cancel_restart, "force_restart": _force_restart, "psp_wait": _psp_wait,
-                "psp2_wait": _psp2_wait,
+                "psp2_wait": _psp2_wait, "phanpara_wait": _phanpara_wait,
                 "psp_addstock": _psp_addstock, "psp_stock": _psp_stock, "psp_bulk": _psp_bulk})
 
 
@@ -1722,6 +1776,18 @@ class PspAdminView(discord.ui.View):
 
 TITLES["admin_psp"] = "🎌 プロスピ"
 VIEWS["admin_psp"] = PspAdminView
+
+class PhanparaAdminView(discord.ui.View):
+    """🌀 ファンパレ（管理）：作業待ち。"""
+
+    def __init__(self):
+        super().__init__(timeout=None)
+        _btn(self, "🌀 ファンパレ作業待ち", "free:adm:phanpara", "phanpara_wait", discord.ButtonStyle.primary)
+
+
+TITLES["admin_phanpara"] = "🌀 ファンパレ"
+VIEWS["admin_phanpara"] = PhanparaAdminView
+
 
 
 # ================================================================ 🥤 自販機（ソースコードなどを並べて売る。くわしくは vend.py）

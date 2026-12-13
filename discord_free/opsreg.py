@@ -218,6 +218,7 @@ VPS_AUTH_OPS = frozenset({
     "pp_login_sms", "pp_login_cancel", "pp_weblogin_cancel", "ky_login_verify", "ky_logout",
     "psp_done", "psp_addstock", "psp_run", "psp_bulk",
     "psp2_run",   # 新エンジンの手動再実行（お客さんの垢で代行を始めるため、旧 psp_run と同じ扱い）
+    "phanpara_run",   # ファンパレの手動再実行（お客さんの垢で代行を始めるため、同じ扱い）
 })
 
 
@@ -1295,6 +1296,25 @@ async def _psp2_run(bot, a):
     args=(Arg("ref", "受付番号", max_len=60),))
 async def _psp2_stop(bot, a):
     return await bot.psp2_manual_stop(a["ref"])
+
+
+# ---- ファンパレ代行の管理導線。連携情報そのものは台帳に載せない
+# （Discord の管理者だけのボタンで見る。psp2 と同じ方針）。
+@op("phanpara_wait", "🌀 ファンパレ作業待ち", "orders")
+async def _phanpara_wait(bot, a):
+    return await bot.phanpara_wait_text()
+
+
+@op("phanpara_run", "▶️ ファンパレ：手動で再実行", "orders", "change",
+    args=(Arg("ref", "受付番号", max_len=60),))
+async def _phanpara_run(bot, a):
+    return await bot.phanpara_manual_run(a["ref"])
+
+
+@op("phanpara_stop", "⏹ ファンパレ：ジョブを止める", "orders", "change",
+    args=(Arg("ref", "受付番号", max_len=60),))
+async def _phanpara_stop(bot, a):
+    return await bot.phanpara_manual_stop(a["ref"])
 
 
 # ================================================================ PayPay のログイン（電話番号＋パスワード → SMS のリンク）・請求リンクの試し

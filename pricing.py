@@ -27,6 +27,10 @@ PRICES = {"chara": 50, "crash": 50, "ban_guarantee": 500, "clone": 100, "other":
           # 試練はエナジー予算ティア別（予算は上のティアへ切り上げ。全ティア未設定＝0円）
           "psp2_trial_50": 0, "psp2_trial_100": 0, "psp2_trial_200": 0,
           "psp2_trial_375": 0, "psp2_trial_750": 0,
+          # ファンパレ代行（phanpara。金額は未設定＝0円で追加し、管理パネルの料金変更（price_set）で決める。
+          # 設定されるまでは /api/phanpara/order が注文を断る。既存キーの金額は変えていない）
+          "phanpara_full": 0, "phanpara_tower": 0, "phanpara_story": 0,
+          "phanpara_bosses": 0, "phanpara_initial": 0,
           # チケット（クーポンコード式。全部門で使える）
           "ticket_once": 1000, "ticket_day": 500, "ticket_unlimited": 9800,
           # ソースコード購入（このお店の仕組み一式の zip）
@@ -59,6 +63,11 @@ PRICE_LABELS = {"chara": "キャラ指定（1体・1項目ごと）", "crash": "
                 "psp2_trial_200": "プロスピ（新）：試練アイテム周回（エナジー予算200ティア）",
                 "psp2_trial_375": "プロスピ（新）：試練アイテム周回（エナジー予算375ティア）",
                 "psp2_trial_750": "プロスピ（新）：試練アイテム周回（エナジー予算750ティア）",
+                "phanpara_full": "ファンパレ：廻珠回収フルセット",
+                "phanpara_tower": "ファンパレ：夢幻廻楼全踏破",
+                "phanpara_story": "ファンパレ：ストーリー全クリア",
+                "phanpara_bosses": "ファンパレ：強敵邂逅",
+                "phanpara_initial": "ファンパレ：初期垢作成（廻珠回収済み）",
                 "ticket_once": "チケット：1回なんでも無料", "ticket_day": "チケット：期間無料（1日・長いほど割安になる基準）",
                 "ticket_unlimited": "チケット：期間無料（無制限）",
                 "source_code": "ソースコード購入（一式・zip）"}
@@ -212,6 +221,17 @@ def compute_psp2_amount(menu, energy_budget=None) -> tuple[int, list]:
         return sum(p for _, _, p in rows), rows
     price = int(PRICES.get(psp2.price_key(menu), 0) or 0)
     return price, [(f"プロスピ（新）：{psp2.MENUS[menu][1]}", 1, price)]
+
+
+def compute_phanpara_amount(menu) -> tuple[int, list]:
+    """ファンパレ代行の金額を決める（サーバー側の正）。戻り値は (合計, 内訳)。
+    注文は1件につき1メニュー。料金は PRICES の phanpara_*（未設定は0円）。
+    0円の間は注文を受け付けない（/api/phanpara/order 側で断る）。"""
+    from discord_free import phanpara
+    if menu not in phanpara.MENUS:
+        return 0, []
+    price = int(PRICES.get(phanpara.price_key(menu), 0) or 0)
+    return price, [(f"ファンパレ：{phanpara.MENUS[menu][1]}", 1, price)]
 
 
 def compute_puni_amount(menus, qty=None) -> tuple[int, list]:

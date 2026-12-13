@@ -522,6 +522,8 @@ class StatusAndAdmin(unittest.TestCase):
             fake.psp_creds, fake.psp_stock = P.CredStore(None), P.StockStore(None)
             from discord_free import vend as V
             fake.vend = V.Store(None)                                                   # 🥤 自販機の中身
+            from discord_free import phanpara as PP
+            fake.phanpara_creds = PP.CredStore(None)                                    # 🌀 ファンパレの作業待ち
             ids, total = set(), 0
             for kind in core.ADMIN_KINDS:
                 text, view = await B.FreeBot.panel_content(fake, kind)

@@ -286,6 +286,17 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+- **2026-12-13 ファンパレ（呪術廻戦 ファントムパレード）代行を新規追加（ブランチ feat/phanpara-integration・未マージ）**
+  - 依頼：オーナーの指示「上手く動いてる！ディスコード導入しよう」。前提として、データ連携ID＋パスワードの預かり→Verify→Execute→空値Login→refresh運用→廻珠回収（実測で残高71,040級）→返却用連携ID再発行の全工程と、新規登録（空値Integrity受理）→チュートリアルSkip（POST・1回）→初期配布回収の初期垢生産ラインが、使い捨て垢で実証済み。
+  - メニュー5つ：💎廻珠回収フルセット（ストーリー＋外伝＋夢幻廻楼90階・異相20階・秘境＋スペシャル＋強敵邂逅到達分＋ミッション回収）／🗼夢幻廻楼全踏破（通常90＋異相20＋秘境）／📖ストーリー全クリア（メイン353＋外伝）／👹強敵邂逅（挑戦ストック週+4・上限20の律速を説明に明記）／🆕初期垢作成（廻珠回収済み。受注生産。到達残高目安約71,000＝即日分・実働約1.5〜2.5時間、強敵初回分はストック律速・パネル／ログボ約6,640は約3週間の時間律速で対象外、と説明に明記）。お預かり型は注文時にデータ連携ID＋パスワードを受け取り、完了時に新しい連携ID＋パスワードで返す。
+  - 実装：クライアント本体は discord_free/phanpara_client/（CRYPT送受信・セッション維持・マスタキャッシュ・回収ランナー）。秘密素材（ApiKey・EnvironmentData・マスタキャッシュ・注文ごとのトークン0600）はリポジトリ外 ~/catsdaiko-host/phanpara/（PHANPARA_HOME で変更可）に置く。連携情報・返却情報は注文台帳に入れず、AES-GCM暗号化の別ファイル（鍵 phanpara.key・権限600）に預かる（psp2 と同じ方針）。
+  - 安全装置：自動実行は PHANPARA_LIVE=1 のときだけ（既定オフ。オフの間はオーナー作業待ち）。Verify が通ってから Execute（失敗時はアカウント無傷）。Execute 後は実行済みフラグを経過に残し、再開時は再実行せず refresh から続ける（進捗はサーバー状態が正で冪等）。制限系（AccountBan／IntegrityViolated／UserRestricted／NeedReCaptcha系・未知警告・Restricted）で即停止し自動再開しない（管理者通知＋返却用連携ID発行を試行）。205/Code25 はAP不足として無料→アイテム→廻珠の順に回復し、廻珠消費は上限（PHANPARA_AP_SPEND_CAP・既定1000）付きで消費量を完了DMに明記。同一項目の再試行は初回＋1回まで。同一連携IDの二重注文ガード、ジョブ上限時間（メニュー別2〜7時間）＋協調停止、pending の30分定期再開（1起動あたり12回まで・管理者停止は自動再開しない）。初期垢の新規登録は同時1件＋間隔（PHANPARA_REGISTER_INTERVAL_SEC・既定600秒）のペースガード付き（同一IP連続登録の制限が未確認のため）。
+  - 導線：パネル種別 phanpara を PANEL_KINDS に登録（入れ忘れ防止のテスト付き）、/phanpara-setup、一括設置レイアウトに「🌀｜ファンパレ代行」、管理パネル「🌀 ファンパレ」（admin_phanpara・作業待ち一覧＋連携情報／再実行／停止ボタン）、opsreg に phanpara_wait／phanpara_run（VPS経由は二段構え対象）／phanpara_stop、料金グループ phanpara、売上内訳ラベル。
+  - お金への影響：料金キー phanpara_full／phanpara_tower／phanpara_story／phanpara_bosses／phanpara_initial を**全て0円未設定**で追加（既存キーの金額は変更なし）。設定されるまで /api/phanpara/order が注文を断る（price_unset）。料金決定はオーナー判断。
+  - テスト：test_discord_phanpara.py・test_discord_phanpara_engine.py（メニュー・料金・預かり・注文API・ボット配線・ゲート・Verify失敗でExecuteしない・制限系即停止と返却・AP消費上限・登録ペース・チュートリアルSkip正規形）。実通信なし（偽クライアント・モック輸送）。
+  - 主なファイル：discord_free/phanpara.py・discord_free/phanpara_engine.py・discord_free/phanpara_client/（client・runner・masters・transport・token_store・envdata・crypto_util）・discord_free/bot.py・discord_free/admin.py・discord_free/opsreg.py・discord_free/core.py・pricing.py・app.py・test_discord_phanpara.py・test_discord_phanpara_engine.py
+  - 残る判断・作業：料金設定・マージはオーナー判断。マージ後のMac反映は、素材（api_key.bin・environment_data.json）を ~/catsdaiko-host/phanpara/ に配置（権限600）→ PHANPARA_LIVE=1 で有効化 → /phanpara-setup でパネル設置 → 管理者タダ注文で通し確認。VEGA Pro への出品は未対応（別途判断）。
+
 - **2026-12-13 プロスピ代行（新）の細部を作り込み：試練ティア料金・系統指定・管理導線・定期再開・ジョブ上限時間（ブランチ feat/psp2-polish・未マージ。土台は feat/psp2-trial-items）**
   - 依頼：オーナーの指示「あとは細かくいろいろ作って」。監査で残していた改善提案（P1管理導線・P2定期再開・P3上限時間）と、試練の料金ティア・系統指定・文言を一通り実装した。
   - 試練ティア料金：単一キー psp2_trial を、エナジー予算ティア別キー psp2_trial_50/100/200/375/750（全て0円未設定）に置き換えた。予算は上のティアへ切り上げ（例：予算101→200ティア）、750を超えた分は追加ティアを足す（例：予算1000→750＋375ティア）。必要なティアのどれか1つでも未設定なら合計0円で注文を断る（price_unset 維持。一部だけ設定された状態で安く通さない）。金額計算は pricing.compute_psp2_amount（サーバー側の正）で、/api/psp2/order が予算・系統を検証してから計算する。メニュー表示は設定済みティアの最安値から「○円〜・予算別」。

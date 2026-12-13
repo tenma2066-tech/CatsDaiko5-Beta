@@ -27,7 +27,7 @@ from discord import app_commands
 import puni_service
 import tsum_service
 import admin_ops
-from discord_free import admin, adminai, aichat, community, core, guide, invite, xpromo, kuji, mypage, ops, psp as psp_mod, psp2 as psp2_mod, boku as boku_mod, machealth, maclink, promo, qa, records, recruit, shell, subadmin, support, terms, vend, vpslink, watch
+from discord_free import admin, adminai, aichat, community, core, guide, invite, xpromo, kuji, mypage, ops, psp as psp_mod, psp2 as psp2_mod, boku as boku_mod, phanpara as phanpara_mod, machealth, maclink, promo, qa, records, recruit, shell, subadmin, support, terms, vend, vpslink, watch
 from discord_shop.bot import load_config
 
 log = logging.getLogger("discord_free")
@@ -585,6 +585,90 @@ class Psp2StoneModal(discord.ui.Modal):
                            lambda: Psp2StoneModal(bot, {"target": raw}))
 
 
+
+# ================================================================ 🌀 ファンパレ代行（くわしくは phanpara.py）
+def phanpara_cred_button(ref: str) -> discord.ui.Button:
+    """管理者だけ：預かった連携情報（ファンパレ）を、本人にしか見えない形で出す。"""
+    b = discord.ui.Button(label="🔑 連携情報を見る", style=discord.ButtonStyle.danger, custom_id=f"phanpara:cred:{ref}")
+
+    async def cb(ia: discord.Interaction):
+        if ia.user.id not in ia.client.cfg.owners:
+            return await ia.response.send_message(DENIED, ephemeral=True)
+        c = await asyncio.to_thread(ia.client.phanpara_creds.get, ref)
+        if not c:
+            return await ia.response.send_message("情報が見つかりません（代行が終わって消したか、期限切れ）。", ephemeral=True)
+        lines = ["🔑 **連携情報**（あなたにしか見えません）",
+                 f"メニュー：{phanpara_mod.menu_label(c.get('menu', ''))}"]
+        prog = c.get("progress") or {}
+        if prog:
+            lines.append(f"経過：実行済み={bool(prog.get('executed') or prog.get('registered'))}"
+                         f"／廻珠消費={int(prog.get('currency_spent') or 0):,}"
+                         + (f"／残高={int(prog['balance']):,}" if prog.get("balance") is not None else ""))
+        if c.get("transfer_id"):
+            lines.append(f"データ連携ID：`{c.get('transfer_id', '')}`\nパスワード：`{c.get('password', '')}`")
+        oc = c.get("outcome") or {}
+        if oc.get("return_transfer_id"):
+            lines.append(f"返却用データ連携ID：`{oc.get('return_transfer_id', '')}`\nパスワード：`{oc.get('return_password', '')}`")
+        await ia.response.send_message("\n".join(lines), ephemeral=True)
+    b.callback = cb
+    return b
+
+
+class PhanparaMenuSelect(discord.ui.Select):
+    """ファンパレのメニューのプルダウン（1件につき1メニュー）。"""
+
+    def __init__(self):
+        options = [discord.SelectOption(label=phanpara_mod.menu_option(key)[0][:100],
+                                        description=phanpara_mod.menu_option(key)[1][:100], value=key)
+                   for key in phanpara_mod.MENU_ORDER]
+        super().__init__(placeholder="▶️ メニューを選ぶ…", min_values=1, max_values=1,
+                         options=options, custom_id="phanpara:menu")
+
+    async def callback(self, interaction: discord.Interaction):
+        await interaction.client.phanpara_buy(interaction, self.values[0])
+
+
+class PhanparaPanel(discord.ui.View):
+    """🌀 ファンパレ代行のパネル。メニュー（プルダウン）→ お預かり型は連携情報のモーダル、
+    初期垢作成はそのまま注文へ。"""
+
+    def __init__(self):
+        super().__init__(timeout=None)
+        self.add_item(PhanparaMenuSelect())
+        self.add_item(mypage_button(row=1))
+
+
+class PhanparaModal(discord.ui.Modal):
+    """お預かり型メニューのデータ連携ID・パスワード。中身は暗号化して預かる。"""
+
+    def __init__(self, bot: "FreeBot", prefill: dict | None = None, menu: str = "full"):
+        super().__init__(title=f"ファンパレ代行：{phanpara_mod.MENUS.get(menu, phanpara_mod.MENUS['full'])[1]}")
+        self.bot = bot
+        self.menu = menu
+        pre = prefill or {}
+        self.transfer_id = discord.ui.TextInput(
+            label="データ連携ID（ゲーム内の「データ連携」で発行）", max_length=32,
+            default=pre.get("transfer_id") or None)
+        self.password = discord.ui.TextInput(
+            label="データ連携パスワード", max_length=64, default=pre.get("password") or None)
+        self.add_item(self.transfer_id)
+        self.add_item(self.password)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        tid = str(self.transfer_id.value).strip()
+        pw, bot, menu = str(self.password.value), self.bot, self.menu
+        rows = [("データ連携ID", tid, False), ("データ連携パスワード", pw, True)]
+        if menu == "bosses":
+            rows.append(("注意", "強敵邂逅は挑戦ストック（週+4・上限20）の範囲内での実行です。残りは翌週以降の再注文になる場合があります", False))
+        if menu == "tower":
+            rows.append(("前提", "夢幻廻楼が解放済みのアカウント向けです（未解放の場合はストーリー全クリア／フルセットをご利用ください）", False))
+
+        async def go(ia):
+            await bot.phanpara_create(ia, menu, tid, pw)
+        await check_inputs(interaction, "phanpara", rows, go,
+                           lambda: PhanparaModal(bot, {"transfer_id": tid, "password": pw}, menu))
+
+
 # ================================================================ 👹 ボク殺3代行（くわしくは boku.py）
 class BokuMenuSelect(discord.ui.Select):
     """代行メニューのプルダウン（複数選択）。値段は料金の設定から出す。"""
@@ -1055,7 +1139,7 @@ def build_wizard(bot: "FreeBot", game: str) -> Wizard:
 # ツムツム・ぷにぷに・プロスピは、IP（つながり）やアカウントの状態で失敗することがあるのを、先に了承してもらう。
 TSUM_HEART_NOTE = ("❤️ ツムツムは **ハート無制限、または500個以上** をおすすめします"
                    "（ハートが足りないと、途中で止まる・失敗することがあります）。")
-RISK_GAMES = {"tsum": "ツムツム", "puni": "ぷにぷに", "psp": "プロスピ"}
+RISK_GAMES = {"tsum": "ツムツム", "puni": "ぷにぷに", "psp": "プロスピ", "phanpara": "ファンパレ"}
 RISK_NOTE = ("⚠️ **{game}は、IP（ネットのつながり）やアカウントの状態によっては、ログイン・代行に失敗することがあります。**"
              "失敗したときは「🔄 自分の状況」か「🎫 お問い合わせ」からご相談ください。")
 
@@ -2117,7 +2201,7 @@ SETUP_LAYOUT = (
     ("📌 はじめに", (("📖｜利用方法", "guide"), ("📢｜お知らせ", "news"), ("📡｜対応状況", "status"), ("✅｜認証", "verify"),
                     ("🏆｜代行実績", "record"))),
     ("🛒 代行", (("🐱｜にゃんこ代行", "nyanko"), ("🟢｜ツムツム代行", "tsum"), ("👻｜ぷにぷに代行", "puni"),
-                ("⚾｜プロスピ代行", "psp2"), ("👹｜ボク殺3代行", "boku"))),
+                ("⚾｜プロスピ代行", "psp2"), ("👹｜ボク殺3代行", "boku"), ("🌀｜ファンパレ代行", "phanpara"))),
     ("🛍 ショップ", (("🛒｜購入", "shop"), ("🎰｜tnくじ", "kuji"), ("🥤｜ソースコード", "vend"), ("💬｜aiに相談", "ai"))),
     ("🎫 サポート", (("🤖｜お問い合わせ", "qa"), ("🎫｜チケット", "ticket"))),
     ("📣 相互宣伝", (("🤝｜相互宣伝", "promo_mutual"), ("💰｜有料宣伝", "promo_paid"), ("📩｜宣伝の相談", "promo_ticket"))),
@@ -2208,6 +2292,10 @@ class FreeBot(discord.Client):
         self._psp2_announced: set[str] = set(self.settings.get("psp2_announced") or [])   # プロスピ（新）の受付を二重に知らせない
         self._psp2_tasks: dict[str, object] = {}   # プロスピ（新）の実行中ジョブ（ref → Task。二重起動しない）
         self._psp2_resume_state: dict[str, dict] = {}   # pending定期再開の試行回数・前回時刻（ref → {attempts,last,notified}）
+        self.phanpara_creds = phanpara_mod.CredStore(os.path.join(base, "discord_free_phanpara.json") if base else None)   # ファンパレの連携情報・結果（暗号化）
+        self._phanpara_announced: set[str] = set(self.settings.get("phanpara_announced") or [])   # ファンパレの受付を二重に知らせない
+        self._phanpara_tasks: dict[str, object] = {}   # ファンパレの実行中ジョブ（ref → Task。二重起動しない）
+        self._phanpara_resume_state: dict[str, dict] = {}   # pending定期再開の試行回数・前回時刻（ref → {attempts,last,notified}）
         self._boku_announced: set[str] = set(self.settings.get("boku_announced") or [])   # ボク殺3の受付を二重に知らせない
         self._boku_tasks: dict[str, object] = {}   # ボク殺3の実行中ジョブ（ref → Task。二重起動しない）
         self._ai_busy: set[int] = set()               # 返事を作っているスレッド
@@ -2260,6 +2348,7 @@ class FreeBot(discord.Client):
         self.add_view(KujiPanel())
         self.add_view(PspPanel())   # 周回メニュー（プルダウン）を再起動後も押せるように
         self.add_view(BokuPanel())   # ボク殺3の「🎮 注文する」を再起動後も押せるように
+        self.add_view(PhanparaPanel())   # ファンパレのメニュー（プルダウン）を再起動後も押せるように
         self.add_view(recruit.RecruitPanel())
         self.add_view(invite.InvitePanel())
         for v in (promo.MutualPanel(), promo.PaidPanel(), promo.PromoTicketPanel(),   # 📣 相互宣伝の3つのパネル
@@ -2412,6 +2501,12 @@ class FreeBot(discord.Client):
                 return await interaction.response.send_message(DENIED, ephemeral=True)
             await self.place_panel(interaction, "psp2", "プロスピ代行（新）パネル")
 
+        @self.tree.command(name="phanpara-setup", description="ファンパレ代行パネルを、いまのチャンネルに置く（管理者だけ）")
+        async def phanpara_setup(interaction: discord.Interaction):
+            if interaction.user.id not in self.cfg.owners:
+                return await interaction.response.send_message(DENIED, ephemeral=True)
+            await self.place_panel(interaction, "phanpara", "ファンパレ代行パネル")
+
         @self.tree.command(name="recruit-setup", description="管理者募集のパネルを、いまのチャンネルに置く（管理者だけ）")
         async def recruit_setup(interaction: discord.Interaction):
             if interaction.user.id not in self.cfg.owners:
@@ -2536,7 +2631,7 @@ class FreeBot(discord.Client):
         log.warning("discord free bot ready as %s（管理者 %d人）", self.user, len(self.cfg.owners))
         if not self._refreshed:
             self._refreshed = True
-            for step in (self.refresh_panels, self.news_split, self.after_restart, self.resume_watches, self.psp_tidy, self.psp2_tidy, self.boku_tidy, self.console_resume,
+            for step in (self.refresh_panels, self.news_split, self.after_restart, self.resume_watches, self.psp_tidy, self.psp2_tidy, self.boku_tidy, self.phanpara_tidy, self.console_resume,
                          self.run_boot_ops,
                          self.open_bots_on_boot):   # ここで失敗しても、見張り・VPS との連絡は必ず始める
                 try:
@@ -2801,6 +2896,7 @@ class FreeBot(discord.Client):
                     await self.mac_check()
                 await self.report_tick()
                 await self.psp2_resume_tick()
+                await self.phanpara_resume_tick()
                 await self.restart_tick()
                 await self.invite_tick()
                 await self.xbot_tick()
@@ -3573,6 +3669,8 @@ class FreeBot(discord.Client):
                 await self.psp2_announce(r["order"], res, int(r["user"]) if r.get("user") else None)
             if r.get("product") == "boku" and isinstance(res, dict):
                 await self.boku_deliver(r["order"], res, int(r["user"]) if r.get("user") else None)
+            if r.get("product") == "phanpara" and isinstance(res, dict):
+                await self.phanpara_announce(r["order"], res, int(r["user"]) if r.get("user") else None)
             if r.get("product") == "psp_acct" and isinstance(res, dict):
                 await self.psp_acct_deliver(r["order"], res, int(r["user"]) if r.get("user") else None)
             if r.get("product") == "promo" and isinstance(res, dict):   # 有料宣伝：あとから入金が分かった
@@ -3913,6 +4011,167 @@ class FreeBot(discord.Client):
             await self.notify(f"🎌 **プロスピ代行（新）：中断したままの注文が {len(stuck)} 件あります**（{names}）\n"
                               "再起動で実行が止まった可能性があります。作業待ちとして確認してください（引き継ぎ情報は預かりに残っています）。")
         await self.psp2_resume_pending(force=True)   # 起動時は間隔を待たず再開する
+
+    # pending（全メニュー）の定期再開：進捗はサーバー状態が正で、済んだ分は飛ばすため
+    # 再実行しても二重実行にならない。試行回数に上限を持ち、上限に達したら管理者に
+    # 知らせて自動再開を止める（手動再実行は管理導線 phanpara_run からできる）。
+    # 制限系で止まった注文は outcome が付くため、ここには来ない（自動再開しない）。
+    PHANPARA_RESUME_EVERY = 1800        # 30分
+    PHANPARA_RESUME_MAX_ATTEMPTS = 12   # 1回の起動あたりの自動再開の上限（約6時間分）
+
+    def _phanpara_start_task(self, order_id: str, ref: str) -> bool:
+        """phanparaジョブを1本だけ始める（実行中なら始めない）。始めたら True。"""
+        tasks = getattr(self, "_phanpara_tasks", None)
+        if tasks is None:
+            tasks = self._phanpara_tasks = {}
+        if ref in tasks:
+            return False
+        state = getattr(self, "_phanpara_resume_state", None)
+        if state is None:
+            state = self._phanpara_resume_state = {}
+        st = state.setdefault(ref, {"attempts": 0, "last": 0.0, "notified": False})
+        st["last"] = time.time()
+        tasks[ref] = asyncio.create_task(self.phanpara_run_job(order_id, ref))
+        return True
+
+    async def phanpara_resume_pending(self, *, force: bool = False) -> int:
+        """支払い済み・結果なしの注文を再開する（起動時と定期再開で共通）。
+
+        チュートリアル初期化待ち（not_ready）の初期垢は自動再開しない
+        （手順が確定するまで管理者判断に回す）。force=False（定期）のときは、
+        前回試行から PHANPARA_RESUME_EVERY 空いていて、試行回数が上限未満の
+        ものだけ再開する。戻り値は始めた件数。"""
+        from discord_free import phanpara_engine
+        if not (phanpara_engine.available() and phanpara_mod.live_on()):
+            return 0   # 自動実行が無効な間は、オーナー作業待ちとして置く（勝手に再開しない）
+        try:
+            resumable = await asyncio.to_thread(self.phanpara_creds.pending_paid)
+        except Exception:  # noqa: BLE001
+            log.exception("free: phanpara pending_paid の取得に失敗")
+            return 0
+        state = getattr(self, "_phanpara_resume_state", None)
+        if state is None:
+            state = self._phanpara_resume_state = {}
+        now = time.time()
+        started = 0
+        for ref, cred in resumable:
+            if ref in getattr(self, "_phanpara_tasks", {}):
+                continue
+            if (cred.get("progress") or {}).get("not_ready"):
+                continue   # 初期化手順の確定待ち（手動再実行のみ）
+            st = state.setdefault(ref, {"attempts": 0, "last": 0.0, "notified": False})
+            if st.get("paused"):
+                continue   # 管理者が止めたものは、手動再実行まで自動で再開しない
+            if not force:
+                if now - float(st.get("last") or 0) < self.PHANPARA_RESUME_EVERY:
+                    continue
+                if int(st.get("attempts") or 0) >= self.PHANPARA_RESUME_MAX_ATTEMPTS:
+                    if not st.get("notified"):
+                        st["notified"] = True
+                        await self.notify(
+                            f"🌀 **ファンパレ代行：自動再開を止めました**"
+                            f"（{phanpara_mod.menu_label(str(cred.get('menu') or ''))}・受付番号 `{ref}`）\n"
+                            f"{self.PHANPARA_RESUME_MAX_ATTEMPTS}回再開を試みても終わらなかったためです。"
+                            "管理パネル「🌀 ファンパレ」→「🌀 ファンパレ作業待ち」から手動で再実行できます。")
+                    continue
+                st["attempts"] = int(st.get("attempts") or 0) + 1
+            if self._phanpara_start_task(str(cred.get("order") or ""), ref):
+                started += 1
+                log.warning("free: ファンパレの作業を再開しました（ref %s・%s）", ref, cred.get("menu"))
+        return started
+
+    async def phanpara_resume_tick(self) -> None:
+        """watch_loop から呼ぶ定期再開（間隔の判定は phanpara_resume_pending 側）。"""
+        await self.phanpara_resume_pending()
+
+    async def phanpara_wait_rows(self) -> list[dict]:
+        """管理者向け：支払い済み・結果なしの phanpara 注文の一覧（連携情報は含めない）。"""
+        from discord_free import phanpara_engine
+        pending = await asyncio.to_thread(self.phanpara_creds.pending_paid)
+        rows = []
+        for ref, cred in pending:
+            menu = str(cred.get("menu") or "")
+            prog = cred.get("progress") or {}
+            detail = ""
+            if prog.get("balance") is not None:
+                detail = f"廻珠残高 {int(prog['balance']):,}"
+            if prog.get("not_ready"):
+                detail = (detail + "／" if detail else "") + "チュートリアル初期化の確定待ち"
+            st = phanpara_engine.status(ref) or {}
+            rows.append({"ref": ref, "menu": menu, "uid": int(cred.get("uid") or 0),
+                         "order": str(cred.get("order") or ""), "at": float(cred.get("at") or 0),
+                         "detail": detail, "running": bool(st.get("running")),
+                         "elapsed": int(st.get("elapsed") or 0)})
+        rows.sort(key=lambda r: r["at"])
+        return rows
+
+    async def phanpara_wait_text(self) -> str:
+        rows = await self.phanpara_wait_rows()
+        if not rows:
+            return "🌀 作業待ちのファンパレ代行はありません。"
+        lines = []
+        for r in rows[:30]:
+            when = time.strftime("%m/%d %H:%M", time.localtime(r["at"])) if r["at"] else "--/--"
+            state = f"実行中（{r['elapsed'] // 60}分）" if r["running"] else "作業待ち"
+            who = f"<@{r['uid']}>" if r["uid"] else "（不明）"
+            lines.append(f"・{when} {phanpara_mod.menu_label(r['menu'])} {who}／{state}"
+                         + (f"／{r['detail']}" if r["detail"] else "")
+                         + f"（受付番号 `{r['ref']}`）")
+        if len(rows) > 30:
+            lines.append(f"…ほか{len(rows) - 30}件")
+        return "\n".join(lines)
+
+    async def phanpara_manual_run(self, ref: str) -> str:
+        """管理者の手動再実行（全メニュー対象。二重起動はしない）。"""
+        from discord_free import phanpara_engine
+        cred = await asyncio.to_thread(self.phanpara_creds.get, ref)
+        if not cred:
+            return "この受付番号は見つかりません（完了済みかもしれません）。"
+        if cred.get("outcome"):
+            return "この注文は結果が出ています（再実行はしません）。"
+        if not cred.get("paid"):
+            return "まだ入金が確認できていない注文です（再実行はしません）。"
+        if ref in getattr(self, "_phanpara_tasks", {}) or phanpara_engine.active(ref):
+            return "この注文はもう実行中です。"
+        if not (phanpara_engine.available() and phanpara_mod.live_on()):
+            return "自動実行が無効です（PHANPARA_LIVE=1 と素材の配置が必要です）。作業待ちのままにします。"
+        # 手動再実行は自動再開の試行回数をリセットする（管理者が見て判断したため）。
+        # not_ready（初期化確定待ち）も、手動なら試せるよう外す。
+        prog = dict(cred.get("progress") or {})
+        if prog.pop("not_ready", None):
+            await asyncio.to_thread(self.phanpara_creds.set_progress, ref, prog)
+        state = getattr(self, "_phanpara_resume_state", None)
+        if state is None:
+            state = self._phanpara_resume_state = {}
+        state[ref] = {"attempts": 0, "last": 0.0, "notified": False}
+        self._phanpara_start_task(str(cred.get("order") or ""), ref)
+        return (f"▶️ 再実行を始めました：{phanpara_mod.menu_label(str(cred.get('menu') or ''))}"
+                f"（受付番号 `{ref}`）。進み具合はお客さんにDMします。")
+
+    async def phanpara_manual_stop(self, ref: str) -> str:
+        """管理者の停止（協調停止。項目の区切りで止まる）。
+
+        止めた注文は、手動再実行するまで定期再開でも勝手に再開しない。"""
+        from discord_free import phanpara_engine
+        state = getattr(self, "_phanpara_resume_state", None)
+        if state is None:
+            state = self._phanpara_resume_state = {}
+        st = state.setdefault(ref, {"attempts": 0, "last": 0.0, "notified": False})
+        st["paused"] = True
+        if phanpara_engine.stop(ref, "manual"):
+            return ("⏹ 止めます（いまの項目が区切りまで行ったら終わります）。"
+                    "経過は保存され、自動では再開しません。再開は「▶️ 再実行」から。")
+        return "いま動いているジョブはありません。自動再開も止めました（再開は「▶️ 再実行」から）。"
+
+    async def phanpara_tidy(self) -> None:
+        """起動時：払われなかった注文の連携情報と、渡し終わった結果を消す（預かりっぱなしにしない）。
+        あわせて、支払い済み・結果なしの注文を拾って実行を再開する（進捗はサーバー状態が正で、
+        再開時は済んだ分を飛ばすため、再起動で止めっぱなしにしない）。"""
+        n = await asyncio.to_thread(self.phanpara_creds.purge_unpaid)
+        m = await asyncio.to_thread(self.phanpara_creds.purge_done)
+        if n or m:
+            log.warning("free: ファンパレの預かりを整理しました（未払い %d 件・結果 %d 件）", n, m)
+        await self.phanpara_resume_pending(force=True)   # 起動時は間隔を待たず再開する
 
     async def resume_watches(self) -> None:
         """起動時：すでに実行中のジョブ（再起動前から走っているもの・後から入金が分かったもの）にも
@@ -4437,6 +4696,8 @@ class FreeBot(discord.Client):
             return psp2_mod.panel_text(), Psp2Panel()
         if kind == "boku":
             return boku_mod.panel_text(), BokuPanel()
+        if kind == "phanpara":
+            return phanpara_mod.panel_text(), PhanparaPanel()
         if kind == "recruit":
             return "", recruit.RecruitPanel()   # 中身は埋め込み（panel_embed）
         if kind == "invite":
@@ -4728,6 +4989,8 @@ class FreeBot(discord.Client):
             return await self.psp2_announce(order_id, result, interaction.user.id, interaction)
         if result.get("product") == "boku":
             return await self.boku_deliver(order_id, result, interaction.user.id, interaction)
+        if result.get("product") == "phanpara":
+            return await self.phanpara_announce(order_id, result, interaction.user.id, interaction)
         if result.get("product") == "psp_acct":
             return await self.psp_acct_deliver(order_id, result, interaction.user.id, interaction)
         if result.get("product") == "promo":
@@ -5305,6 +5568,197 @@ class FreeBot(discord.Client):
             log.exception("free: psp2 job failed (%s)", ref)
         finally:
             self._psp2_tasks.pop(ref, None)
+
+    # ---- 🌀 ファンパレ代行（くわしくは phanpara.py／phanpara_engine.py）
+    async def phanpara_buy(self, interaction: discord.Interaction, menu: str):
+        if self.is_blocked(interaction.user.id):
+            return await interaction.response.send_message(BLOCKED_MSG, ephemeral=True)
+        if menu not in phanpara_mod.MENUS:
+            return await interaction.response.send_message("メニューが見つかりません。", ephemeral=True)
+        if menu in phanpara_mod.CUSTODY_MENUS:   # お預かり型は連携情報が要る
+            return await interaction.response.send_modal(PhanparaModal(self, menu=menu))
+        await self.phanpara_create(interaction, menu, "", "")
+
+    async def phanpara_create(self, interaction: discord.Interaction, menu: str,
+                              transfer_id: str, password: str):
+        if not interaction.response.is_done():
+            await interaction.response.defer(ephemeral=True, thinking=True)
+        err = phanpara_mod.check_order(menu, transfer_id, password)
+        if err:
+            return await interaction.followup.send(f"⚠️ {err}", ephemeral=True)
+        if menu in phanpara_mod.CUSTODY_MENUS and await asyncio.to_thread(
+                self.phanpara_creds.active_any, str(transfer_id or "").strip()):
+            # 同じアカウントの代行が進行中：2つのジョブが同じ垢を引き継ぐとセッションが競合する
+            return await interaction.followup.send("⚠️ そのデータ連携IDは、いま代行中（または作業待ち）です。終わるまで新しい注文は作れません。", ephemeral=True)
+        uid = interaction.user.id
+        if not self.free.unlimited(uid) and not await asyncio.to_thread(self.free.pay_ready):   # 管理者タダは受付オフでも通す
+            return await interaction.followup.send("いまはお支払いを受け付けていません。少し時間をおいてお試しください。", ephemeral=True)
+        self.free.remember(uid)
+        ref = "phanpara" + secrets.token_urlsafe(12)
+        await asyncio.to_thread(self.phanpara_creds.put, ref, uid, menu,
+                                str(transfer_id or "").strip(), password)
+        free = self.free.unlimited(uid)   # 管理者（オーナー）はタダ
+        order_body = {"menu": menu, "ref": ref, "admin_free": free}
+        s, d, _r = await asyncio.to_thread(self.free.shop._call, uid, "post", "/api/phanpara/order", order_body)
+        if s != 200 or not d.get("order"):
+            await asyncio.to_thread(self.phanpara_creds.forget, ref)
+            return await interaction.followup.send(f"⚠️ {d.get('error') or '注文を作れませんでした。'}", ephemeral=True)
+        order = str(d["order"])
+        if d.get("admin_free"):   # 管理者タダ：支払いを飛ばして、入金時と同じ受け渡しをその場で走らせる
+            await interaction.followup.send("👑 管理者なので **無料** で受け付けます。", ephemeral=True)
+            kind, job, msg, data = await asyncio.to_thread(self.free.retry, uid, order)
+            return await after_pay(self, interaction, order, 0, None, kind, job, msg, data, "")
+        amount = int(d.get("amount") or 0)
+        await interaction.followup.send(
+            f"🌀 **ファンパレ代行：{phanpara_mod.menu_label(menu)}**：**{amount:,}円**\n"
+            + pay_steps(self.free, amount, "連携情報は暗号化して預かりました（管理者だけが扱います）。入金を確認でき次第、受け付けます。"),
+            ephemeral=True, view=PayView(self, order, amount))
+
+    async def phanpara_announce(self, order_id: str, res: dict, uid: int | None, interaction=None) -> None:
+        """ファンパレの入金を確認したとき（同期の支払い・あとからの入金の両方から呼ぶ。同じ注文は1回だけ）。"""
+        from discord_free import phanpara_engine
+        ref = str(res.get("ref") or "")
+        menu = str(res.get("menu") or "")
+        cred = await asyncio.to_thread(self.phanpara_creds.get, ref) if ref else None
+        outcome = (cred or {}).get("outcome")
+        if interaction is not None:   # 本人がその場で開いた：いまの状態を見せる（受付・実行はこのあと続ける）
+            if outcome and outcome.get("return_transfer_id"):
+                await self._reply(interaction, phanpara_mod.account_result_text(outcome), ephemeral=True)
+            elif outcome:
+                text = phanpara_mod.done_text(menu, outcome) if outcome.get("ok") else phanpara_mod.failed_text(outcome)
+                await self._reply(interaction, text, ephemeral=True)
+            else:
+                await self._reply(interaction, phanpara_mod.queued_text(menu), ephemeral=True)
+        if order_id in self._phanpara_announced:
+            return
+        self._phanpara_announced.add(order_id)
+        log_ = [x for x in (self.settings.get("phanpara_announced") or []) if x != order_id] + [order_id]
+        self.settings.set("phanpara_announced", log_[-1000:])
+        if ref:
+            await asyncio.to_thread(self.phanpara_creds.mark_paid, ref, order_id)
+        await asyncio.to_thread(records.note_item, "dc:" + order_id, f"ファンパレ代行（{phanpara_mod.MENUS.get(menu, ('', menu))[1]}）")
+        if uid and interaction is None:   # あとから入金が分かった → DM で受付を知らせる
+            await self.dm(uid, phanpara_mod.queued_text(menu))
+        auto = phanpara_engine.available() and phanpara_mod.live_on()
+        extra = "🤖 エンジン有効（PHANPARA_LIVE）：自動で代行します。" if auto else "✋ オーナー作業待ち：手作業で代行してください（自動実行は PHANPARA_LIVE=1 で有効）。"
+        extra += f"\n受付番号 `{ref}`"
+        who = f"・<@{uid}>" if uid else ""
+        await self.notify(f"🌀 **ファンパレ代行の入金**：{phanpara_mod.menu_label(menu)}{who}\n{extra}")
+        if cred:
+            v = discord.ui.View(timeout=None)
+            v.add_item(phanpara_cred_button(ref))
+            for o in self.cfg.owners:
+                await self.dm(int(o), f"🌀 **ファンパレ代行 作業待ち**：{phanpara_mod.menu_label(menu)}{who}\n{extra}", v)
+        if auto and ref and not outcome:
+            self._phanpara_start_task(order_id, ref)
+
+    async def phanpara_run_job(self, order_id: str, ref: str) -> None:
+        """🌀 ファンパレの実行（PHANPARA_LIVE のとき・入金確認で自動で回す）。進み具合はお客さんに DM。
+        ゲームのサーバーと通信するのは phanpara_engine の中だけ（テストでは差し替える）。"""
+        from discord_free import phanpara_engine
+        try:
+            cred = await asyncio.to_thread(self.phanpara_creds.get, ref)
+            if not cred or cred.get("outcome"):
+                return
+            uid = int(cred.get("uid") or 0)
+            menu = str(cred.get("menu") or "")
+            who = f"・<@{uid}>" if uid else ""
+            if menu not in phanpara_mod.MENUS:   # メニューが読めない預かりは勝手に振り替えない
+                log.warning("free: phanpara job skipped: unknown menu %r (%s)", menu, ref)
+                await self.notify(f"🌀 **ファンパレ代行：メニューが分からない注文があります**（受付 `{ref}`）。預かりを確認してください。")
+                return
+
+            last_progress = 0.0   # 進捗DMの間引き（前回から120秒以上空いた時だけ送る）
+
+            async def on_event(kind: str, payload: dict):
+                nonlocal last_progress
+                if kind == "started" and uid:
+                    await self.dm(uid, f"▶️ ファンパレ代行を開始しました（{phanpara_mod.menu_label(menu)}）。終わったらまた連絡します。")
+                elif kind == "timeout":
+                    await self.notify(f"⏰ **ファンパレ代行：上限時間を超えました**"
+                                      f"（{phanpara_mod.menu_label(menu)}{who}・受付番号 `{ref}`）\n"
+                                      "協調停止を頼みました。経過は保存済みで、結果は確定させていません。"
+                                      "管理パネル「🌀 ファンパレ」→「🌀 ファンパレ作業待ち」から確認・再実行できます。")
+                elif kind == "progress" and uid:
+                    now = time.monotonic()
+                    if now - last_progress >= 120:
+                        last_progress = now
+                        await self.dm(uid, phanpara_mod.progress_text(menu, payload))
+
+            saved = await asyncio.to_thread(self.phanpara_creds.get_progress, ref)
+
+            def _save_progress(p: dict):   # エンジンのスレッドから呼ばれる（CredStore はスレッド安全）
+                self.phanpara_creds.set_progress(ref, p)
+
+            r = await phanpara_engine.run_order(
+                ref, menu, str(cred.get("transfer_id") or ""),
+                str(cred.get("password") or ""), on_event,
+                saved=saved, on_progress_save=_save_progress)
+            if r.get("code") == "not_live":   # ゲートで止まった（手作業に回す。結果は入れない）
+                return
+            if r.get("code") == "already_running":   # 別の実行が走っている（結果は入れない）
+                return
+            if r.get("code") == "not_ready":   # 素材未配置／チュートリアル初期化の確定待ち（結果は入れない）
+                await self.notify(f"🌀 **ファンパレ代行：自動実行は準備待ちです**{who}\n"
+                                  f"理由：{str(r.get('error') or '')[:200]}\n"
+                                  "作業待ちとして確認してください（手動再実行は管理パネルから）。")
+                return
+            if r.get("stopped") and r.get("reason") == "manual":
+                # 管理者が止めた（失敗で確定させない。自動再開も止めてある）
+                if uid:
+                    await self.dm(uid, "⏹ 代行をいったん止めました。経過は保存済みで、管理者が確認して続きを進めます。")
+                await self.notify(f"⏹ **ファンパレ代行：手動で止めました**"
+                                  f"（{phanpara_mod.menu_label(menu)}{who}・受付番号 `{ref}`）\n"
+                                  "結果は確定させていません。再開は作業待ちの「▶️ 再実行」から。")
+                return
+            if r.get("ok"):
+                outcome = {"ok": True, "balance": r.get("balance"),
+                           "start_balance": r.get("start_balance"),
+                           "level": r.get("level"),
+                           "currency_spent": int(r.get("currency_spent") or 0),
+                           "return_transfer_id": r.get("return_transfer_id") or "",
+                           "return_password": r.get("return_password") or ""}
+                await asyncio.to_thread(self.phanpara_creds.set_outcome, ref, outcome)
+                sent = True
+                if uid:
+                    rv = await self.optional_review_view(uid, "dc:" + order_id, "phanpara")
+                    await self.dm(uid, phanpara_mod.done_text(menu, outcome), rv)
+                    if outcome["return_transfer_id"]:
+                        sent = await self.dm(uid, phanpara_mod.account_result_text(outcome))
+                await self.notify(f"🌀 **ファンパレ代行が完了**：{phanpara_mod.menu_label(menu)}{who}"
+                                  + (f"／廻珠残高 {int(r['balance']):,}" if r.get("balance") is not None else "")
+                                  + (f"／AP回復の廻珠消費 {int(r.get('currency_spent') or 0):,}" if r.get("currency_spent") else ""))
+                if uid and not sent:
+                    await self.notify(f"⚠️ **ファンパレ代行：返却用連携情報のDMを送れませんでした**（{phanpara_mod.menu_label(menu)}{who}）\n"
+                                      f"連携情報は預かりに保存済みです。本人が「🔄 自分の状況」から開けば受け取れます（{phanpara_mod.DONE_KEEP // 86400}日のあいだ）。")
+                if uid:
+                    await self.give_customer_role(uid)
+            elif r.get("pending"):
+                # 経過保存済み・再開可能（上限時間・途中失敗）。結果は入れず、定期再開に任せる
+                if uid:
+                    await self.dm(uid, "🔄 代行を続けています。経過は保存済みで、終わったらまた連絡します。")
+                await self.notify(f"🌀 **ファンパレ代行は継続中**：{phanpara_mod.menu_label(menu)}{who}\n"
+                                  f"理由：{str(r.get('error') or '')[:200]}\n定期的に自動で再開します。")
+                return
+            else:
+                # 制限系・連携確認失敗など、自動再開しない失敗。返却用連携情報があれば一緒に渡す
+                outcome = {"ok": False, "error": str(r.get("error") or ""),
+                           "code": r.get("code") or "",
+                           "balance": r.get("balance"),
+                           "currency_spent": int(r.get("currency_spent") or 0),
+                           "return_transfer_id": r.get("return_transfer_id") or "",
+                           "return_password": r.get("return_password") or ""}
+                await asyncio.to_thread(self.phanpara_creds.set_outcome, ref, outcome)
+                if uid:
+                    await self.dm(uid, phanpara_mod.failed_text(outcome))
+                    if outcome["return_transfer_id"]:
+                        await self.dm(uid, phanpara_mod.account_result_text(outcome))
+                await self.notify(f"⚠️ **ファンパレ代行に失敗**：{phanpara_mod.menu_label(menu)}{who}\n"
+                                  f"理由：{str(r.get('error') or '')[:200]}")
+        except Exception:  # noqa: BLE001  エンジンの失敗でお店は落とさない
+            log.exception("free: phanpara job failed (%s)", ref)
+        finally:
+            self._phanpara_tasks.pop(ref, None)
 
     # ---- 👹 ボク殺3代行（くわしくは boku.py。受付・支払い・引き継ぎ情報の預かり・ボット側実行）
     def boku_pending_review(self, uid: int) -> tuple[str, str] | None:
