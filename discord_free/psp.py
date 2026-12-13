@@ -76,8 +76,13 @@ def check_order(product: str, trans_cd: str, password: str, laps: int = 0) -> st
         return "引き継ぎコードは英数字8文字です。ゲーム内で発行したコードを確認してください。"
     if not str(password or "").strip():
         return "引き継ぎパスワードを入れてください。"
-    if PRODUCTS[product][4] and not (CUSTOM_PER <= int(laps or 0) <= CUSTOM_MAX_LAPS):
-        return f"カスタムの周回数は {CUSTOM_PER}〜{CUSTOM_MAX_LAPS} 周で入れてください。"
+    if PRODUCTS[product][4]:
+        try:
+            n = int(laps or 0)
+        except (TypeError, ValueError):   # 数字でない申告値で例外にせず、理由を返す
+            return f"カスタムの周回数は {CUSTOM_PER}〜{CUSTOM_MAX_LAPS} 周で入れてください。"
+        if not (CUSTOM_PER <= n <= CUSTOM_MAX_LAPS):
+            return f"カスタムの周回数は {CUSTOM_PER}〜{CUSTOM_MAX_LAPS} 周で入れてください。"
     return ""
 
 
@@ -123,9 +128,22 @@ class CredStore:
     def _load(self) -> None:
         try:
             with open(self.path, encoding="utf-8") as f:
-                self._d = json.load(f)
-        except (OSError, ValueError):
+                data = json.load(f)
+            self._d = data if isinstance(data, dict) else {}
+            if not isinstance(data, dict):
+                raise ValueError("預かりファイルの形が正しくありません")
+        except FileNotFoundError:
             self._d = {}
+        except (OSError, ValueError):
+            # 読めなかった預かりを、空で上書きして消してしまわないように控えを残す。
+            self._d = {}
+            try:
+                with open(self.path, "rb") as f:
+                    raw = f.read()
+                with open(self.path + ".corrupt", "wb") as f:
+                    f.write(raw)
+            except OSError:
+                pass
 
     def _save(self) -> None:
         if not self.path:

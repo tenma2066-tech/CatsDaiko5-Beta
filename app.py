@@ -5206,12 +5206,23 @@ def psp2_order():
     menu = str(data.get("menu") or "")
     if menu not in psp2.MENUS or not re.fullmatch(r"[A-Za-z0-9_-]{6,64}", ref):
         return jsonify(error="注文の内容が正しくありません。", code="bad_product"), 400
-    amount, _rows = compute_psp2_amount(menu)
+    # 試練はエナジー予算ティア別料金。予算・系統は金額計算と注文の控えにだけ使う
+    # （引き継ぎ情報は入れない。予算の正は預かりレコード側）。
+    budget = data.get("energy_budget")
+    group = str(data.get("trial_group") or psp2.TRIAL_GROUP_DEFAULT)
+    if menu == "trial" and (not isinstance(budget, int) or isinstance(budget, bool)
+                            or not psp2.TRIAL_ENERGY_BUDGET_MIN <= budget <= psp2.TRIAL_ENERGY_BUDGET_MAX
+                            or group not in psp2.TRIAL_GROUPS):
+        return jsonify(error="注文の内容が正しくありません。", code="bad_product"), 400
+    amount, _rows = compute_psp2_amount(menu, budget if menu == "trial" else None)
     if amount <= 0 and not _bot_admin_free(data):
         return jsonify(error="プロスピ（新）の料金がまだ設定されていません。管理者にお問い合わせください。", code="price_unset"), 400
     label = f"{PRODUCT_LABELS['psp2']}（{psp2.MENUS[menu][1]}）"
-    return _create_product_order({"type": "psp2", "ref": ref, "menu": menu},
-                                 amount, label, admin_free=_bot_admin_free(data))
+    product = {"type": "psp2", "ref": ref, "menu": menu}
+    if menu == "trial":
+        product.update({"energy_budget": budget, "trial_group": group})
+        label += f"（{psp2.trial_group_label(group)}・予算{budget}）"
+    return _create_product_order(product, amount, label, admin_free=_bot_admin_free(data))
 
 
 @app.post("/api/kuji/order")

@@ -122,6 +122,30 @@ class Adapter(unittest.IsolatedAsyncioTestCase):
         self.E._jobs["R5"] = st
         self.assertTrue(self.E.stop("R5"))
 
+    async def test_laps_declared_value_is_validated(self):
+        # 申告値（周回数）が数字でなければ例外でなくエラー dict、範囲外は上限に丸めてエンジンへ渡す
+        r = await self.E.run_vroad("L1", "abcd1234", "pw", "abc", False, "x", AsyncMock())
+        self.assertFalse(r["ok"])
+        self.assertIn("周回数", r["error"])
+        r = await self.E.run_vroad("L2", "abcd1234", "pw", 10 ** 9, False, "x", AsyncMock())
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(self.E._jobs["L2"].account.target_laps, 100)   # 上限100でエンジンに渡る
+        r = await self.E.run_vroad("L3", "abcd1234", "pw", -5, False, "x", AsyncMock())
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(self.E._jobs["L3"].account.target_laps, 0)
+
+    async def test_bulk_count_guard(self):
+        with patch.object(self.E, "_load_bulk", side_effect=AssertionError("読んではいけない")):
+            self.assertEqual(await self.E.run_bulk_create("abc"), [])   # 数字でない個数は例外にせず空で返す
+
+
+class PspOrderCheck(unittest.TestCase):
+    def test_custom_laps_non_numeric_returns_reason(self):
+        from discord_free import psp as P
+        self.assertIn("周回数", P.check_order("mcustom", "abcd1234", "pw", "abc"))
+        self.assertIn("周回数", P.check_order("mcustom", "abcd1234", "pw", None))
+        self.assertEqual(P.check_order("mcustom", "abcd1234", "pw", 10), "")
+
 
 class BotWiring(unittest.IsolatedAsyncioTestCase):
     async def test_psp_run_gated_and_runs(self):

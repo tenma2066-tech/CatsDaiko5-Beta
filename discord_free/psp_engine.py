@@ -75,6 +75,13 @@ async def run_vroad(ref: str, trans_cd: str, password: str, laps: int, use_energ
     同じ ref が走っていれば断る。KONAMI と実際に通信するのはここから先（実機でないと確かめられない）。"""
     if active(ref):
         return {"ok": False, "error": "この注文はもう実行中です。"}
+    # 申告値（周回数）はここでも確かめる：数字でない・範囲外のままエンジンに渡すと、
+    # 例外で落ちる／際限なく回り続ける事故になる（上限は psp.CUSTOM_MAX_LAPS と同じ100）。
+    try:
+        laps_n = int(laps or 0)
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "周回数が正しくありません。"}
+    laps_n = max(0, min(laps_n, 100))
     try:
         psp_client, vroad_runner, storage, device_profiles = _load()
     except RuntimeError as exc:
@@ -100,7 +107,7 @@ async def run_vroad(ref: str, trans_cd: str, password: str, laps: int, use_energ
     # ② Vロード周回
     acc = storage.Account(discord_user_id=0, login_id=res["login_id"], token=res["token"], device_unique_id=device_id,
                           user_agent=prof.user_agent(), device_name=getattr(prof, "model", ""), note=str(note)[:120],
-                          use_energy=bool(use_energy), target_laps=int(laps or 0), job_active=True)
+                          use_energy=bool(use_energy), target_laps=laps_n, job_active=True)
     st = vroad_runner.VroadStatus(account=acc, store=None)
     st.on_event = on_event
     _jobs[ref] = st
@@ -141,6 +148,10 @@ async def run_bulk_create(count: int, *, interval=(4.0, 8.0), user_name: str = "
     """新規垢を count 個、ジッター（interval 秒）付きで払い出す。
     戻り値は各垢の dict リスト（ok / login_id / trans_cd / trans_password / user_name / device_name / error?）。
     KONAMI と実際に通信するのはここから先（実機でないと確かめられない）。"""
+    try:
+        n = int(count)
+    except (TypeError, ValueError):
+        return []   # 数字でない個数は払い出さない（呼び出し側＝管理操作でも、例外で落とさない）
     account_creator = _load_bulk()
     return await account_creator.create_accounts_bulk(
-        int(count), interval=interval, user_name=user_name, team_id=int(team_id), on_progress=on_progress)
+        max(1, min(n, 200)), interval=interval, user_name=user_name, team_id=int(team_id), on_progress=on_progress)
