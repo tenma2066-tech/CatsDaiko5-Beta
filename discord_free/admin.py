@@ -1450,7 +1450,7 @@ def psp_run_button(ref: str) -> discord.ui.Button:
 
 
 def psp_stop_button(ref: str) -> discord.ui.Button:
-    b = discord.ui.Button(label="⏹ 止める", style=discord.ButtonStyle.danger)
+    b = discord.ui.Button(label=f"⏹ 止める {ref[:10]}", style=discord.ButtonStyle.danger)
 
     async def cb(ia):
         if not _guard(ia):
@@ -1469,6 +1469,53 @@ def psp_done_button(ref: str) -> discord.ui.Button:
         await _run_op(ia, "psp_done", {"ref": ref}, defer=True)
     b.callback = cb
     return b
+
+
+def psp2_run_button(ref: str) -> discord.ui.Button:
+    """新エンジン作業待ちの注文を、手動で再実行する（管理者だけ）。"""
+    b = discord.ui.Button(label=f"▶️ 再実行 {ref[:10]}", style=discord.ButtonStyle.success)
+
+    async def cb(ia):
+        if not _guard(ia):
+            return await ia.response.send_message(DENIED, ephemeral=True)
+        await _run_op(ia, "psp2_run", {"ref": ref}, defer=True)
+    b.callback = cb
+    return b
+
+
+def psp2_stop_button(ref: str) -> discord.ui.Button:
+    b = discord.ui.Button(label=f"⏹ 止める {ref[:10]}", style=discord.ButtonStyle.danger)
+
+    async def cb(ia):
+        if not _guard(ia):
+            return await ia.response.send_message(DENIED, ephemeral=True)
+        await _run_op(ia, "psp2_stop", {"ref": ref}, defer=True)
+    b.callback = cb
+    return b
+
+
+async def _psp2_wait(ia):
+    """プロスピ（新エンジン）で、支払い済み・結果なしの注文の一覧＋再実行／停止ボタン。"""
+    await _thinking(ia)
+    from discord_free import bot as B
+    from discord_free import psp2 as P2
+    rows = await ia.client.psp2_wait_rows()
+    if not rows:
+        return await _send(ia, "🎌 作業待ちのプロスピ代行（新）はありません。", title="🎌 プロスピ（新）作業待ち")
+    out, v = [], discord.ui.View(timeout=900)
+    for r in rows[:15]:
+        when = time.strftime("%m/%d %H:%M", time.localtime(r["at"])) if r["at"] else "--/--"
+        who = f"<@{r['uid']}>" if r["uid"] else "（不明）"
+        state = f"実行中（{r['elapsed'] // 60}分）" if r["running"] else "作業待ち"
+        out.append(f"`{when}` {P2.menu_label(r['menu'])}　{who}／{state}"
+                   + (f"／{r['detail']}" if r["detail"] else "")
+                   + f"（受付番号 `{r['ref']}`）")
+        if len(v.children) < 24:   # 1注文=3ボタン（Discord の上限25以内に収める）
+            v.add_item(B.psp2_cred_button(r["ref"]))
+            v.add_item(psp2_run_button(r["ref"]))
+            v.add_item(psp2_stop_button(r["ref"]))
+    await _send(ia, "\n".join(out) + "\n-# 🔑 引き継ぎ情報・▶️ 再実行・⏹ 止める（試合の区切りで止まります）。",
+                title="🎌 プロスピ（新）作業待ち", view=v)
 
 
 async def _psp_addstock(ia):
@@ -1510,6 +1557,7 @@ class PspBulkModal(discord.ui.Modal, title="新規垢を量産して在庫へ"):
 
 ACTIONS.update({"report": _report, "aicost": _aicost, "kujihist": _kujihist, "safe_restart": _safe_restart,
                 "cancel_restart": _cancel_restart, "force_restart": _force_restart, "psp_wait": _psp_wait,
+                "psp2_wait": _psp2_wait,
                 "psp_addstock": _psp_addstock, "psp_stock": _psp_stock, "psp_bulk": _psp_bulk})
 
 
@@ -1666,6 +1714,7 @@ class PspAdminView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
         _btn(self, "🎌 作業待ち", "free:adm:psp", "psp_wait", discord.ButtonStyle.primary)
+        _btn(self, "🎌 新エンジン作業待ち", "free:adm:psp2", "psp2_wait", discord.ButtonStyle.primary)
         _btn(self, "📦 在庫", "free:adm:psp:stock", "psp_stock", discord.ButtonStyle.primary)
         _btn(self, "🎁 リセマラ垢を追加", "free:adm:psp:add", "psp_addstock", discord.ButtonStyle.success)
         _btn(self, "🏭 量産して在庫へ", "free:adm:psp:bulk", "psp_bulk", discord.ButtonStyle.success)

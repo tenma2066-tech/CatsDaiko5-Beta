@@ -217,6 +217,7 @@ VPS_AUTH_OPS = frozenset({
     "pp_receive", "pp_link_cancel", "pp_link_accept", "pp_scan_cfg", "pp_try_link",
     "pp_login_sms", "pp_login_cancel", "pp_weblogin_cancel", "ky_login_verify", "ky_logout",
     "psp_done", "psp_addstock", "psp_run", "psp_bulk",
+    "psp2_run",   # 新エンジンの手動再実行（お客さんの垢で代行を始めるため、旧 psp_run と同じ扱い）
 })
 
 
@@ -1275,6 +1276,25 @@ async def _psp_bulk(bot, a):
         gap = 4.0
     return await bot.psp_bulk_create(int(a["count"]), int(a["price"]),
                                      rank=(a.get("rank") or "新規（チュートリアル済）"), gap=gap)
+
+
+# ---- プロスピ（新エンジン psp2）の管理導線。引き継ぎ情報そのものは台帳に載せない
+# （Discord の管理者だけのボタンで見る。旧 psp と同じ方針）。
+@op("psp2_wait", "🎌 プロスピ（新）作業待ち", "orders")
+async def _psp2_wait(bot, a):
+    return await bot.psp2_wait_text()
+
+
+@op("psp2_run", "▶️ プロスピ（新）：手動で再実行", "orders", "change",
+    args=(Arg("ref", "受付番号", max_len=60),))
+async def _psp2_run(bot, a):
+    return await bot.psp2_manual_run(a["ref"])
+
+
+@op("psp2_stop", "⏹ プロスピ（新）：ジョブを止める", "orders", "change",
+    args=(Arg("ref", "受付番号", max_len=60),))
+async def _psp2_stop(bot, a):
+    return await bot.psp2_manual_stop(a["ref"])
 
 
 # ================================================================ PayPay のログイン（電話番号＋パスワード → SMS のリンク）・請求リンクの試し

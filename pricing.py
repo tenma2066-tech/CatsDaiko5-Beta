@@ -24,6 +24,9 @@ PRICES = {"chara": 50, "crash": 50, "ban_guarantee": 500, "clone": 100, "other":
           # プロスピA新エンジン（psp2。5つ目の大メニュー。金額は未設定＝0円で追加し、管理パネルの料金変更（price_set）で決める。
           # 設定されるまでは /api/psp2/order が注文を断る。既存キーの金額は変えていない）
           "psp2_vroad": 0, "psp2_account": 0, "psp2_stone": 0,
+          # 試練はエナジー予算ティア別（予算は上のティアへ切り上げ。全ティア未設定＝0円）
+          "psp2_trial_50": 0, "psp2_trial_100": 0, "psp2_trial_200": 0,
+          "psp2_trial_375": 0, "psp2_trial_750": 0,
           # チケット（クーポンコード式。全部門で使える）
           "ticket_once": 1000, "ticket_day": 500, "ticket_unlimited": 9800,
           # ソースコード購入（このお店の仕組み一式の zip）
@@ -51,6 +54,11 @@ PRICE_LABELS = {"chara": "キャラ指定（1体・1項目ごと）", "crash": "
                 "boku_monthly": "ボク殺：月額会員",
                 "psp2_vroad": "プロスピ（新）：Vロード周回", "psp2_account": "プロスピ（新）：アカウント作成",
                 "psp2_stone": "プロスピ（新）：石垢作成",
+                "psp2_trial_50": "プロスピ（新）：試練アイテム周回（エナジー予算50ティア）",
+                "psp2_trial_100": "プロスピ（新）：試練アイテム周回（エナジー予算100ティア）",
+                "psp2_trial_200": "プロスピ（新）：試練アイテム周回（エナジー予算200ティア）",
+                "psp2_trial_375": "プロスピ（新）：試練アイテム周回（エナジー予算375ティア）",
+                "psp2_trial_750": "プロスピ（新）：試練アイテム周回（エナジー予算750ティア）",
                 "ticket_once": "チケット：1回なんでも無料", "ticket_day": "チケット：期間無料（1日・長いほど割安になる基準）",
                 "ticket_unlimited": "チケット：期間無料（無制限）",
                 "source_code": "ソースコード購入（一式・zip）"}
@@ -185,13 +193,23 @@ def compute_boku_amount(menus) -> tuple[int, list]:
     return sum(n * p for _, n, p in rows), rows
 
 
-def compute_psp2_amount(menu) -> tuple[int, list]:
+def compute_psp2_amount(menu, energy_budget=None) -> tuple[int, list]:
     """プロスピA新エンジン（psp2）代行の金額を決める（サーバー側の正）。戻り値は (合計, 内訳)。
     注文は1件につき1メニュー。料金は PRICES の psp2_*（未設定は0円）。
-    合計が0円の間は注文を受け付けない（/api/psp2/order 側で断る）。"""
+    試練だけエナジー予算ティア別：予算は上のティアへ切り上げ、750を超えた分は
+    追加ティアを足す（psp2.trial_tiers_for_budget）。必要なティアのどれか1つでも
+    未設定（0円）なら合計は0で、注文を受け付けない（/api/psp2/order 側で断る）。"""
     from discord_free import psp2
     if menu not in psp2.MENUS:
         return 0, []
+    if menu == "trial":
+        budget = energy_budget if isinstance(energy_budget, int) else psp2.TRIAL_ENERGY_BUDGET_DEFAULT
+        tiers = psp2.trial_tiers_for_budget(budget)
+        rows = [(f"プロスピ（新）：{psp2.MENUS[menu][1]}（エナジー予算{tier}ティア）", 1,
+                 int(PRICES.get(psp2.trial_price_key(tier), 0) or 0)) for tier in tiers]
+        if any(p <= 0 for _, _, p in rows):
+            return 0, rows
+        return sum(p for _, _, p in rows), rows
     price = int(PRICES.get(psp2.price_key(menu), 0) or 0)
     return price, [(f"プロスピ（新）：{psp2.MENUS[menu][1]}", 1, price)]
 

@@ -645,6 +645,9 @@ def result_text(st: dict) -> str:
     if isinstance(res, dict) and res.get("product") == "psp":
         from . import psp as _psp
         parts.append(_psp.result_line(res))
+    if isinstance(res, dict) and res.get("product") == "psp2":
+        from . import psp2 as _psp2
+        parts.append(_psp2.result_line(res))
     if isinstance(res, dict) and res.get("product") == "boku":
         from . import boku as _boku
         parts.append(_boku.result_line(res))
