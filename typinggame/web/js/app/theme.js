@@ -23,8 +23,8 @@ export function resolve(save = get()) {
   const theme = st.theme === 'auto' ? themeForGrade(save.profile.grade) : st.theme;
   let scheme = st.scheme;
   if (scheme === 'auto') {
-    // スタイリッシュはもともと暗い。それ以外は端末の設定に合わせる。
-    scheme = theme === 'sty' ? 'dark' : (mq && mq.matches ? 'dark' : 'light');
+    // 既定は 深い色＋白い文字（どのテーマも）。明るい 見た目は 設定で えらんだ ときだけ。
+    scheme = 'dark';
   }
   return { theme, scheme };
 }

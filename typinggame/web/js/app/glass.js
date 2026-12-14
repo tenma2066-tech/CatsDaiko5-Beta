@@ -1,7 +1,7 @@
-// ガラスの効果の 出し方：全部入り（full）か、軽い版（lite）かを 決める。表面を すべる 光も ここ。
-//  - html[data-glass="full"]：屈折・カードの ぼかし・ポインターに ついてくる 光
+// ガラスの効果の 出し方：全部入り（full）か、軽い版（lite）かを 決める。ふちの 光の 向きも ここ。
+//  - html[data-glass="full"]：カードの ぼかし・ポインターで 向きが かわる ふちの 光
 //  - html[data-glass="lite"]：ぼかしは バーと ダイアログだけ。遅い 端末・「かるい ひょうじ」・うごきを へらす とき
-// CSS の 取り決め：光らせたい 要素に --sheen: 1 を 付ける。ここが その要素に --mx / --my（%）を 入れる。
+// CSS の 取り決め：:root に --la（角度）・--lx・--ly（向き -1〜1）を 入れる。既定値は CSS が 持つ。
 import { get, getLocal, setLocal } from './store.js';
 
 const SLOW_KEY = 'glass.slow';
@@ -28,7 +28,9 @@ export function glassMode(save = get()) {
 }
 
 export function applyGlass(save = get()) {
-  document.documentElement.dataset.glass = glassMode(save);
+  const mode = glassMode(save);
+  document.documentElement.dataset.glass = mode;
+  if (mode !== 'full') resetLight();
 }
 
 /* ---------- 動きが かくつく 端末は 自動で 軽く する ---------- */
@@ -52,46 +54,31 @@ export function probeSpeed() {
   requestAnimationFrame(step);
 }
 
-/* ---------- 表面を すべる 光 ---------- */
-function registerProps() {
-  // 継承しない プロパティに する（中の 要素まで 光らせない・入れ子の ガラスが 親の 位置を 使わない）
-  if (!globalThis.CSS || !CSS.registerProperty) return false;
-  try {
-    CSS.registerProperty({ name: '--sheen', syntax: '<number>', inherits: false, initialValue: '0' });
-    CSS.registerProperty({ name: '--mx', syntax: '<percentage>', inherits: false, initialValue: '30%' });
-    CSS.registerProperty({ name: '--my', syntax: '<percentage>', inherits: false, initialValue: '20%' });
-    return true;
-  } catch { return false; }
-}
-
-function initSheen() {
-  if (!registerProps()) return;
+/* ---------- 光の向き（ふちの 光が ポインターで 動く） ---------- */
+function initLight() {
   const root = document.documentElement;
-  let cur = null, x = 0, y = 0, queued = false;
-  const hasSheen = (el) => getComputedStyle(el).getPropertyValue('--sheen').trim() === '1';
-  const find = (el) => { for (let e = el, i = 0; e && e !== root && e.nodeType === 1 && i < 12; e = e.parentElement, i++) if (hasSheen(e)) return e; return null; };
+  let px = 0, py = 0, queued = false;
   const paint = () => {
     queued = false;
-    if (!cur || !cur.isConnected) { cur = null; return; }
-    const r = cur.getBoundingClientRect();
-    if (!r.width || !r.height) return;
-    cur.style.setProperty('--mx', (Math.max(0, Math.min(1, (x - r.left) / r.width)) * 100).toFixed(1) + '%');
-    cur.style.setProperty('--my', (Math.max(0, Math.min(1, (y - r.top) / r.height)) * 100).toFixed(1) + '%');
+    if (root.dataset.glass !== 'full') return;
+    const a = -2.25 + 1.2 * (px / Math.max(1, innerWidth) - .5) - .85 * (py / Math.max(1, innerHeight) - .5);
+    root.style.setProperty('--la', (a * 180 / Math.PI).toFixed(1) + 'deg');
+    root.style.setProperty('--lx', Math.cos(a).toFixed(3));
+    root.style.setProperty('--ly', Math.sin(a).toFixed(3));
   };
-  document.addEventListener('pointerover', (e) => {
-    if (root.dataset.glass !== 'full') { cur = null; return; }
-    cur = e.target instanceof Element ? find(e.target) : null;
-  }, { passive: true });
-  document.addEventListener('pointermove', (e) => {
-    if (!cur) return;
-    x = e.clientX; y = e.clientY;
+  addEventListener('pointermove', (e) => {
+    px = e.clientX; py = e.clientY;
     if (!queued) { queued = true; requestAnimationFrame(paint); }
   }, { passive: true });
+}
+function resetLight() {
+  const st = document.documentElement.style;
+  for (const k of ['--la', '--lx', '--ly']) st.removeProperty(k); // 軽い版では 既定の 向きに もどす
 }
 
 export function initGlass() {
   applyGlass();
-  initSheen();
+  initLight();
   for (const mq of [mqT, mqM]) mq?.addEventListener?.('change', () => applyGlass());
   document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(probeSpeed, 1500); });
 }

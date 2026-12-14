@@ -49,7 +49,13 @@ export function paint(name) {
   const stage = name === 'rpg' && /[?&]stage=/.test(location.hash);
   setShell(hasProfile && !IMMERSIVE.has(name) && !stage);
   const cur = tabOf(name);
-  clear(nav).append(
+  // 選択を しめす ガラスの粒（.tab-lens）は 作り直さない（画面が かわるとき すべって 動く）。位置は CSS が --tab-i から 決める
+  let lens = nav.querySelector('.tab-lens');
+  if (!lens) { clear(nav); lens = nav.appendChild(h('span.tab-lens', { 'aria-hidden': 'true' })); }
+  nav.style.setProperty('--tab-i', String(Math.max(0, TABS.findIndex(x => x.id === cur))));
+  nav.style.setProperty('--tab-n', String(TABS.length));
+  nav.querySelector('.tabbar-list')?.remove();
+  nav.append(
     h('ul.tabbar-list', TABS.map(x => h('li',
       h('a.tab', { href: '#/' + x.route, dataset: { tab: x.id }, 'aria-current': x.id === cur ? 'page' : null },
         h('span.tab-ic', icon(x.ic, 24)),

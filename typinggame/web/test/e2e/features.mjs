@@ -371,7 +371,7 @@ export default async function features({ test, assert, fresh, typeByGuide, brows
     await c.ctx.close();
   });
 
-  await test('glass-full-lite-and-sheen', async () => {
+  await test('glass-full-lite-light-and-tab-lens', async () => {
     const { ctx, page } = await fresh(browser, { width: 1280, height: 800, grade: 5 });
     await page.goto(BASE + '#/menu');
     await page.waitForSelector('.home-hero');
@@ -389,20 +389,27 @@ export default async function features({ test, assert, fresh, typeByGuide, brows
     await page.locator('.sw', { hasText: /くっきり みやすく|ハイコントラスト/ }).click();
     assert((await mode()) === 'lite', 'lite に なる');
     await page.locator('.sw', { hasText: /くっきり みやすく|ハイコントラスト/ }).click();
-    // full の ときだけ、ポインターの 位置が ガラスの 面に 入る（遅い 端末あつかい なら とばす）
+    // full の ときだけ、ポインターで 光の 向きが かわる（遅い 端末あつかい なら とばす）
     await page.evaluate(() => { localStorage.removeItem('tg.glass.slow'); });
     await page.goto(BASE + '#/menu');
     await page.reload();
     await page.waitForSelector('.home-hero');
     if (await mode() === 'full') {
-      const box = await page.locator('.home-hero').boundingBox();
-      await page.mouse.move(box.x + box.width * 0.25, box.y + box.height * 0.5);
-      await page.mouse.move(box.x + box.width * 0.26, box.y + box.height * 0.5);
-      await page.waitForTimeout(120);
-      const got = await page.evaluate(() => { const e = document.querySelector('.home-hero'); return { sheen: getComputedStyle(e).getPropertyValue('--sheen').trim(), mx: e.style.getPropertyValue('--mx') }; });
-      assert(got.sheen === '1', 'ホームの 大きな面に --sheen: ' + got.sheen);
-      assert(/^2[0-9](\.\d)?%$/.test(got.mx), '--mx が ポインターの 位置: ' + got.mx);
+      const la = () => page.evaluate(() => document.documentElement.style.getPropertyValue('--la'));
+      await page.mouse.move(100, 100); await page.waitForTimeout(80);
+      const a = await la();
+      await page.mouse.move(1100, 700); await page.waitForTimeout(80);
+      const b = await la();
+      assert(/deg$/.test(a) && /deg$/.test(b) && a !== b, `--la が ポインターで かわる: ${a} → ${b}`);
     }
+    // タブの ガラスの粒：1 つだけ あり、画面を かえても 作り直さず 番号だけ かわる
+    const lens = () => page.evaluate(() => { const n = document.querySelector('#tabbar'); const l = n.querySelectorAll('.tab-lens'); l[0].dataset.keep = l[0].dataset.keep || 'x'; return { n: l.length, i: n.style.getPropertyValue('--tab-i'), keep: l[0].dataset.keep, tabs: n.querySelectorAll('.tab').length }; });
+    const l0 = await lens();
+    assert(l0.n === 1 && l0.i === '0' && l0.tabs === 4, 'ホームで 粒は 0 番: ' + JSON.stringify(l0));
+    await page.click('.tab[data-tab="records"]');
+    await page.waitForSelector('.hub-records');
+    const l1 = await lens();
+    assert(l1.n === 1 && l1.i === '2' && l1.keep === 'x' && l1.tabs === 4, 'きろくで 粒は 2 番: ' + JSON.stringify(l1));
     assert(!page.errors.length, page.errors.join('\n'));
     await ctx.close();
   });

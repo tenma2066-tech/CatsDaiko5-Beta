@@ -27,7 +27,7 @@ export default function settings() {
         h('div.set-row', h('div.theme-previews', { role: 'radiogroup', 'aria-label': t('テーマ', 'テーマ') }, themeBtns)),
         h('p.muted.small', t('「じどう」は がくねんで かわるよ（1〜3ねん ポップ、4〜6ねん スタンダード、ちゅうがく〜 スタイリッシュ）', '「自動」は学年で切り替わります（小1〜3 ポップ／小4〜6 スタンダード／中学以上 スタイリッシュ）')),
         h('div.set-row', h('span.set-label', t('あかるさ', '明るさ')),
-          segmented('scheme', [{ id: 'auto', label: t('じどう', '自動') }, { id: 'light', label: t('あかるい', 'ライト') }, { id: 'dark', label: t('くらい', 'ダーク') }], st.scheme, v => set(x => { x.scheme = v; }))),
+          segmented('scheme', [{ id: 'dark', label: t('ふかい いろ', 'ディープ') }, { id: 'light', label: t('あかるい', 'ライト') }], st.scheme === 'light' ? 'light' : 'dark', v => set(x => { x.scheme = v; }))),
         h('div.set-row', h('span.set-label', t('もじの おおきさ', '文字の大きさ')),
           segmented('fs', [{ id: 's', label: t('ちいさい', '小') }, { id: 'm', label: t('ふつう', '中') }, { id: 'l', label: t('おおきい', '大') }, { id: 'xl', label: t('とても おおきい', '特大') }], st.fontSize, v => set(x => { x.fontSize = v; }))),
         toggle(t('くっきり みやすく', 'ハイコントラスト'), st.contrast, v => set(x => { x.contrast = v; }), { hint: t('いろの ちがいを はっきりさせる', '色の差をはっきりさせます') }),
