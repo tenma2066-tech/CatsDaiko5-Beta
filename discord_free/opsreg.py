@@ -219,6 +219,7 @@ VPS_AUTH_OPS = frozenset({
     "psp_done", "psp_addstock", "psp_run", "psp_bulk",
     "psp2_run",   # 新エンジンの手動再実行（お客さんの垢で代行を始めるため、旧 psp_run と同じ扱い）
     "phanpara_run",   # ファンパレの手動再実行（お客さんの垢で代行を始めるため、同じ扱い）
+    "phanpara_stock_resume", "phanpara_stock_check",   # 石垢生産の再開・補充開始（新規垢作成を始めるため psp_bulk と同じ扱い）
 })
 
 
@@ -1309,6 +1310,23 @@ async def _phanpara_wait(bot, a):
     args=(Arg("ref", "受付番号", max_len=60),))
 async def _phanpara_run(bot, a):
     return await bot.phanpara_manual_run(a["ref"])
+
+
+@op("phanpara_stock", "📦 ファンパレ石垢在庫", "orders")
+async def _phanpara_stock(bot, a):
+    return await bot.phanpara_stock_summary_text()
+
+
+@op("phanpara_stock_resume", "▶️ ファンパレ：石垢生産を再開", "orders", "change",
+    refresh=("phanpara", "admin_phanpara"))
+async def _phanpara_stock_resume(bot, a):
+    return await bot.phanpara_stock_resume()
+
+
+@op("phanpara_stock_check", "🔄 ファンパレ：石垢の補充確認", "orders", "change",
+    refresh=("phanpara", "admin_phanpara"))
+async def _phanpara_stock_check(bot, a):
+    return await bot.phanpara_stock_check()
 
 
 @op("phanpara_stop", "⏹ ファンパレ：ジョブを止める", "orders", "change",

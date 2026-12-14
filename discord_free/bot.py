@@ -630,7 +630,7 @@ class PhanparaMenuSelect(discord.ui.Select):
 
 class PhanparaPanel(discord.ui.View):
     """🌀 ファンパレ代行のパネル。メニュー（プルダウン）→ お預かり型は連携情報のモーダル、
-    初期垢作成はそのまま注文へ。"""
+    石垢は在庫一覧から選ぶ。"""
 
     def __init__(self):
         super().__init__(timeout=None)
@@ -2293,6 +2293,8 @@ class FreeBot(discord.Client):
         self._psp2_tasks: dict[str, object] = {}   # プロスピ（新）の実行中ジョブ（ref → Task。二重起動しない）
         self._psp2_resume_state: dict[str, dict] = {}   # pending定期再開の試行回数・前回時刻（ref → {attempts,last,notified}）
         self.phanpara_creds = phanpara_mod.CredStore(os.path.join(base, "discord_free_phanpara.json") if base else None)   # ファンパレの連携情報・結果（暗号化）
+        self.phanpara_stock = phanpara_mod.StockStore(os.path.join(base, "discord_free_phanpara_stock.json") if base else None)   # ファンパレ石垢の在庫（暗号化）
+        self._phanpara_stock_missing: set[str] = set(self.settings.get("phanpara_stock_missing") or [])   # 在庫確保失敗を知らせた注文
         self._phanpara_announced: set[str] = set(self.settings.get("phanpara_announced") or [])   # ファンパレの受付を二重に知らせない
         self._phanpara_tasks: dict[str, object] = {}   # ファンパレの実行中ジョブ（ref → Task。二重起動しない）
         self._phanpara_resume_state: dict[str, dict] = {}   # pending定期再開の試行回数・前回時刻（ref → {attempts,last,notified}）
@@ -2897,6 +2899,7 @@ class FreeBot(discord.Client):
                 await self.report_tick()
                 await self.psp2_resume_tick()
                 await self.phanpara_resume_tick()
+                await self.phanpara_stock_tick()
                 await self.restart_tick()
                 await self.invite_tick()
                 await self.xbot_tick()
@@ -4045,10 +4048,15 @@ class FreeBot(discord.Client):
         if not (phanpara_engine.available() and phanpara_mod.live_on()):
             return 0   # 自動実行が無効な間は、オーナー作業待ちとして置く（勝手に再開しない）
         try:
-            resumable = await asyncio.to_thread(self.phanpara_creds.pending_paid)
+            resumable = await asyncio.to_thread(
+                lambda: self.phanpara_creds.pending_paid(include_stock=True))
         except Exception:  # noqa: BLE001
             log.exception("free: phanpara pending_paid の取得に失敗")
             return 0
+        _stock = getattr(self, "phanpara_stock", None)
+        stock_paused = bool(_stock and await asyncio.to_thread(_stock.paused))
+        stock_slots = max(0, phanpara_mod.stock_config()["concurrency"]
+                          - self._phanpara_stock_running())
         state = getattr(self, "_phanpara_resume_state", None)
         if state is None:
             state = self._phanpara_resume_state = {}
@@ -4057,6 +4065,11 @@ class FreeBot(discord.Client):
         for ref, cred in resumable:
             if ref in getattr(self, "_phanpara_tasks", {}):
                 continue
+            if cred.get("kind") == "stock":
+                # 石垢生産の再開：一時停止中・料金未設定・同時数いっぱいなら始めない
+                # （開始済みジョブの再開は今日の開始数に数えない）
+                if stock_paused or stock_slots <= 0 or phanpara_mod.price_of("initial") <= 0:
+                    continue
             if (cred.get("progress") or {}).get("not_ready"):
                 continue   # 初期化手順の確定待ち（手動再実行のみ）
             st = state.setdefault(ref, {"attempts": 0, "last": 0.0, "notified": False})
@@ -4077,6 +4090,8 @@ class FreeBot(discord.Client):
                 st["attempts"] = int(st.get("attempts") or 0) + 1
             if self._phanpara_start_task(str(cred.get("order") or ""), ref):
                 started += 1
+                if cred.get("kind") == "stock":
+                    stock_slots -= 1
                 log.warning("free: ファンパレの作業を再開しました（ref %s・%s）", ref, cred.get("menu"))
         return started
 
@@ -4087,7 +4102,9 @@ class FreeBot(discord.Client):
     async def phanpara_wait_rows(self) -> list[dict]:
         """管理者向け：支払い済み・結果なしの phanpara 注文の一覧（連携情報は含めない）。"""
         from discord_free import phanpara_engine
-        pending = await asyncio.to_thread(self.phanpara_creds.pending_paid)
+        pending = await asyncio.to_thread(
+            lambda: self.phanpara_creds.pending_paid(include_stock=True,
+                                                         include_stock_sale=True))
         rows = []
         for ref, cred in pending:
             menu = str(cred.get("menu") or "")
@@ -4098,7 +4115,8 @@ class FreeBot(discord.Client):
             if prog.get("not_ready"):
                 detail = (detail + "／" if detail else "") + "チュートリアル初期化の確定待ち"
             st = phanpara_engine.status(ref) or {}
-            rows.append({"ref": ref, "menu": menu, "uid": int(cred.get("uid") or 0),
+            rows.append({"ref": ref, "menu": menu, "kind": str(cred.get("kind") or "order"),
+                         "uid": int(cred.get("uid") or 0),
                          "order": str(cred.get("order") or ""), "at": float(cred.get("at") or 0),
                          "detail": detail, "running": bool(st.get("running")),
                          "elapsed": int(st.get("elapsed") or 0)})
@@ -4113,7 +4131,9 @@ class FreeBot(discord.Client):
         for r in rows[:30]:
             when = time.strftime("%m/%d %H:%M", time.localtime(r["at"])) if r["at"] else "--/--"
             state = f"実行中（{r['elapsed'] // 60}分）" if r["running"] else "作業待ち"
-            who = f"<@{r['uid']}>" if r["uid"] else "（不明）"
+            who = f"<@{r['uid']}>" if r["uid"] else ("🏭石垢生産" if r.get("kind") == "stock" else "（不明）")
+            if r.get("kind") == "stock_sale":
+                who += "・🆕在庫確保待ち"
             lines.append(f"・{when} {phanpara_mod.menu_label(r['menu'])} {who}／{state}"
                          + (f"／{r['detail']}" if r["detail"] else "")
                          + f"（受付番号 `{r['ref']}`）")
@@ -4129,6 +4149,8 @@ class FreeBot(discord.Client):
             return "この受付番号は見つかりません（完了済みかもしれません）。"
         if cred.get("outcome"):
             return "この注文は結果が出ています（再実行はしません）。"
+        if cred.get("kind") == "stock_sale":
+            return "石垢在庫の購入はエンジン実行の対象ではありません（在庫の受け渡しで対応してください）。"
         if not cred.get("paid"):
             return "まだ入金が確認できていない注文です（再実行はしません）。"
         if ref in getattr(self, "_phanpara_tasks", {}) or phanpara_engine.active(ref):
@@ -4158,6 +4180,10 @@ class FreeBot(discord.Client):
             state = self._phanpara_resume_state = {}
         st = state.setdefault(ref, {"attempts": 0, "last": 0.0, "notified": False})
         st["paused"] = True
+        cred = await asyncio.to_thread(self.phanpara_creds.get, ref)
+        if (cred or {}).get("kind") == "stock":
+            # 生産ジョブの手動停止＝生産全体を一時停止（自動再開しない）
+            await self._phanpara_stock_pause("石垢生産を手動で止めたため")
         if phanpara_engine.stop(ref, "manual"):
             return ("⏹ 止めます（いまの項目が区切りまで行ったら終わります）。"
                     "経過は保存され、自動では再開しません。再開は「▶️ 再実行」から。")
@@ -4172,6 +4198,7 @@ class FreeBot(discord.Client):
         if n or m:
             log.warning("free: ファンパレの預かりを整理しました（未払い %d 件・結果 %d 件）", n, m)
         await self.phanpara_resume_pending(force=True)   # 起動時は間隔を待たず再開する
+        await self.phanpara_stock_tick()   # 石垢在庫が目標未満なら補充を始める
 
     async def resume_watches(self) -> None:
         """起動時：すでに実行中のジョブ（再起動前から走っているもの・後から入金が分かったもの）にも
@@ -5577,7 +5604,7 @@ class FreeBot(discord.Client):
             return await interaction.response.send_message("メニューが見つかりません。", ephemeral=True)
         if menu in phanpara_mod.CUSTODY_MENUS:   # お預かり型は連携情報が要る
             return await interaction.response.send_modal(PhanparaModal(self, menu=menu))
-        await self.phanpara_create(interaction, menu, "", "")
+        await self.phanpara_stock_buy(interaction)   # 石垢は在庫販売（受注生産にはしない）
 
     async def phanpara_create(self, interaction: discord.Interaction, menu: str,
                               transfer_id: str, password: str):
@@ -5614,12 +5641,229 @@ class FreeBot(discord.Client):
             + pay_steps(self.free, amount, "連携情報は暗号化して預かりました（管理者だけが扱います）。入金を確認でき次第、受け付けます。"),
             ephemeral=True, view=PayView(self, order, amount))
 
+    # ---- 🆕 ファンパレ石垢：在庫販売＋毎日生産（くわしくは phanpara.py の StockStore）
+    async def phanpara_stock_buy(self, interaction: discord.Interaction):
+        """石垢メニュー：在庫一覧（残高＋現在の料金）から選ばせる。在庫0は売り切れ案内。"""
+        price = phanpara_mod.price_of("initial")
+        if price <= 0:
+            return await interaction.response.send_message(
+                "🆕 石垢はまだ販売開始前です（料金が設定されていません）。", ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        avail = await asyncio.to_thread(self.phanpara_stock.available)
+        if not avail:
+            return await interaction.followup.send(
+                "🆕 **石垢は売り切れです。**毎日補充していますので、補充まで少しお待ちください"
+                "（受注生産はしていません）。", ephemeral=True)
+        opts = [discord.SelectOption(
+                    label=f"廻珠残高 {int(i.get('balance') or 0):,} — {price:,}円",
+                    description="入金確認ですぐお渡しします", value=i["id"])
+                for i in avail[:25]]
+        sel = discord.ui.Select(placeholder="買う石垢を選ぶ（残高）", options=opts)
+
+        async def pick(ia: discord.Interaction):
+            await self.phanpara_stock_pick(ia, sel.values[0])
+        sel.callback = pick
+        v = discord.ui.View(timeout=VIEW_TIMEOUT)
+        v.add_item(sel)
+        await interaction.followup.send(
+            f"🆕 **石垢（廻珠約71,000級・在庫販売）**：在庫 {len(avail)}件・**{price:,}円**\n"
+            "買うものを選んでください。入金を確認でき次第、データ連携ID＋パスワードをすぐお渡しします。",
+            ephemeral=True, view=v)
+
+    async def phanpara_stock_pick(self, interaction: discord.Interaction, item_id: str):
+        """在庫を予約してから既存 /api/phanpara/order で注文を作る（失敗したら予約解除）。"""
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        uid = interaction.user.id
+        if not self.free.unlimited(uid) and not await asyncio.to_thread(self.free.pay_ready):
+            return await interaction.followup.send("いまはお支払いを受け付けていません。少し時間をおいてお試しください。", ephemeral=True)
+        self.free.remember(uid)
+        ref = "phanpara" + secrets.token_urlsafe(12)
+        item = await asyncio.to_thread(self.phanpara_stock.reserve, item_id, ref, uid)
+        if not item:
+            return await interaction.followup.send(
+                "⚠️ その石垢は、ちょうど他の方に売れたようです。もう一度選び直してください。", ephemeral=True)
+        await asyncio.to_thread(self.phanpara_creds.put, ref, uid, "initial",
+                                kind="stock_sale", stock_item=item["id"])
+        free = self.free.unlimited(uid)   # 管理者（オーナー）はタダ
+        s, d, _r = await asyncio.to_thread(
+            self.free.shop._call, uid, "post", "/api/phanpara/order",
+            {"menu": "initial", "ref": ref, "admin_free": free})
+        if s != 200 or not d.get("order"):
+            await asyncio.to_thread(self.phanpara_stock.release, ref)   # 注文失敗＝予約解除
+            await asyncio.to_thread(self.phanpara_creds.forget, ref)
+            return await interaction.followup.send(
+                f"⚠️ {d.get('error') or '注文を作れませんでした。'}", ephemeral=True)
+        order = str(d["order"])
+        if d.get("admin_free"):
+            await interaction.followup.send("👑 管理者なので **無料** でお渡しします。", ephemeral=True)
+            kind, job, msg, data = await asyncio.to_thread(self.free.retry, uid, order)
+            return await after_pay(self, interaction, order, 0, None, kind, job, msg, data, "")
+        amount = int(d.get("amount") or 0)
+        await interaction.followup.send(
+            f"🆕 **石垢（廻珠残高 {int(item.get('balance') or 0):,}）**：**{amount:,}円**\n"
+            + pay_steps(self.free, amount,
+                        "入金を確認でき次第、データ連携ID＋パスワードを**あなたにだけ**すぐお渡しします。"
+                        "30分以内にお支払いください（それを過ぎると在庫に戻ります）。"),
+            ephemeral=True, view=PayView(self, order, amount))
+
+    async def phanpara_stock_deliver(self, order_id: str, res: dict, uid: int | None,
+                                     interaction=None) -> None:
+        """石垢在庫の入金確認：エンジンは回さず、在庫を1回だけ売って本人へ渡す（psp在庫と同等）。"""
+        ref = str(res.get("ref") or "")
+        cred = await asyncio.to_thread(self.phanpara_creds.get, ref) if ref else None
+        if uid is None and cred:
+            uid = int(cred.get("uid") or 0) or None
+        item = await asyncio.to_thread(self.phanpara_stock.sell, ref)
+        first = item is not None
+        if item is None:   # もう渡し済み → 本人には見せ直せる（30日保持）
+            item = await asyncio.to_thread(self.phanpara_stock.sold_cred, ref)
+        if item is None:   # 渡せる在庫が無い（予約切れ後に入金確定し、他に売れた等）。必ず人が対応する
+            msg = ("⚠️ お支払いは確認できましたが、選んだ石垢を確保できませんでした。\n"
+                   "管理者に知らせました。返金または別の石垢で対応しますので、少しお待ちください"
+                   "（「🎫 お問い合わせ」からもご連絡いただけます）。")
+            missing = getattr(self, "_phanpara_stock_missing", None)
+            if missing is None:
+                missing = self._phanpara_stock_missing = set()
+            if order_id not in missing:
+                missing.add(order_id)
+                log_ = [x for x in (self.settings.get("phanpara_stock_missing") or [])
+                        if x != order_id] + [order_id]
+                self.settings.set("phanpara_stock_missing", log_[-1000:])
+                if ref:
+                    await asyncio.to_thread(self.phanpara_creds.mark_paid, ref, order_id)
+                warn = (f"🚨 **ファンパレ石垢：入金済みなのに渡せる在庫がありません**（注文 `{order_id}`"
+                        + (f"・<@{uid}>" if uid else "")
+                        + "）。予約が切れたあとに入金が確定し、その垢はもう売れています。"
+                          "返金するか、別の石垢を渡してください。")
+                if not await self.notify(warn):
+                    for o in self.cfg.owners:
+                        await self.dm(int(o), warn)
+                if interaction is None and uid:
+                    await self.dm(uid, msg)
+            if interaction is not None:
+                await self._reply(interaction, msg, ephemeral=True)
+            return
+        outcome = {"ok": True, "balance": int(item.get("balance") or 0),
+                   "return_transfer_id": item.get("transfer_id") or "",
+                   "return_password": item.get("password") or "", "stock_sale": True}
+        if first and ref:
+            await asyncio.to_thread(self.phanpara_creds.mark_paid, ref, order_id)
+            await asyncio.to_thread(self.phanpara_creds.set_outcome, ref, outcome)
+            await asyncio.to_thread(records.note_item, "dc:" + order_id,
+                                    f"ファンパレ石垢（廻珠残高 {outcome['balance']:,}）")
+        text = "✅ お支払いを確認しました。\n\n" + phanpara_mod.account_result_text(outcome)
+        rv = await self.optional_review_view(uid, "dc:" + order_id, "phanpara")
+        sent = await self.dm(uid, text, rv) if (uid and first) else False
+        if interaction is not None:   # その場の本人にはいつでも見せる（受け取り直し）
+            await self._reply(interaction,
+                              "✅ お支払いを確認しました。データ連携ID＋パスワードを DM でお送りしました。"
+                              if sent else text,
+                              ephemeral=True, **({"view": rv} if rv else {}))
+        if not first:
+            return
+        if not sent and interaction is None:
+            await self.notify("⚠️ ファンパレ石垢：連携情報のDMを送れませんでした"
+                              + (f"（<@{uid}>）" if uid else "（相手が分かりません）")
+                              + f"。本人が「🔄 自分の状況」から開けば受け取れます"
+                                f"（{phanpara_mod.SOLD_KEEP // 86400}日のあいだ）。")
+        await self.notify(f"🆕 **ファンパレ石垢が売れました**：廻珠残高 {outcome['balance']:,}"
+                          + (f"・<@{uid}>" if uid else ""))
+        if uid:
+            await self.give_customer_role(uid)
+        await self.refresh_panels(("phanpara", "admin_phanpara"))
+        await self.phanpara_stock_tick()   # 売れた分を同日上限まで補充する
+
+    async def _phanpara_stock_pause(self, reason: str) -> None:
+        stock = getattr(self, "phanpara_stock", None)
+        if stock is not None:
+            await asyncio.to_thread(stock.set_paused, reason)
+
+    def _phanpara_stock_running(self) -> int:
+        """いま走っている石垢生産ジョブ数（同時生産数の判定用）。"""
+        n = 0
+        for ref in list(getattr(self, "_phanpara_tasks", {}) or {}):
+            c = self.phanpara_creds.get(ref)
+            if c and c.get("kind") == "stock":
+                n += 1
+        return n
+
+    async def phanpara_stock_summary_text(self) -> str:
+        counts = await asyncio.to_thread(self.phanpara_stock.counts)
+        producing = len(await asyncio.to_thread(self.phanpara_creds.pending_stock))
+        return phanpara_mod.stock_summary_text(
+            counts, producing=producing,
+            daily_started=await asyncio.to_thread(self.phanpara_stock.daily_started),
+            paused=await asyncio.to_thread(self.phanpara_stock.paused),
+            broken=bool(getattr(self.phanpara_stock, "broken", False)))
+
+    async def phanpara_stock_tick(self, now: float | None = None) -> int:
+        """毎日生産スケジューラ（watch_loop から）。条件が揃ったときだけ補充を始める。
+
+        PHANPARA_LIVE=1・素材あり・phanpara_initial 料金>0・一時停止でない・
+        在庫ファイル正常、の全てが必要。開始数は JST の日付で数える。"""
+        from discord_free import phanpara_engine
+        cfg = phanpara_mod.stock_config()
+        if cfg["daily_target"] <= 0:
+            return 0   # 既定は安全オフ
+        if not (phanpara_mod.live_on() and phanpara_engine.available()):
+            return 0
+        if phanpara_mod.price_of("initial") <= 0:
+            return 0   # 料金未設定の間は生産しない
+        if getattr(self.phanpara_stock, "broken", False):
+            return 0
+        if await asyncio.to_thread(self.phanpara_stock.paused):
+            return 0   # 制限系・手動停止のあとは自動再開しない
+        counts = await asyncio.to_thread(self.phanpara_stock.counts)
+        producing = len(await asyncio.to_thread(self.phanpara_creds.pending_stock))
+        date = phanpara_mod.jst_date(now)
+        started_today = await asyncio.to_thread(self.phanpara_stock.daily_started, date)
+        n = phanpara_mod.plan_production(
+            available=counts["available"], reserved=counts["reserved"],
+            producing=producing, running=self._phanpara_stock_running(),
+            daily_started=started_today, cfg=cfg)
+        started = 0
+        for _ in range(n):
+            ref = "phanparastock" + secrets.token_urlsafe(10)
+            await asyncio.to_thread(self.phanpara_creds.put, ref, 0, "initial",
+                                    kind="stock", stock_date=date)
+            await asyncio.to_thread(self.phanpara_creds.mark_paid, ref, "")
+            await asyncio.to_thread(self.phanpara_stock.note_started, date)
+            if self._phanpara_start_task("", ref):
+                started += 1
+        if started:
+            log.warning("free: ファンパレ石垢の生産を %d 件始めました（今日 %d/%d）",
+                        started, started_today + started, cfg["daily_target"])
+            await self.refresh_panels(("admin_phanpara",))
+        return started
+
+    async def phanpara_stock_resume(self) -> str:
+        """管理者：生産の一時停止を解いて、補充確認をすぐ回す。"""
+        cleared = await asyncio.to_thread(self.phanpara_stock.clear_paused)
+        started = await self.phanpara_stock_tick()
+        head = "▶️ 石垢生産の一時停止を解きました。" if cleared else "石垢生産は一時停止していません。"
+        if started:
+            head += f" 補充を {started} 件始めました。"
+        return head + "\n" + await self.phanpara_stock_summary_text()
+
+    async def phanpara_stock_check(self) -> str:
+        """管理者：いま補充できるか確認して、できる分は始める。"""
+        started = await self.phanpara_stock_tick()
+        head = f"🔄 補充確認：生産を {started} 件始めました。" if started else "🔄 補充確認：いま始める生産はありません。"
+        return head + "\n" + await self.phanpara_stock_summary_text()
+
     async def phanpara_announce(self, order_id: str, res: dict, uid: int | None, interaction=None) -> None:
         """ファンパレの入金を確認したとき（同期の支払い・あとからの入金の両方から呼ぶ。同じ注文は1回だけ）。"""
         from discord_free import phanpara_engine
         ref = str(res.get("ref") or "")
         menu = str(res.get("menu") or "")
         cred = await asyncio.to_thread(self.phanpara_creds.get, ref) if ref else None
+        if (cred or {}).get("kind") == "stock_sale" or (
+                menu == "initial" and cred is None and ref
+                and getattr(self, "phanpara_stock", None) is not None
+                and await asyncio.to_thread(self.phanpara_stock.has_ref, ref)):
+            # 石垢在庫の購入：エンジンは回さず在庫を即納品する
+            # （既存の支払い済み初期垢注文＝kind=order は従来どおり下の実行へ）
+            return await self.phanpara_stock_deliver(order_id, res, uid, interaction)
         outcome = (cred or {}).get("outcome")
         if interaction is not None:   # 本人がその場で開いた：いまの状態を見せる（受付・実行はこのあと続ける）
             if outcome and outcome.get("return_transfer_id"):
@@ -5662,7 +5906,10 @@ class FreeBot(discord.Client):
                 return
             uid = int(cred.get("uid") or 0)
             menu = str(cred.get("menu") or "")
-            who = f"・<@{uid}>" if uid else ""
+            kind = str(cred.get("kind") or "order")   # order／stock（石垢生産）／stock_sale（在庫購入・実行しない）
+            if kind == "stock_sale":
+                return   # 在庫販売は phanpara_stock_deliver で渡す。エンジンは回さない
+            who = f"・<@{uid}>" if uid else ("・🏭石垢生産" if kind == "stock" else "")
             if menu not in phanpara_mod.MENUS:   # メニューが読めない預かりは勝手に振り替えない
                 log.warning("free: phanpara job skipped: unknown menu %r (%s)", menu, ref)
                 await self.notify(f"🌀 **ファンパレ代行：メニューが分からない注文があります**（受付 `{ref}`）。預かりを確認してください。")
@@ -5705,13 +5952,51 @@ class FreeBot(discord.Client):
                 return
             if r.get("stopped") and r.get("reason") == "manual":
                 # 管理者が止めた（失敗で確定させない。自動再開も止めてある）
+                if kind == "stock":
+                    await self._phanpara_stock_pause("石垢生産を手動で止めたため")
                 if uid:
                     await self.dm(uid, "⏹ 代行をいったん止めました。経過は保存済みで、管理者が確認して続きを進めます。")
                 await self.notify(f"⏹ **ファンパレ代行：手動で止めました**"
                                   f"（{phanpara_mod.menu_label(menu)}{who}・受付番号 `{ref}`）\n"
                                   "結果は確定させていません。再開は作業待ちの「▶️ 再実行」から。")
                 return
-            if r.get("ok"):
+            if r.get("ok") and kind == "stock":
+                # 石垢生産の完了：サーバー実数残高と返却連携情報を検証してから在庫化する
+                balance = r.get("balance")
+                min_balance = phanpara_mod.stock_config()["min_balance"]
+                outcome = {"ok": True, "balance": balance,
+                           "currency_spent": int(r.get("currency_spent") or 0),
+                           "return_transfer_id": r.get("return_transfer_id") or "",
+                           "return_password": r.get("return_password") or ""}
+                if balance is None or int(balance) < min_balance or not outcome["return_transfer_id"] or not outcome["return_password"]:
+                    outcome.update(ok=False, code="stock_reject")
+                    await asyncio.to_thread(self.phanpara_creds.set_outcome, ref, outcome)
+                    await self.notify(
+                        f"⚠️ **ファンパレ石垢生産：在庫化しませんでした**（受付 `{ref}`）\n"
+                        f"理由：残高 {balance if balance is not None else '不明'}"
+                        f"（最低 {min_balance:,}）／連携情報"
+                        f"{'あり' if outcome['return_transfer_id'] else 'なし'}。"
+                        "連携情報は預かりに残っています（管理者だけが見られます）。")
+                    return
+                item_id = await asyncio.to_thread(
+                    self.phanpara_stock.add, int(balance),
+                    outcome["return_transfer_id"], outcome["return_password"])
+                if not item_id:
+                    outcome.update(ok=False, code="stock_store_failed")
+                    await asyncio.to_thread(self.phanpara_creds.set_outcome, ref, outcome)
+                    await self._phanpara_stock_pause("在庫ファイルへ保存できなかったため")
+                    await self.notify(
+                        f"🚨 **ファンパレ石垢生産：在庫へ保存できませんでした**（受付 `{ref}`・残高 {int(balance):,}）\n"
+                        "生産を一時停止しました。連携情報は預かりに残っています。")
+                    return
+                outcome["stock_item"] = item_id
+                await asyncio.to_thread(self.phanpara_creds.set_outcome, ref, outcome)
+                counts = await asyncio.to_thread(self.phanpara_stock.counts)
+                await self.notify(f"📦 **ファンパレ石垢を在庫に追加**：廻珠残高 {int(balance):,}"
+                                  f"（在庫 {counts['available']}件）")
+                await self.refresh_panels(("phanpara", "admin_phanpara"))
+                await self.phanpara_stock_tick()   # 枠が空いていれば次の補充へ
+            elif r.get("ok"):
                 outcome = {"ok": True, "balance": r.get("balance"),
                            "start_balance": r.get("start_balance"),
                            "level": r.get("level"),
@@ -5742,6 +6027,12 @@ class FreeBot(discord.Client):
                 return
             else:
                 # 制限系・連携確認失敗など、自動再開しない失敗。返却用連携情報があれば一緒に渡す
+                if r.get("code") == "restriction":
+                    # 制限系が出たら石垢生産も一時停止し、自動再開しない（管理者再開のみ）
+                    await self._phanpara_stock_pause("制限系の応答が出たため")
+                    await self.notify("⏸ **ファンパレ石垢生産を一時停止しました**"
+                                      "（制限系の応答）。再開は管理パネル"
+                                      "「🌀 ファンパレ」→「▶️ 石垢生産を再開」から。")
                 outcome = {"ok": False, "error": str(r.get("error") or ""),
                            "code": r.get("code") or "",
                            "balance": r.get("balance"),

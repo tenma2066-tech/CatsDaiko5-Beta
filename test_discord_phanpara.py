@@ -51,7 +51,7 @@ class MenusAndPrices(unittest.TestCase):
         self.assertIn("データ連携ID", phanpara.check_order("full", "abcd123!", "pw1234"))
         self.assertIn("パスワード", phanpara.check_order("full", "AbCd1234EfGh56", ""))
         self.assertIn("パスワード", phanpara.check_order("tower", "AbCd1234EfGh56", "ab"))
-        # 初期垢作成は連携情報が要らない（受注生産）
+        # 石垢在庫販売は連携情報が要らない（在庫から渡す。2026-12-14に受注生産から変更）
         self.assertEqual(phanpara.check_order("initial"), "")
 
     def test_amount_unset_is_zero_and_set_price_is_used(self):
@@ -221,13 +221,17 @@ class BotWiring(unittest.IsolatedAsyncioTestCase):
             settings=SimpleNamespace(get=lambda k, d=None: settings.get(k, d), set=lambda k, v: settings.__setitem__(k, v)),
             _phanpara_announced=set(), _phanpara_tasks={}, _phanpara_resume_state={},
             dm=AsyncMock(return_value=True), notify=AsyncMock(),
+            refresh_panels=AsyncMock(), _phanpara_stock_missing=set(),
             cfg=SimpleNamespace(owners={OWNER}), give_customer_role=AsyncMock(),
             optional_review_view=AsyncMock(return_value=None),
-            phanpara_creds=phanpara.CredStore(None))
+            phanpara_creds=phanpara.CredStore(None),
+            phanpara_stock=phanpara.StockStore(None))   # 2026-12-14 石垢在庫販売の追加に伴う前提更新
         bot.phanpara_run_job = B.FreeBot.phanpara_run_job.__get__(bot)
         for name in ("_phanpara_start_task", "phanpara_resume_pending", "phanpara_resume_tick",
                      "phanpara_wait_rows", "phanpara_wait_text", "phanpara_manual_run",
-                     "phanpara_manual_stop", "phanpara_tidy"):
+                     "phanpara_manual_stop", "phanpara_tidy",
+                     "_phanpara_stock_pause", "_phanpara_stock_running",
+                     "phanpara_stock_tick", "phanpara_stock_deliver"):
             setattr(bot, name, getattr(B.FreeBot, name).__get__(bot))
         bot.PHANPARA_RESUME_EVERY = B.FreeBot.PHANPARA_RESUME_EVERY
         bot.PHANPARA_RESUME_MAX_ATTEMPTS = B.FreeBot.PHANPARA_RESUME_MAX_ATTEMPTS

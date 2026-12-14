@@ -68,8 +68,18 @@ def section_text(kind: str, bot) -> str:
     if kind == "admin_phanpara":
         from discord_free import phanpara as PP
         live = "✅ 自動実行オン（PHANPARA_LIVE）" if PP.live_on() else "✋ 自動実行オフ（PHANPARA_LIVE=1 で有効・オーナー作業待ち）"
-        return (head + "ファンパレ代行の作業待ち（廻珠回収・初期垢作成）。\n"
-                + f"🌀 作業待ち：**{bot.phanpara_creds.count()}件**　／　{live}")
+        stock = getattr(bot, "phanpara_stock", None)
+        if stock is not None:
+            producing = len(bot.phanpara_creds.pending_stock())
+            summary = PP.stock_summary_text(
+                stock.counts(), producing=producing,
+                daily_started=stock.daily_started(), paused=stock.paused(),
+                broken=bool(getattr(stock, "broken", False)))
+        else:
+            summary = "📦 石垢在庫：—"
+        return (head + "ファンパレ代行の作業待ちと、石垢の在庫・毎日生産。\n"
+                + f"🌀 作業待ち：**{bot.phanpara_creds.count()}件**　／　{live}\n"
+                + summary)
     if kind == "admin_emergency":
         return head + EMERGENCY_TEXT
     if kind == "admin_vend":
@@ -1512,7 +1522,7 @@ async def _psp2_wait(ia):
     out, v = [], discord.ui.View(timeout=900)
     for r in rows[:15]:
         when = time.strftime("%m/%d %H:%M", time.localtime(r["at"])) if r["at"] else "--/--"
-        who = f"<@{r['uid']}>" if r["uid"] else "（不明）"
+        who = f"<@{r['uid']}>" if r["uid"] else ("🏭石垢生産" if r.get("kind") == "stock" else "（不明）")
         state = f"実行中（{r['elapsed'] // 60}分）" if r["running"] else "作業待ち"
         out.append(f"`{when}` {P2.menu_label(r['menu'])}　{who}／{state}"
                    + (f"／{r['detail']}" if r["detail"] else "")
@@ -1609,10 +1619,25 @@ class PspBulkModal(discord.ui.Modal, title="新規垢を量産して在庫へ"):
                                                 "rank": str(self.rank.value or ""), "gap": str(self.gap.value or "")})
 
 
+async def _phanpara_stock(ia):
+    await _run_op(ia, "phanpara_stock", title="📦 ファンパレ石垢在庫")
+
+
+async def _phanpara_stock_resume(ia):
+    await _run_op(ia, "phanpara_stock_resume", title="▶️ 石垢生産を再開", defer=True)
+
+
+async def _phanpara_stock_check(ia):
+    await _run_op(ia, "phanpara_stock_check", title="🔄 石垢の補充確認", defer=True)
+
+
 ACTIONS.update({"report": _report, "aicost": _aicost, "kujihist": _kujihist, "safe_restart": _safe_restart,
                 "cancel_restart": _cancel_restart, "force_restart": _force_restart, "psp_wait": _psp_wait,
                 "psp2_wait": _psp2_wait, "phanpara_wait": _phanpara_wait,
-                "psp_addstock": _psp_addstock, "psp_stock": _psp_stock, "psp_bulk": _psp_bulk})
+                "psp_addstock": _psp_addstock, "psp_stock": _psp_stock, "psp_bulk": _psp_bulk,
+                "phanpara_stock": _phanpara_stock,
+                "phanpara_stock_resume": _phanpara_stock_resume,
+                "phanpara_stock_check": _phanpara_stock_check})
 
 
 # ================================================================ 🛟 緊急用（7枚目）：Mac が止まっても、同じボタンが VPS の緊急用ボットで動く
@@ -1778,11 +1803,14 @@ TITLES["admin_psp"] = "🎌 プロスピ"
 VIEWS["admin_psp"] = PspAdminView
 
 class PhanparaAdminView(discord.ui.View):
-    """🌀 ファンパレ（管理）：作業待ち。"""
+    """🌀 ファンパレ（管理）：作業待ち・石垢在庫・生産再開・補充確認。"""
 
     def __init__(self):
         super().__init__(timeout=None)
         _btn(self, "🌀 ファンパレ作業待ち", "free:adm:phanpara", "phanpara_wait", discord.ButtonStyle.primary)
+        _btn(self, "📦 石垢在庫", "free:adm:phanpara:stock", "phanpara_stock", discord.ButtonStyle.primary)
+        _btn(self, "▶️ 石垢生産を再開", "free:adm:phanpara:resume", "phanpara_stock_resume", discord.ButtonStyle.success)
+        _btn(self, "🔄 今すぐ補充確認", "free:adm:phanpara:check", "phanpara_stock_check")
 
 
 TITLES["admin_phanpara"] = "🌀 ファンパレ"

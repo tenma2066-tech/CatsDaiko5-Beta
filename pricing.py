@@ -67,7 +67,7 @@ PRICE_LABELS = {"chara": "キャラ指定（1体・1項目ごと）", "crash": "
                 "phanpara_tower": "ファンパレ：夢幻廻楼全踏破",
                 "phanpara_story": "ファンパレ：ストーリー全クリア",
                 "phanpara_bosses": "ファンパレ：強敵邂逅",
-                "phanpara_initial": "ファンパレ：初期垢作成（廻珠回収済み）",
+                "phanpara_initial": "ファンパレ：石垢在庫販売（廻珠約71,000級）",
                 "ticket_once": "チケット：1回なんでも無料", "ticket_day": "チケット：期間無料（1日・長いほど割安になる基準）",
                 "ticket_unlimited": "チケット：期間無料（無制限）",
                 "source_code": "ソースコード購入（一式・zip）"}
