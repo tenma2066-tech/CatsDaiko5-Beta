@@ -169,7 +169,7 @@ try {
     await page.click('#start-go');
     await page.waitForSelector('.home');
     assert(await page.getAttribute('html', 'data-shell') === 'on', 'ホームでは タブが出る');
-    assert((await page.$$('#tabbar .tab')).length === 5, 'タブは 5 つ');
+    assert((await page.$$('#tabbar .tab')).length === 4, 'タブは 4 つ');
     const save = await page.evaluate(() => JSON.parse(localStorage.getItem('tg.save.v1')));
     assert(save.profile.grade === 3 && save.profile.name === 'たろう', 'プロフィールが保存される');
     assert((await page.textContent('#user-chip')).includes('たろう'), 'ヘッダーに名前');
@@ -297,7 +297,7 @@ try {
     await page.goto(BASE + '#/menu');
     await page.waitForSelector('.home');
     await page.click('.seg-btn[data-v="words"]');
-    await page.click('#tabbar .tab[data-tab="practice"]');
+    await page.click('#tabbar .tab[data-tab="games"]');
     await page.click('.tile[data-mode="practice"]');
     await page.waitForSelector('.wb-ascii .u');
     const meaning = await page.textContent('.wb-meaning');

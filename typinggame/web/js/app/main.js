@@ -19,7 +19,12 @@ const lazy = (path, exp = 'default') => async (p, s) => (await import(path))[exp
 route('start', lazy('./screens/start.js'));
 route('menu', needProfile(lazy('./screens/menu.js')));
 // タブのトップ（ホームは menu）
-for (const n of ['games', 'practice', 'records', 'me']) route(n, needProfile(lazy('./screens/hub.js', n)));
+for (const n of ['games', 'records', 'me']) route(n, needProfile(lazy('./screens/hub.js', n)));
+route('practice', () => {
+  // 古いリンクを履歴に残すと、ブラウザの「戻る」でまた転送される。
+  history.replaceState(history.state, '', '#/games');
+  return { redirect: { name: 'games' } };
+});
 route('play', needProfile(lazy('./screens/play.js')));
 route('falling', needProfile(lazy('./screens/falling.js')));
 route('lessons', needProfile(lazy('./screens/lessons.js')));
@@ -48,8 +53,12 @@ function paintChrome() {
   snd.setAttribute('aria-pressed', String(!!s.settings.sound));
   snd.setAttribute('aria-label', s.settings.sound ? t('おと オン', '音 オン') : t('おと オフ', '音 オフ'));
   const set = $('#btn-settings');
-  clear(set).appendChild(icon('gear'));
-  set.setAttribute('aria-label', t('せってい', '設定'));
+  if (set) {
+    // 設定は マイページから。タブが 出ない はじめの 画面だけ 上に 出す
+    set.hidden = !!s.profile.grade;
+    clear(set).appendChild(icon('gear'));
+    set.setAttribute('aria-label', t('せってい', '設定'));
+  }
   const chip = $('#user-chip');
   const u = currentUser();
   clear(chip).append(

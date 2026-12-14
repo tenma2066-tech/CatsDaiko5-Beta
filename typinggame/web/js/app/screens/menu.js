@@ -1,4 +1,4 @@
-// ホーム：「つづきから」の大きなボタン・ことばの えらび・きょうの おだい・きょうの きろく・おすすめ。
+// ホーム：「つづきから」の大きなボタン・ことばの えらび・きょうの おだい・きょうの きろく。
 import { h, fmtInt, todayKey } from '../dom.js';
 import { get, update, getLocal, setLocal } from '../store.js';
 import { icon } from '../mascot.js';
@@ -6,7 +6,7 @@ import { t, gradeLabel } from '../text.js';
 import { segmented, keyboardNotice, likelyNoKeyboard } from '../ui.js';
 import { KINDS, defaultKind } from '../words.js';
 import { rankFor, rankName } from '../ranks.js';
-import { tile, lastMode, modeTitle, CATALOG, badgeFor } from '../menusections.js';
+import { lastMode, modeTitle, CATALOG } from '../menusections.js';
 import { keepy } from '../looks.js';
 import { selectedTitle, titleName } from '../titles.js';
 import { streaks, diary } from '../progress.js';
@@ -66,9 +66,6 @@ export default function menu() {
     icon('play', 22),
     h('span.home-go-t', h('small', last ? t('つづきから', 'つづきから') : t('まずは ここから', 'まずはここから')), h('b', modeTitle(cont))));
 
-  /* おすすめ（さいごの モードを のぞいて 3 つ） */
-  const picks = ['timeattack', 'lesson', 'rpg', 'practice', 'falling'].filter(x => x !== cont).slice(0, 3);
-
   const stat = (ic, v, l) => h('div.today-stat', h('span.today-ic', icon(ic, 20)), h('span.today-v.num', v), h('span.today-l', l));
 
   const el = h('section.home',
@@ -83,8 +80,7 @@ export default function menu() {
           h('span.chip.chip-on-hero', gradeLabel(g, true)),
           rank ? h('span.chip.chip-on-hero', icon('medal', 14), rankName(rank)) : null,
         ),
-        h('div.home-actions', go,
-          h('a.btn.btn-ghost.btn-lg.home-more', { href: '#/games', onclick: () => sfx.click() }, icon('game', 22), h('span', t('ほかの あそび', 'ほかの遊び')))),
+        h('div.home-actions', go),
       ),
       h('a.menu-hero-m', { href: '#/dressup', 'aria-label': t('キーピーの きせかえ', 'キーピーの着せ替え'), title: t('きせかえ', '着せ替え') }, m),
     ),
@@ -102,10 +98,6 @@ export default function menu() {
           stat('bolt', bestTA ? String(bestTA.score) : '—', t('ベスト', 'ベスト')),
         ),
       ),
-    ),
-    h('section.home-sec', { 'aria-labelledby': 'home-picks' },
-      h('div.sec-h', h('h2#home-picks', t('おすすめ', 'おすすめ')), h('a.sec-more', { href: '#/games' }, t('ぜんぶ みる', 'すべて見る'), icon('chev', 16))),
-      h('div.tiles.tiles-picks', picks.map(id => tile(id, { badge: badgeFor(id) }))),
     ),
   );
   return { el, title: t('ホーム', 'ホーム') };

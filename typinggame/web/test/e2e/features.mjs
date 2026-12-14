@@ -43,21 +43,27 @@ export default async function features({ test, assert, fresh, typeByGuide, brows
     const { ctx, page } = await fresh(browser, { grade: 3 });
     await page.goto(BASE + '#/menu');
     await page.waitForSelector('.home');
-    // 5 つの タブ（ホーム・あそぶ・れんしゅう・きろく・マイページ）
+    // 4 つの タブ（ホーム・あそぶ・きろく・マイページ）
     const tabs = await page.$$eval('#tabbar .tab', els => els.map(e => e.dataset.tab));
-    assert(tabs.join() === 'home,games,practice,records,me', '5 つの タブ: ' + tabs);
+    assert(tabs.join() === 'home,games,records,me', '4 つの タブ: ' + tabs);
     assert(await page.getAttribute('#tabbar .tab[data-tab="home"]', 'aria-current') === 'page', 'ホームが えらばれている');
+    assert(await page.getAttribute('.home-go', 'href') === '#/play?mode=practice', 'はじめは 自由練習');
+    assert(!await page.$('.home-more, .home-sec, .tiles-picks'), 'ほかの あそび・おすすめは 出さない');
+    assert(await page.$('.home-daily .daily-card') && await page.$('.home-today'), 'きょうの おだいと きろく');
     // ことば・もんだいの きりかえには 見える ラベル
     assert((await page.textContent('.home-opts')).includes('ことば'), 'ことばの ラベル');
     // あそぶ
     await page.click('#tabbar .tab[data-tab="games"]');
     await page.waitForSelector('.hub-games');
-    assert(await page.$('.hub-games .tile-hero[data-mode="rpg"]'), 'あそぶ の 先頭は RPG');
-    for (const m of ['timeattack', 'falling', 'battle', 'shiritori', 'listen', 'daily']) assert(await page.$(`.hub-games .tile[data-mode="${m}"]`), 'あそぶ に ' + m);
-    // れんしゅう
-    await page.click('#tabbar .tab[data-tab="practice"]');
-    await page.waitForSelector('.hub-practice');
-    for (const m of ['practice', 'lesson', 'weak', 'mywords', 'romajitable']) assert(await page.$(`.hub-practice .tile[data-mode="${m}"]`), 'れんしゅう に ' + m);
+    const sections = await page.$$eval('.hub-games section.hub-sec', els => els.map(el => ({
+      title: el.querySelector('.sec-h h2').textContent,
+      modes: [...el.querySelectorAll('.tiles .tile, ul.rowlist > li > .tile-row')].map(a => a.dataset.mode).join(),
+    })));
+    assert(sections.map(s => s.title).join() === 'れんしゅう,ゲーム,どうぐ', 'あそぶの 見出し');
+    assert(sections[0].modes === 'practice,lesson,weak', 'れんしゅうの 並び');
+    assert(sections[1].modes === 'timeattack,falling,rpg,battle,shiritori,listen', 'ゲームの 並び');
+    assert(sections[2].modes === 'mywords,romajitable' && await page.$('.hub-games ul.rowlist'), 'どうぐの 行');
+    assert(!await page.$('.hub-games .tile-hero, .hub-games [data-mode="daily"]'), '大きなタイルと おだいは 出さない');
     // きろく
     await page.click('#tabbar .tab[data-tab="records"]');
     await page.waitForSelector('.hub-records');
@@ -75,12 +81,38 @@ export default async function features({ test, assert, fresh, typeByGuide, brows
     // あそびの 画面では タブを かくす
     await page.goto(BASE + '#/play?mode=practice');
     await page.waitForSelector('.wb-units .u');
+    assert(await page.getAttribute('#tabbar .tab[data-tab="games"]', 'aria-current') === 'page', '自由練習は あそぶの なか');
     assert(await page.getAttribute('html', 'data-shell') === 'off', 'プレイ中は タブを かくす');
     assert(await page.isHidden('#tabbar'), 'タブが 見えない');
     // ホームの キーピー → きせかえ
     await page.goto(BASE + '#/menu');
     await page.click('a.menu-hero-m');
     await page.waitForSelector('.dressup');
+    assert(!page.errors.length, page.errors.join('\n'));
+    await ctx.close();
+  });
+
+  await test('practice-redirect', async () => {
+    const { ctx, page } = await fresh(browser, { grade: 5 });
+    await page.goto(BASE + '#/menu');
+    await page.waitForSelector('.home');
+    await page.goto(BASE + '#/practice');
+    await page.waitForSelector('.hub-games');
+    assert(page.url() === BASE + '#/games', '古いリンクは あそぶへ');
+    const titles = await page.$$eval('.hub-sec .sec-h h2', els => els.map(e => e.textContent));
+    assert(titles.join() === '練習,ゲーム,ツール', '高学年の 見出し');
+    await page.goBack();
+    await page.waitForSelector('.home');
+    await page.click('#tabbar .tab[data-tab="games"]');
+    for (const id of ['lesson', 'mywords', 'romajitable']) {
+      await page.click(`.hub-games .tile[data-mode="${id}"]`);
+      await page.waitForSelector('.sc-back');
+      assert(await page.getAttribute('#tabbar .tab[data-tab="games"]', 'aria-current') === 'page', id + ' は あそぶの なか');
+      await page.click('.sc-back');
+      await page.waitForSelector('.hub-games');
+    }
+    await page.click('#tabbar .tab[data-tab="home"]');
+    assert(await page.getAttribute('.home-go', 'href') === '#/romajitable', 'どうぐも つづきから 開ける');
     assert(!page.errors.length, page.errors.join('\n'));
     await ctx.close();
   });
@@ -343,7 +375,7 @@ export default async function features({ test, assert, fresh, typeByGuide, brows
     for (const g of [1, 7]) {
       const { ctx, page } = await fresh(browser, { width: 320, height: 640, grade: g });
       await seed(page, { stats: { keys: 9000 }, diary: { [daysAgo(1)]: [600000, 900, 30, 3] }, mywords: [{ id: 'Ltest', name: 'テスト', lang: 'ja', at: 1, items: [['がっこう', 'がっこう']] }] });
-      for (const r of ['#/menu', '#/calendar', '#/growth', '#/dressup', '#/titles', '#/mywords', '#/romajitable', '#/listen']) {
+      for (const r of ['#/menu', '#/games', '#/calendar', '#/growth', '#/dressup', '#/titles', '#/mywords', '#/romajitable', '#/listen']) {
         await page.goto(BASE + r);
         await page.waitForTimeout(250);
         const sw = await page.evaluate(() => document.documentElement.scrollWidth);

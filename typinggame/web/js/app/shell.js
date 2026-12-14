@@ -1,4 +1,4 @@
-// アプリの枠：5つのタブ（ホーム／あそぶ／れんしゅう／きろく／マイページ）。
+// アプリの枠：4つのタブ（ホーム／あそぶ／きろく／マイページ）。
 // パソコンは左のサイドバー、スマホは下のタブバー。あそんでいる画面では かくす。
 import { h, clear } from './dom.js';
 import { get } from './store.js';
@@ -8,16 +8,15 @@ import { icon } from './mascot.js';
 export const TABS = [
   { id: 'home', route: 'menu', ic: 'home', kana: 'ホーム', normal: 'ホーム' },
   { id: 'games', route: 'games', ic: 'game', kana: 'あそぶ', normal: '遊ぶ' },
-  { id: 'practice', route: 'practice', ic: 'leaf', kana: 'れんしゅう', normal: '練習' },
   { id: 'records', route: 'records', ic: 'chart', kana: 'きろく', normal: '記録' },
   { id: 'me', route: 'me', ic: 'user', kana: 'マイページ', normal: 'マイページ' },
 ];
 
 /** 画面 → 所属するタブ（もどるボタンの行き先にも使う） */
 const PARENT = {
-  menu: 'home',
-  games: 'games', battle: 'games', rpg: 'games', shiritori: 'games', falling: 'games', listen: 'games', daily: 'games', task: 'games',
-  practice: 'practice', play: 'practice', lessons: 'practice', mywords: 'practice', romajitable: 'practice',
+  menu: 'home', daily: 'home',
+  games: 'games', battle: 'games', rpg: 'games', shiritori: 'games', falling: 'games', listen: 'games', task: 'games',
+  practice: 'games', play: 'games', lessons: 'games', mywords: 'games', romajitable: 'games',
   records: 'records', calendar: 'records', growth: 'records', collection: 'records', ranking: 'records', titles: 'records', classrank: 'records', result: 'records',
   me: 'me', start: 'me', account: 'me', classes: 'me', teacher: 'me', settings: 'me', dressup: 'me',
 };

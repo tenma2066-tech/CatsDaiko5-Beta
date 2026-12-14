@@ -1,0 +1,360 @@
+/* =========================================================
+   ガラスの仕上げ（Liquid Glass ふう）— いちばん あとに よむ
+   - 背景は やわらかい 光の にじみ。面は 半透明の ガラス（上の ふちに 光の線）
+   - 上のバーと タブは 宙に うく カプセル。ぼかしは バー・タブ・ダイアログだけ（軽さ優先）
+   - 「コントラストを高く」の ときと、ぼかしに 対応しない ブラウザでは 前の 見た目の まま
+   ========================================================= */
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) and (color: color-mix(in srgb, red, blue)) {
+
+/* ---------- 素材（明るい） ---------- */
+:root[data-scheme="light"]:not([data-contrast="high"]) {
+  --surface: rgba(255, 255, 255, .62);
+  --surface-2: rgba(255, 255, 255, .42);
+  --surface-3: rgba(96, 116, 156, .13);
+  --line: rgba(70, 92, 136, .15);
+  --solid: #FFFFFF;
+  --lens: rgba(255, 255, 255, .88);
+  --glass-bar: rgba(255, 255, 255, .56);
+  --glass-thick: rgba(255, 255, 255, .84);
+  --edge: inset 0 1px 0 rgba(255, 255, 255, .95), inset 0 0 0 1px rgba(255, 255, 255, .38);
+  --drop-c: 38, 58, 104;
+  --shadow-1: var(--edge), 0 1px 2px rgba(var(--drop-c), .05), 0 6px 20px rgba(var(--drop-c), .07);
+  --shadow-2: var(--edge), 0 2px 6px rgba(var(--drop-c), .06), 0 16px 40px rgba(var(--drop-c), .12);
+  --shadow-3: var(--edge), 0 4px 10px rgba(var(--drop-c), .07), 0 26px 60px rgba(var(--drop-c), .16);
+  --key: rgba(255, 255, 255, .86);
+  --key-side: rgba(70, 92, 136, .30);
+  --sheen: linear-gradient(180deg, rgba(255, 255, 255, .55), rgba(255, 255, 255, 0) 46%);
+}
+/* ---------- 素材（暗い） ---------- */
+:root[data-scheme="dark"]:not([data-contrast="high"]) {
+  --surface: rgba(255, 255, 255, .08);
+  --surface-2: rgba(255, 255, 255, .055);
+  --surface-3: rgba(255, 255, 255, .11);
+  --line: rgba(255, 255, 255, .12);
+  --solid: #1B2236;
+  --lens: rgba(255, 255, 255, .17);
+  --glass-bar: rgba(22, 27, 44, .56);
+  --glass-thick: rgba(24, 29, 48, .84);
+  --edge: inset 0 1px 0 rgba(255, 255, 255, .22), inset 0 0 0 1px rgba(255, 255, 255, .05);
+  --shadow-1: var(--edge), 0 6px 20px rgba(0, 0, 0, .22);
+  --shadow-2: var(--edge), 0 16px 40px rgba(0, 0, 0, .34);
+  --shadow-3: var(--edge), 0 26px 60px rgba(0, 0, 0, .44);
+  --key: rgba(255, 255, 255, .10);
+  --key-side: rgba(0, 0, 0, .5);
+  --sheen: linear-gradient(180deg, rgba(255, 255, 255, .14), rgba(255, 255, 255, 0) 46%);
+}
+
+/* ---------- テーマごとの 光（背景） ---------- */
+:root:not([data-contrast="high"]) {
+  --bg-grad: none;
+  --border-w: 1px;
+  --radius: 22px; --radius-sm: 14px; --radius-lg: 30px;
+  --topbar-h: 80px; --tabbar-h: 84px;
+  --glow: 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent), 0 8px 24px color-mix(in srgb, var(--accent) 22%, transparent);
+  --hero-bg: linear-gradient(135deg, color-mix(in srgb, var(--accent) 17%, transparent), color-mix(in srgb, var(--accent-2) 15%, transparent)), var(--surface);
+  --blur-bar: saturate(1.9) blur(26px);
+}
+:root[data-theme="std"]:not([data-contrast="high"]) {
+  --bg: #EDF2FB;
+  --amb:
+    radial-gradient(62vmax 52vmax at 6% -6%, rgba(118, 168, 255, .58), transparent 62%),
+    radial-gradient(56vmax 46vmax at 102% 8%, rgba(104, 226, 200, .46), transparent 60%),
+    radial-gradient(60vmax 50vmax at 72% 108%, rgba(255, 168, 214, .40), transparent 60%),
+    radial-gradient(50vmax 44vmax at -4% 92%, rgba(255, 216, 140, .36), transparent 60%);
+}
+:root[data-theme="std"][data-scheme="dark"]:not([data-contrast="high"]) {
+  --bg: #0A0F20;
+  --amb:
+    radial-gradient(62vmax 52vmax at 6% -6%, rgba(52, 104, 255, .40), transparent 62%),
+    radial-gradient(56vmax 46vmax at 102% 8%, rgba(22, 190, 164, .26), transparent 60%),
+    radial-gradient(60vmax 50vmax at 72% 108%, rgba(150, 84, 255, .28), transparent 60%);
+}
+:root[data-theme="pop"]:not([data-contrast="high"]) {
+  --radius: 28px; --radius-sm: 18px; --radius-lg: 36px;
+  --bg: #FFF3E4;
+  --amb:
+    radial-gradient(62vmax 52vmax at 4% -6%, rgba(255, 168, 96, .56), transparent 62%),
+    radial-gradient(56vmax 46vmax at 102% 6%, rgba(255, 138, 180, .44), transparent 60%),
+    radial-gradient(60vmax 50vmax at 76% 108%, rgba(110, 222, 206, .42), transparent 60%),
+    radial-gradient(50vmax 44vmax at -4% 92%, rgba(255, 222, 110, .46), transparent 60%);
+  --line: rgba(140, 92, 50, .16);
+  --surface-3: rgba(160, 104, 56, .12);
+  --drop-c: 122, 72, 38;
+}
+:root[data-theme="pop"][data-scheme="dark"]:not([data-contrast="high"]) {
+  --bg: #1E1629;
+  --amb:
+    radial-gradient(62vmax 52vmax at 4% -6%, rgba(255, 122, 72, .36), transparent 62%),
+    radial-gradient(56vmax 46vmax at 102% 6%, rgba(255, 92, 160, .28), transparent 60%),
+    radial-gradient(60vmax 50vmax at 76% 108%, rgba(120, 92, 255, .30), transparent 60%);
+  --line: rgba(255, 255, 255, .12);
+  --surface-3: rgba(255, 255, 255, .11);
+}
+:root[data-theme="sty"]:not([data-contrast="high"]) {
+  --radius: 20px; --radius-sm: 12px; --radius-lg: 28px;
+  --bg: #060914;
+  --amb:
+    radial-gradient(60vmax 50vmax at 100% -8%, rgba(0, 214, 255, .30), transparent 62%),
+    radial-gradient(58vmax 48vmax at -4% 30%, rgba(112, 84, 255, .30), transparent 60%),
+    radial-gradient(60vmax 50vmax at 60% 110%, rgba(255, 52, 196, .24), transparent 60%);
+  --surface: rgba(255, 255, 255, .07);
+  --surface-2: rgba(255, 255, 255, .05);
+  --surface-3: rgba(255, 255, 255, .10);
+  --glass-bar: rgba(12, 16, 30, .58);
+  --glass-thick: rgba(14, 18, 34, .86);
+  --solid: #121829;
+}
+:root[data-theme="sty"][data-scheme="light"]:not([data-contrast="high"]) {
+  --bg: #EEF1F8;
+  --amb:
+    radial-gradient(60vmax 50vmax at 100% -8%, rgba(84, 214, 236, .46), transparent 62%),
+    radial-gradient(58vmax 48vmax at -4% 30%, rgba(160, 140, 255, .40), transparent 60%),
+    radial-gradient(60vmax 50vmax at 60% 110%, rgba(255, 150, 214, .34), transparent 60%);
+  --surface: rgba(255, 255, 255, .62);
+  --surface-2: rgba(255, 255, 255, .42);
+  --surface-3: rgba(96, 116, 156, .13);
+  --glass-bar: rgba(255, 255, 255, .56);
+  --glass-thick: rgba(255, 255, 255, .84);
+  --solid: #FFFFFF;
+}
+/* 透明を へらす 設定の 人には、面を こくする */
+@media (prefers-reduced-transparency: reduce) {
+  :root[data-theme][data-scheme="light"]:not([data-contrast="high"]) { --surface: rgba(255, 255, 255, .92); --surface-2: rgba(255, 255, 255, .8); --glass-bar: rgba(255, 255, 255, .94); --glass-thick: #fff; }
+  :root[data-theme][data-scheme="dark"]:not([data-contrast="high"]) { --surface: rgba(34, 40, 62, .92); --surface-2: rgba(30, 36, 56, .86); --glass-bar: rgba(22, 27, 44, .95); --glass-thick: #181D30; }
+}
+
+/* 背景の 光は 動かない 1 枚（スクロールしても ついてこない） */
+:root:not([data-contrast="high"]) body { background: var(--bg); }
+:root:not([data-contrast="high"]) body::before {
+  content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none; background: var(--amb, none);
+}
+
+/* ---------- 上のバー（うく カプセル） ---------- */
+:root:not([data-contrast="high"]) .topbar {
+  top: max(10px, env(safe-area-inset-top)); z-index: 40;
+  width: calc(100% - 24px); max-width: 1296px; min-height: 60px;
+  margin: max(10px, env(safe-area-inset-top)) auto 0; padding: 8px max(10px, env(safe-area-inset-right)) 8px max(18px, env(safe-area-inset-left));
+  border: 0; border-radius: 999px;
+  background: var(--glass-bar); box-shadow: var(--shadow-2);
+  backdrop-filter: var(--blur-bar); -webkit-backdrop-filter: var(--blur-bar);
+}
+:root:not([data-contrast="high"]) .brand-name { font-weight: 800; letter-spacing: .03em; }
+:root:not([data-contrast="high"]) .brand-name-2 { text-shadow: none; }
+:root:not([data-contrast="high"]) .topbar .btn-icon,
+:root:not([data-contrast="high"]) .topbar .user-chip {
+  border: 0; border-radius: 999px; background: var(--surface-3); box-shadow: none;
+  transition: background var(--t-fast), transform var(--t-fast) var(--ease);
+}
+:root:not([data-contrast="high"]) .topbar .btn-icon:hover,
+:root:not([data-contrast="high"]) .topbar .user-chip:hover { background: var(--lens); color: var(--accent); }
+:root:not([data-contrast="high"]) .topbar .user-chip.is-in { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent); }
+
+/* ---------- タブ（うく ガラス） ---------- */
+:root:not([data-contrast="high"]) .tab { border-radius: 999px; font-weight: 700; transition: background var(--t-med) var(--ease), color var(--t-fast), box-shadow var(--t-med) var(--ease), transform var(--t-fast) var(--ease); }
+:root:not([data-contrast="high"]) .tab-ic,
+:root:not([data-contrast="high"]) .tab[aria-current="page"] .tab-ic { background: transparent; box-shadow: none; color: inherit; }
+:root:not([data-contrast="high"]) .tab[aria-current="page"] { color: var(--accent); background: var(--lens); box-shadow: var(--edge), 0 4px 14px rgba(0, 0, 0, .10); }
+:root:not([data-contrast="high"]) .tab:active { transform: scale(.96); }
+@media (min-width: 900px) {
+  :root:not([data-contrast="high"])[data-shell="on"] .tabbar {
+    top: calc(var(--topbar-h) + 14px); width: 216px; height: auto;
+    margin: 24px 0 0 12px; padding: 10px; border-radius: 32px;
+    background: var(--glass-bar); box-shadow: var(--shadow-2);
+    backdrop-filter: var(--blur-bar); -webkit-backdrop-filter: var(--blur-bar);
+  }
+  :root:not([data-contrast="high"]) .tab { min-height: 52px; padding: 0 var(--s4) 0 var(--s2); }
+  :root:not([data-contrast="high"]) .tab:hover { background: var(--surface-3); }
+  :root:not([data-contrast="high"]) .tab[aria-current="page"]:hover { background: var(--lens); }
+  :root:not([data-contrast="high"])[data-shell="on"] main { padding-left: var(--s5); }
+}
+@media (max-width: 899.98px) {
+  :root:not([data-contrast="high"])[data-shell="on"] .tabbar {
+    left: 50%; right: auto; bottom: calc(12px + env(safe-area-inset-bottom)); transform: translateX(-50%);
+    width: min(calc(100% - 24px), 440px); padding: 6px; border: 0; border-radius: 999px;
+    background: var(--glass-bar); box-shadow: var(--shadow-3);
+    backdrop-filter: var(--blur-bar); -webkit-backdrop-filter: var(--blur-bar);
+  }
+  :root:not([data-contrast="high"]) .tabbar-list { gap: 2px; max-width: none; }
+  :root:not([data-contrast="high"]) .tab { min-height: 54px; gap: 1px; }
+  :root:not([data-contrast="high"]) .tab-ic { width: auto; height: 26px; }
+}
+
+/* ---------- ボタン ---------- */
+:root:not([data-contrast="high"]) .btn { border-radius: 999px; letter-spacing: .02em; transition: transform var(--t-fast) var(--ease), background var(--t-fast), box-shadow var(--t-med) var(--ease), border-color var(--t-fast), filter var(--t-fast); }
+:root:not([data-contrast="high"]) .btn:active { transform: scale(.96); }
+:root:not([data-contrast="high"]) .btn[disabled] { transform: none; }
+:root:not([data-contrast="high"]) .btn-primary,
+:root:not([data-contrast="high"]) .tile-cta {
+  border: 0; color: var(--accent-ink);
+  background: var(--sheen), var(--accent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .5), inset 0 -1px 0 rgba(0, 0, 0, .10), 0 8px 22px color-mix(in srgb, var(--accent) 34%, transparent);
+}
+:root:not([data-contrast="high"]) .btn-primary:hover,
+:root:not([data-contrast="high"]) .tile-hero:hover .tile-cta { background: var(--sheen), var(--accent-hi); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .5), inset 0 -1px 0 rgba(0, 0, 0, .10), 0 12px 28px color-mix(in srgb, var(--accent) 42%, transparent); }
+:root:not([data-contrast="high"]) .btn-primary:active { transform: scale(.96); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .4), 0 3px 10px color-mix(in srgb, var(--accent) 30%, transparent); }
+:root:not([data-contrast="high"]) .btn-ghost,
+:root:not([data-contrast="high"]) .home-more { background: var(--surface); border-color: var(--line); box-shadow: var(--shadow-1); }
+:root:not([data-contrast="high"]) .btn-ghost:hover { background: var(--lens); border-color: var(--line); color: var(--accent); }
+:root:not([data-contrast="high"]) .btn-soft { box-shadow: inset 0 1px 0 rgba(255, 255, 255, .35); }
+:root:not([data-contrast="high"]) .btn-icon { border-radius: 999px; background: var(--surface); border-color: var(--line); box-shadow: var(--shadow-1); }
+:root:not([data-contrast="high"]) .btn-icon:hover { background: var(--lens); }
+:root:not([data-contrast="high"]) .btn-icon:active { transform: scale(.92); }
+:root:not([data-contrast="high"]) .user-chip { border-radius: 999px; }
+
+/* ---------- 面 ---------- */
+:root:not([data-contrast="high"]) .panel,
+:root:not([data-contrast="high"]) .card,
+:root:not([data-contrast="high"]) .tile,
+:root:not([data-contrast="high"]) .kpi,
+:root:not([data-contrast="high"]) .home-opts,
+:root:not([data-contrast="high"]) .home-today,
+:root:not([data-contrast="high"]) .rowlist,
+:root:not([data-contrast="high"]) .res-tile,
+:root:not([data-contrast="high"]) .bubble {
+  background: var(--surface); border-color: var(--line); box-shadow: var(--shadow-1);
+  backdrop-filter: none; -webkit-backdrop-filter: none;
+}
+:root:not([data-contrast="high"]) .tile,
+:root:not([data-contrast="high"]) .card,
+:root:not([data-contrast="high"]) .home-today { transition: transform var(--t-med) var(--ease), box-shadow var(--t-med) var(--ease), background var(--t-med); }
+:root:not([data-contrast="high"]) .tile:hover,
+:root:not([data-contrast="high"]) .card:hover,
+:root:not([data-contrast="high"]) .home-today:hover {
+  transform: translateY(-3px); border-color: var(--line);
+  background: linear-gradient(140deg, color-mix(in srgb, var(--a1, var(--accent)) 10%, transparent), transparent 60%), var(--surface);
+  box-shadow: var(--edge), 0 18px 40px color-mix(in srgb, var(--a1, var(--accent)) 20%, transparent);
+}
+:root:not([data-contrast="high"]) .tile:active,
+:root:not([data-contrast="high"]) .card:active { transform: scale(.975); box-shadow: var(--shadow-1); }
+:root:not([data-contrast="high"]) .tile-art svg { border-radius: 30%; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .5), 0 8px 18px color-mix(in srgb, var(--a2) 30%, transparent); }
+:root:not([data-contrast="high"]) .tile-title { font-weight: 800; }
+:root:not([data-contrast="high"]) .card-ic { border-radius: 30%; border: 0; }
+:root:not([data-contrast="high"]) .tile-badge,
+:root:not([data-contrast="high"]) .card-badge { box-shadow: inset 0 1px 0 rgba(255, 255, 255, .5); }
+
+/* 行の リスト（マイページ・どうぐ） */
+:root:not([data-contrast="high"]) .tile-row,
+:root:not([data-contrast="high"]) .tile-row:hover,
+:root:not([data-contrast="high"]) .tile-row:active { background: transparent; border: 0; box-shadow: none; transform: none; }
+:root:not([data-contrast="high"]) .tile-row:hover { background: var(--surface-3); }
+:root:not([data-contrast="high"]) .tile-row .tile-art svg { box-shadow: none; }
+
+/* 大きな 面（ホームの 上・マイページ・けっか） */
+:root:not([data-contrast="high"]) .home-hero,
+:root:not([data-contrast="high"]) .me-card,
+:root:not([data-contrast="high"]) .tile-hero,
+:root:not([data-contrast="high"]) .res-hero { background: var(--hero-bg); border-color: var(--line); box-shadow: var(--shadow-2); border-radius: var(--radius-lg); }
+:root:not([data-contrast="high"]) .tile-hero { background: linear-gradient(120deg, color-mix(in srgb, var(--a1) 20%, transparent), transparent 70%), var(--surface); }
+/* マスコットの うしろの ガラス玉 */
+:root:not([data-contrast="high"]) .home-hero::before {
+  background: radial-gradient(circle at 34% 28%, rgba(255, 255, 255, .85), rgba(255, 255, 255, .30) 52%, rgba(255, 255, 255, .12) 68%, transparent 70%);
+  box-shadow: none;
+}
+:root[data-scheme="dark"]:not([data-contrast="high"]) .home-hero::before {
+  background: radial-gradient(circle at 34% 28%, rgba(255, 255, 255, .20), rgba(255, 255, 255, .06) 52%, rgba(255, 255, 255, .03) 68%, transparent 70%);
+}
+:root:not([data-contrast="high"]) .chip-on-hero { background: var(--surface); box-shadow: var(--edge); }
+:root:not([data-contrast="high"]) .me-av { background: var(--surface); box-shadow: var(--edge); }
+:root:not([data-contrast="high"]) .home-greet,
+:root:not([data-contrast="high"]) .sc-title,
+:root:not([data-contrast="high"]) .me-name { font-weight: 800; letter-spacing: .01em; }
+:root:not([data-contrast="high"]) .kpi-v .num { text-shadow: none; }
+:root:not([data-contrast="high"]) .today-ic,
+:root:not([data-contrast="high"]) .kpi-ic { border-radius: 30%; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .4); }
+
+/* ---------- 切り替え・スイッチ・入力 ---------- */
+:root:not([data-contrast="high"]) .seg { border-radius: 999px; border: 0; background: var(--surface-3); box-shadow: inset 0 1px 2px rgba(0, 0, 0, .06); }
+:root:not([data-contrast="high"]) .seg-btn { border-radius: 999px; transition: background var(--t-med) var(--ease), color var(--t-fast), box-shadow var(--t-med) var(--ease); }
+:root:not([data-contrast="high"]) .seg-btn[aria-checked="true"] { background: var(--lens); color: var(--accent); box-shadow: var(--edge), 0 3px 10px rgba(0, 0, 0, .10); }
+:root:not([data-contrast="high"]) .sw-track { border: 0; background: var(--surface-3); box-shadow: inset 0 1px 3px rgba(0, 0, 0, .12); }
+:root:not([data-contrast="high"]) .sw-thumb { top: 3px; left: 3px; box-shadow: 0 2px 6px rgba(0, 0, 0, .25), inset 0 1px 0 #fff; }
+:root:not([data-contrast="high"]) .sw-input:checked + .sw-track { background: var(--sheen), var(--accent); }
+:root:not([data-contrast="high"]) .input { background: var(--surface-2); border-color: var(--line); box-shadow: inset 0 1px 2px rgba(0, 0, 0, .05); }
+:root:not([data-contrast="high"]) .input:focus { background: var(--lens); border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
+:root:not([data-contrast="high"]) .chip { box-shadow: inset 0 1px 0 rgba(255, 255, 255, .3); }
+:root:not([data-contrast="high"]) .notice { border-radius: var(--radius); box-shadow: var(--edge); }
+:root:not([data-contrast="high"]) .kbd { background: var(--lens); }
+:root:not([data-contrast="high"]) .gr-pt { fill: var(--solid); }
+
+/* ---------- 重なるもの（ダイアログ・おしらせ・ひとやすみ） ---------- */
+:root:not([data-contrast="high"]) .dlg {
+  border-radius: var(--radius-lg); border-color: var(--line); background: var(--glass-thick); box-shadow: var(--shadow-3);
+  backdrop-filter: saturate(1.8) blur(30px); -webkit-backdrop-filter: saturate(1.8) blur(30px);
+}
+:root:not([data-contrast="high"]) .dlg::backdrop { background: rgba(10, 14, 30, .30); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+:root:not([data-contrast="high"]) .toast {
+  border-radius: 999px; padding: 12px 22px; background: var(--glass-thick); color: var(--text); box-shadow: var(--shadow-3);
+  backdrop-filter: saturate(1.8) blur(24px); -webkit-backdrop-filter: saturate(1.8) blur(24px);
+}
+:root:not([data-contrast="high"]) .toast-good { background: color-mix(in srgb, var(--good) 88%, transparent); color: #fff; }
+:root:not([data-contrast="high"]) .toast-bad { background: color-mix(in srgb, var(--bad) 88%, transparent); color: #fff; }
+:root[data-scheme="dark"]:not([data-contrast="high"]) .toast-good,
+:root[data-scheme="dark"]:not([data-contrast="high"]) .toast-bad { color: #0B1020; }
+:root:not([data-contrast="high"]) .overlay-pause,
+:root:not([data-contrast="high"]) .overlay-count,
+:root:not([data-contrast="high"]) .rpg-start, :root:not([data-contrast="high"]) .rpg-end,
+:root:not([data-contrast="high"]) .shiri-start, :root:not([data-contrast="high"]) .shiri-end {
+  background: color-mix(in srgb, var(--bg) 58%, transparent);
+  backdrop-filter: saturate(1.4) blur(8px); -webkit-backdrop-filter: saturate(1.4) blur(8px);
+}
+:root:not([data-contrast="high"]) .rpg-start .pause-card, :root:not([data-contrast="high"]) .rpg-end .pause-card,
+:root:not([data-contrast="high"]) .shiri-start .pause-card, :root:not([data-contrast="high"]) .shiri-end .pause-card,
+:root:not([data-contrast="high"]) .rpg-help { background: var(--glass-thick); border-color: var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow-3); }
+
+/* 画面の 上に 出る カード（RPG の 会話・更新の おしらせ）は こい ガラス */
+:root:not([data-contrast="high"]) .rpg-talk-card,
+:root:not([data-contrast="high"]) .pwa-update {
+  background: var(--glass-thick); border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); box-shadow: var(--shadow-3);
+  backdrop-filter: saturate(1.8) blur(24px); -webkit-backdrop-filter: saturate(1.8) blur(24px);
+}
+:root:not([data-contrast="high"]) .rpg-talk-card { border-radius: var(--radius-lg); }
+:root:not([data-contrast="high"]) input[type="range"] { accent-color: var(--accent); }
+
+/* 絵の 上に のる 文字（RPG の 敵の なまえ）は こい 面で 読みやすく */
+:root:not([data-contrast="high"]) .rpg-foe-info { background: var(--glass-thick); }
+/* 暗い 画面：えらんだ ところの 文字は 白（色は ふちで しめす） */
+:root[data-scheme="dark"]:not([data-contrast="high"]) .seg-btn[aria-checked="true"],
+:root[data-scheme="dark"]:not([data-contrast="high"]) .tab[aria-current="page"] { color: var(--text); box-shadow: var(--edge), inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 70%, transparent), 0 4px 14px rgba(0, 0, 0, .2); }
+:root[data-scheme="dark"]:not([data-contrast="high"]) .tab[aria-current="page"] .tab-ic { color: var(--accent-hi); }
+/* 更新の おしらせは タブの 上に */
+@media (max-width: 899.98px) {
+  :root[data-shell="on"] .pwa-update { bottom: calc(var(--tabbar-h) + 12px + env(safe-area-inset-bottom)); }
+}
+
+/* ---------- あそぶ画面（出題の舞台・キーボード） ---------- */
+:root:not([data-contrast="high"]) .stage,
+:root:not([data-contrast="high"]) .rpg-stage,
+:root:not([data-contrast="high"]) .shiri-stage,
+:root:not([data-contrast="high"]) .race {
+  border-width: 1px; border-color: var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow-2);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 7%, transparent), transparent 55%), var(--surface);
+}
+:root:not([data-contrast="high"]) .hud-bar-fill { box-shadow: none; }
+:root:not([data-contrast="high"]) .kb { border-color: var(--line); border-radius: var(--radius); background: var(--surface-2); box-shadow: var(--shadow-1); }
+:root:not([data-contrast="high"]) .kb-key { box-shadow: 0 2px 0 var(--key-side), inset 0 1px 0 rgba(255, 255, 255, .55), inset 0 -3px 0 color-mix(in srgb, var(--fc) 70%, transparent); }
+:root[data-scheme="dark"]:not([data-contrast="high"]) .kb-key { box-shadow: 0 2px 0 var(--key-side), inset 0 1px 0 rgba(255, 255, 255, .16), inset 0 -3px 0 color-mix(in srgb, var(--fc) 70%, transparent); }
+:root:not([data-contrast="high"]) .kb-key.is-next { box-shadow: 0 4px 0 color-mix(in srgb, var(--fc) 55%, #000), 0 0 0 3px var(--lens), 0 0 0 6px var(--fc), 0 10px 22px color-mix(in srgb, var(--fc) 45%, transparent); }
+:root:not([data-contrast="high"]) .kb-key.is-alt { box-shadow: 0 2px 0 var(--key-side), 0 0 0 2px color-mix(in srgb, var(--fc) 70%, transparent); }
+
+/* ---------- 動き ---------- */
+:root:not([data-contrast="high"]) .screen-enter { animation: glass-in .42s var(--ease) both; }
+@keyframes glass-in { from { opacity: 0; transform: translateY(10px) scale(.985); } to { opacity: 1; transform: none; } }
+:root:not([data-contrast="high"]) .dlg[open] { animation: glass-pop .34s var(--ease-bounce); }
+@keyframes glass-pop { from { opacity: 0; transform: scale(.92); } }
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-contrast="high"]) .tile:hover, :root:not([data-contrast="high"]) .card:hover, :root:not([data-contrast="high"]) .home-today:hover { transform: none; }
+}
+:root[data-motion="off"]:not([data-contrast="high"]) .tile:hover,
+:root[data-motion="off"]:not([data-contrast="high"]) .card:hover,
+:root[data-motion="off"]:not([data-contrast="high"]) .home-today:hover { transform: none; }
+
+/* ---------- せまい 画面 ---------- */
+@media (max-width: 760px) {
+  :root:not([data-contrast="high"]) .home-hero::before { width: 190px; height: 190px; right: -46px; top: -34px; transform: none; }
+}
+@media (max-width: 520px) {
+  :root:not([data-contrast="high"]) .topbar { width: calc(100% - 16px); min-height: 56px; padding: 6px max(8px, env(safe-area-inset-right)) 6px max(14px, env(safe-area-inset-left)); }
+  :root:not([data-contrast="high"]) { --topbar-h: 72px; }
+}
+
+}

@@ -1,5 +1,5 @@
 // メニューの中身（モードの一覧）と、タイルの並べ方。
-// どのタブに何を置くかは ここで決める（ホーム・あそぶ・れんしゅう・きろく・マイページ）。
+// どのタブに何を置くかは ここで決める（ホーム・あそぶ・きろく・マイページ）。
 import { h } from './dom.js';
 import { get, getLocal, setLocal } from './store.js';
 import { t } from './text.js';
@@ -33,25 +33,30 @@ export const CATALOG = {
   settings: { href: '#/settings', name: ['せってい', '設定'], desc: ['みため・おと・もじの おおきさ', '見た目・音・文字サイズ'] },
 };
 
-/** タブごとの並び（先頭の hero は大きく出す） */
+/** あそぶの各セクションと、きろくの並び */
 export const TAB_ITEMS = {
-  games: { hero: 'rpg', items: ['timeattack', 'falling', 'battle', 'shiritori', 'listen', 'daily'] },
-  practice: { hero: 'practice', items: ['lesson', 'weak', 'mywords', 'romajitable'] },
-  records: { hero: null, items: ['calendar', 'growth', 'collection', 'ranking', 'titles'] },
+  games: [
+    { title: ['れんしゅう', '練習'], items: ['practice', 'lesson', 'weak'] },
+    { title: ['ゲーム', 'ゲーム'], items: ['timeattack', 'falling', 'rpg', 'battle', 'shiritori', 'listen'] },
+    { title: ['どうぐ', 'ツール'], items: ['mywords', 'romajitable'], kind: 'row' },
+  ],
+  records: ['calendar', 'growth', 'collection', 'ranking', 'titles'],
 };
 
 export const modeTitle = (id) => { const c = CATALOG[id]; return c ? t(c.name[0], c.name[1]) : id; };
 export const modeLine = (id) => { const c = CATALOG[id]; return c ? t(c.desc[0], c.desc[1]) : ''; };
 
 /** さいごに えらんだ モード（ホームの「つづきから」） */
-export function lastMode() { const m = getLocal('last.mode'); return CATALOG[m] && TAB_ITEMS.games.items.concat('rpg', TAB_ITEMS.practice.items, 'practice').includes(m) ? m : null; }
-function remember(id) { if (TAB_ITEMS.games.items.includes(id) || TAB_ITEMS.practice.items.includes(id) || id === 'rpg' || id === 'practice') setLocal('last.mode', id); }
+const modes = new Set(TAB_ITEMS.games.flatMap(section => section.items));
+modes.add('daily'); // 以前の一覧からえらんだ「きょうの おだい」も再開できる
+export function lastMode() { const m = getLocal('last.mode'); return modes.has(m) ? m : null; }
+export function remember(id) { if (modes.has(id)) setLocal('last.mode', id); }
 
-/** モードの タイル（リンク）。kind: 'tile' | 'hero' | 'row' | 'mini' */
-export function tile(id, { kind = 'tile', badge = '', sub = '', attrs = {}, cta = '' } = {}) {
+/** モードの タイル（リンク）。kind: 'tile' | 'row' | 'mini' */
+export function tile(id, { kind = 'tile', badge = '', sub = '', attrs = {} } = {}) {
   const c = CATALOG[id];
-  const size = kind === 'hero' ? 104 : kind === 'row' ? 48 : kind === 'mini' ? 44 : 56;
-  const isRec = TAB_ITEMS.records.items.includes(id);
+  const size = kind === 'row' ? 48 : kind === 'mini' ? 44 : 56;
+  const isRec = TAB_ITEMS.records.includes(id);
   const [a1, a2] = artColors(id);
   const el = h(`a.tile.tile-${kind}`, {
     href: c.href, dataset: isRec ? { rec: id, art: id } : { mode: id, art: id }, ...attrs,
@@ -61,7 +66,6 @@ export function tile(id, { kind = 'tile', badge = '', sub = '', attrs = {}, cta 
     h('span.tile-body',
       h('span.tile-title', modeTitle(id)),
       h('span.tile-desc', sub || modeLine(id)),
-      kind === 'hero' ? h('span.tile-cta', icon('play', 18), cta || t('はじめる', 'はじめる')) : null,
     ),
     badge ? h('span.tile-badge', badge) : null,
     kind === 'row' ? h('span.tile-chev', icon('chev', 20)) : null,

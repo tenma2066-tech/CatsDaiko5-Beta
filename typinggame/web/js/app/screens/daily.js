@@ -7,6 +7,7 @@ import { api, currentUser } from '../api.js';
 import { screenHead, segmented, button } from '../ui.js';
 import { icon, mascot } from '../mascot.js';
 import { go } from '../router.js';
+import { remember } from '../menusections.js';
 import { dailyItems, gradeBand, bandLabel, jstToday, localStatus, DAILY_TRIES } from '../daily.js';
 
 export function dateLabel(date) {
@@ -22,7 +23,7 @@ export function dailyCard() {
   const st = localStatus(lang);
   const done = st.left === 0;
   const dots = h('span.daily-dots', { 'aria-hidden': 'true' }, Array.from({ length: DAILY_TRIES }, (_, i) => h('span.daily-dot' + (i < st.tries ? '.is-on' : ''))));
-  return h('button.card.daily-card' + (done ? '.is-done' : ''), { type: 'button', dataset: { mode: 'daily' }, onclick: () => go('daily') },
+  return h('button.card.daily-card' + (done ? '.is-done' : ''), { type: 'button', dataset: { mode: 'daily' }, onclick: () => { remember('daily'); go('daily'); } },
     h('span.daily-art', art('daily', 56)),
     h('span.card-body',
       h('span.card-title', t('きょうの おだい', '今日のおだい'), h('span.daily-date', dateLabel(jstToday()))),
