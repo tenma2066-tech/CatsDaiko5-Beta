@@ -378,18 +378,17 @@ class PhanparaInstallTest(unittest.IsolatedAsyncioTestCase):
             settings = S.Settings(os.path.join(tmp, "s.json"))
             settings.set("lock_public", True)
             cat = SimpleNamespace(name="🛒 代行")
-            guild_marker = object()
-            boku_ch = SimpleNamespace(id=10, category=cat, guild=guild_marker)
+            main_boku_ch = SimpleNamespace(id=10, category=cat, guild=object())
+            boku_ch = SimpleNamespace(id=11, name="👹｜ボク殺3代行", category=cat)
             ch = SimpleNamespace(id=77, move=AsyncMock())
-            guild = SimpleNamespace(id=999, get_channel=lambda i: None, text_channels=[],
+            guild = SimpleNamespace(id=999, get_channel=lambda i: None, text_channels=[boku_ch],
                                     create_text_channel=AsyncMock(return_value=ch))
-            guild_marker = guild
             boku_ch.guild = guild
             bot = SimpleNamespace(
                 settings=settings, cfg=SimpleNamespace(owners={1}),
                 panels=SimpleNamespace(entries=lambda: []),
                 _place=AsyncMock(return_value="placed"), refresh_panels=AsyncMock(),
-                _panel_channel=lambda k: boku_ch if k == "boku" else None,
+                _panel_channel=lambda k: main_boku_ch if k == "boku" else None,
                 _norm_name=B.FreeBot._norm_name)
             with patch.object(S, "lock_channel", AsyncMock(return_value=True)) as lock, \
                     patch.object(S, "keep_list", AsyncMock(return_value=[])):

@@ -3003,6 +3003,14 @@ class FreeBot(discord.Client):
                                      for k in ("boku", "psp2", "psp", "nyanko", "tsum", "puni"))
                          if c is not None and getattr(c, "guild", None) is guild), None)
             if near is None:
+                # サブ店舗ではパネル台帳の先頭が本店のチャンネルになるため、同じサーバーの同名チャンネルを探す。
+                for name in ("👹｜ボク殺3代行", "⚾｜プロスピ代行", "🐱｜にゃんこ代行",
+                             "🟢｜ツムツム代行", "👻｜ぷにぷに代行"):
+                    near = next((c for c in guild.text_channels
+                                 if self._norm_name(c.name) == self._norm_name(name)), None)
+                    if near is not None:
+                        break
+            if near is None:
                 raise ValueError("ゲームの注文チャンネル（ボク殺3・プロスピ・にゃんこ など）が見つかりません。")
             ch = await guild.create_text_channel(
                 "🌀｜ファンパレ代行", category=near.category, reason="ファンパレ代行のパネル",
