@@ -978,6 +978,7 @@ class ProExtras(ProBot):
                 await pro.housekeeping(now + 6 * 86400)
                 self.assertEqual(sum("無料プランに戻りました" in c.args[1] for c in pro.dm.call_args_list), 1)   # 同じ知らせは1回だけ
                 pro.dm.reset_mock()
+                st._edit(GID, lambda p: p.pop("last_report", None))            # 実行日が月曜だと最初の見回りで送信済みになるため
                 await pro.housekeeping(monday)                                 # 月曜の朝：週のまとめ
                 self.assertTrue(any("週のまとめ" in c.args[1] for c in pro.dm.call_args_list))
                 pro.dm.reset_mock()

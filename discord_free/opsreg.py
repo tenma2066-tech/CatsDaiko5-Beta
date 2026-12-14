@@ -1301,6 +1301,14 @@ async def _psp2_stop(bot, a):
 
 # ---- ファンパレ代行の管理導線。連携情報そのものは台帳に載せない
 # （Discord の管理者だけのボタンで見る。psp2 と同じ方針）。
+@op("phanpara_install", "🌀 ファンパレ代行の注文チャンネルを作ってパネルを置く", "server", "change")
+async def _phanpara_install(bot, a):
+    try:
+        return await bot.phanpara_install(await _guild(bot))
+    except ValueError as e:
+        raise Fail(str(e)) from None
+
+
 @op("phanpara_wait", "🌀 ファンパレ作業待ち", "orders")
 async def _phanpara_wait(bot, a):
     return await bot.phanpara_wait_text()

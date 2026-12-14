@@ -2980,6 +2980,43 @@ class FreeBot(discord.Client):
         await self.refresh_panels({"guide"})   # 📖 利用方法のゲームの一覧にも出す
         return f"👹 <#{ch.id}> にボク殺3代行のパネルを{'置きました' if state == 'placed' else '最新にしました'}。"
 
+    async def phanpara_install(self, guild) -> str:
+        """🌀 ファンパレ代行の注文チャンネルを、ボク殺3（無ければプロスピ等）の隣に作り、パネルを置く。
+        すでにパネル／同名チャンネルがあれば、重複して作らずそのパネルを最新にする。"""
+        if guild is None:
+            raise ValueError("サーバーが見つかりません。")
+        cid = self.settings.get("phanpara_channel")
+        ch = guild.get_channel(int(cid)) if cid else None
+        if ch is None:
+            for _key, panel_cid, _mid, kind in self.panels.entries():
+                if kind == "phanpara":
+                    candidate = guild.get_channel(panel_cid)
+                    if candidate is not None:
+                        ch = candidate
+                        break
+        if ch is None:
+            ch = next((c for c in guild.text_channels
+                       if self._norm_name(c.name) == self._norm_name("🌀｜ファンパレ代行")), None)
+        if ch is None:
+            near = next((c for c in (self._panel_channel(k)
+                                     for k in ("boku", "psp2", "psp", "nyanko", "tsum", "puni"))
+                         if c is not None and getattr(c, "guild", None) is guild), None)
+            if near is None:
+                raise ValueError("ゲームの注文チャンネル（ボク殺3・プロスピ・にゃんこ など）が見つかりません。")
+            ch = await guild.create_text_channel(
+                "🌀｜ファンパレ代行", category=near.category, reason="ファンパレ代行のパネル",
+                topic="呪術廻戦 ファントムパレードの代行・石垢在庫販売（ご注文はパネルから）")
+            try:
+                await ch.move(after=near, sync_permissions=True, reason="ほかのゲームの注文チャンネルの隣へ")
+            except discord.HTTPException:
+                log.warning("free: ファンパレのチャンネルを動かせませんでした")
+            if self.settings.get("lock_public"):
+                await support.lock_channel(ch, guild, await support.keep_list(guild, self.cfg.owners))
+        self.settings.set("phanpara_channel", int(ch.id))
+        state = await self._place(ch, "phanpara")
+        await self.refresh_panels({"guide"})   # 📖 利用方法のゲームの一覧にも出す
+        return f"🌀 <#{ch.id}> にファンパレ代行のパネルを{'置きました' if state == 'placed' else '最新にしました'}。"
+
     async def guide_install(self, guild) -> str:
         """📖 利用方法のチャンネルを「📌 はじめに」のいちばん上に作り（見え方はカテゴリと同じ・書き込みは締める）、パネルを置く。
         もうあればパネルを最新にするだけ。"""

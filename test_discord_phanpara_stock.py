@@ -370,5 +370,39 @@ class BotStockTest(unittest.IsolatedAsyncioTestCase):
         bot.phanpara_stock_deliver.assert_not_called()
 
 
+class PhanparaInstallTest(unittest.IsolatedAsyncioTestCase):
+    async def test_install_creates_channel_next_to_boku(self):
+        from discord_free import bot as B
+        from discord_free import support as S
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = S.Settings(os.path.join(tmp, "s.json"))
+            settings.set("lock_public", True)
+            cat = SimpleNamespace(name="🛒 代行")
+            guild_marker = object()
+            boku_ch = SimpleNamespace(id=10, category=cat, guild=guild_marker)
+            ch = SimpleNamespace(id=77, move=AsyncMock())
+            guild = SimpleNamespace(get_channel=lambda i: None, text_channels=[],
+                                    create_text_channel=AsyncMock(return_value=ch))
+            guild_marker = guild
+            boku_ch.guild = guild
+            bot = SimpleNamespace(
+                settings=settings, cfg=SimpleNamespace(owners={1}),
+                panels=SimpleNamespace(entries=lambda: []),
+                _place=AsyncMock(return_value="placed"), refresh_panels=AsyncMock(),
+                _panel_channel=lambda k: boku_ch if k == "boku" else None,
+                _norm_name=B.FreeBot._norm_name)
+            with patch.object(S, "lock_channel", AsyncMock(return_value=True)) as lock, \
+                    patch.object(S, "keep_list", AsyncMock(return_value=[])):
+                out = await B.FreeBot.phanpara_install(bot, guild)
+            self.assertIn("<#77>", out)
+            self.assertIs(guild.create_text_channel.await_args.kwargs["category"], cat)
+            self.assertIs(ch.move.await_args.kwargs["after"], boku_ch)
+            lock.assert_awaited_once()
+            bot._place.assert_awaited_with(ch, "phanpara")
+            bot.refresh_panels.assert_awaited_with({"guide"})
+            self.assertEqual(settings.get("phanpara_channel"), 77)
+            self.assertIn("phanpara_install", opsreg.REG)
+
+
 if __name__ == "__main__":
     unittest.main()
