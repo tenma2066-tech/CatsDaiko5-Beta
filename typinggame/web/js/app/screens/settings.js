@@ -3,7 +3,8 @@ import { h } from '../dom.js';
 import { get, update, resetAll } from '../store.js';
 import { t } from '../text.js';
 import { THEMES } from '../theme.js';
-import { screenHead, segmented, toggle, button, dialog, toast } from '../ui.js';
+import { screenHead, segmented, toggle, button, dialog, toast, glassPick } from '../ui.js';
+import { chosenGlass, chooseGlass, recommendedGlass } from '../glass.js';
 import { icon } from '../mascot.js';
 import { sfx } from '../audio.js';
 import { go } from '../router.js';
@@ -26,12 +27,12 @@ export default function settings() {
         h('h2.panel-title', icon('star', 20), t('みため', '見た目')),
         h('div.set-row', h('div.theme-previews', { role: 'radiogroup', 'aria-label': t('テーマ', 'テーマ') }, themeBtns)),
         h('p.muted.small', t('「じどう」は がくねんで かわるよ（1〜3ねん ポップ、4〜6ねん スタンダード、ちゅうがく〜 スタイリッシュ）', '「自動」は学年で切り替わります（小1〜3 ポップ／小4〜6 スタンダード／中学以上 スタイリッシュ）')),
+        h('div.set-row.set-row-glass', h('span.set-label', t('ひょうじ', '表示')), glassPick(chosenGlass() || recommendedGlass(), v => chooseGlass(v), { recommend: recommendedGlass() })),
         h('div.set-row', h('span.set-label', t('あかるさ', '明るさ')),
           segmented('scheme', [{ id: 'dark', label: t('ふかい いろ', 'ディープ') }, { id: 'light', label: t('あかるい', 'ライト') }], st.scheme === 'light' ? 'light' : 'dark', v => set(x => { x.scheme = v; }))),
         h('div.set-row', h('span.set-label', t('もじの おおきさ', '文字の大きさ')),
           segmented('fs', [{ id: 's', label: t('ちいさい', '小') }, { id: 'm', label: t('ふつう', '中') }, { id: 'l', label: t('おおきい', '大') }, { id: 'xl', label: t('とても おおきい', '特大') }], st.fontSize, v => set(x => { x.fontSize = v; }))),
         toggle(t('くっきり みやすく', 'ハイコントラスト'), st.contrast, v => set(x => { x.contrast = v; }), { hint: t('いろの ちがいを はっきりさせる', '色の差をはっきりさせます') }),
-        toggle(t('かるい ひょうじ', '軽い表示'), !!st.glassLite, v => set(x => { x.glassLite = v; }), { hint: t('ガラスの こうかを へらして かるく する', 'ガラスの効果を減らして動作を軽くします') }),
         toggle(t('うごきを へらす', '動きを減らす'), st.motion === false, v => set(x => { x.motion = !v; }), { hint: t('アニメーションを すくなくする', 'アニメーションを控えめにします') }),
       ),
       h('div.panel',

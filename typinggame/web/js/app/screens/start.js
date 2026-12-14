@@ -3,7 +3,8 @@ import { h, put } from '../dom.js';
 import { get, update } from '../store.js';
 import { mascot, AVATARS, icon } from '../mascot.js';
 import { GRADES, t } from '../text.js';
-import { segmented, button } from '../ui.js';
+import { segmented, button, glassPick } from '../ui.js';
+import { chosenGlass, chooseGlass, recommendedGlass } from '../glass.js';
 import { go } from '../router.js';
 import { sfx } from '../audio.js';
 
@@ -21,6 +22,10 @@ export default function start() {
   const title = h('h1.start-title');
   const lead = h('p.start-lead');
   const gradeHead = h('h2.start-h');
+  // ひょうじ（洗練／軽量）は いちばん 最初に えらぶ。えらぶと その場で 見た目が かわる
+  const glassHead = h('h2.start-h');
+  let glass = chosenGlass() || recommendedGlass();
+  const glassBox = first ? glassPick(glass, v => { glass = v; chooseGlass(v); }, { recommend: recommendedGlass() }) : null;
   const langHead = h('h2.start-h');
   const nameHead = h('h2.start-h');
   const err = h('p.form-error', { role: 'alert' });
@@ -60,6 +65,7 @@ export default function start() {
       ? t('がくねんを えらぶと、あう ことばで れんしゅう できるよ。とうろく しなくても あそべるよ。', '学年を選ぶと、ぴったりの言葉で練習できます。登録しなくても遊べます。')
       : t('がくねんや ことばを かえられるよ', '学年や言語を変更できます');
     gradeHead.textContent = t('がくねん', '学年');
+    glassHead.textContent = t('ひょうじを えらぼう', '表示を選ぶ');
     langHead.textContent = t('れんしゅうする ことば', '練習する言語');
     nameHead.textContent = t('なまえ と キャラ', 'ニックネームとキャラ');
     nameInput.placeholder = t('なまえ（なくても OK）', 'ニックネーム（任意）');
@@ -76,6 +82,7 @@ export default function start() {
   function submit() {
     if (!grade) { err.textContent = t('がくねんを えらんでね', '学年を選んでください'); gradeBtns[0].focus(); return; }
     const name = nameInput.value.trim().slice(0, 12);
+    if (first) chooseGlass(glass); // さわらなかった ときも、出ていた 方で 決まり
     update(x => { x.profile.grade = grade; x.profile.lang = lang; x.profile.name = name; x.profile.avatar = avatar; });
     go('menu');
   }
@@ -85,6 +92,7 @@ export default function start() {
     !first ? h('button.btn-icon.sc-back.start-back', { type: 'button', 'aria-label': t('もどる', '戻る'), onclick: () => { sfx.click(); go('me'); } }, icon('back')) : null,
     h('div.start-hero', heroBox, h('div.start-hero-text', title, lead)),
     h('div.panel.start-panel',
+      first ? glassHead : null, glassBox,
       gradeHead, gradeGrid,
       langHead, langSeg,
       nameHead,

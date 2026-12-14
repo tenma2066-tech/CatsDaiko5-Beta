@@ -27,6 +27,8 @@
   --vh: 1vh;
   --ease: cubic-bezier(.2, .8, .2, 1);
   --ease-bounce: cubic-bezier(.24, 1.37, .43, 1);
+  --press: .16s var(--ease);
+  --slide: .18s var(--ease);
   --t-fast: 120ms;
   --t-med: 240ms;
   --scale: 1;
@@ -170,7 +172,14 @@ img, svg { display: block; max-width: 100%; }
 button, input, select, textarea { font: inherit; color: inherit; letter-spacing: inherit; text-shadow: inherit; font-variant-numeric: tabular-nums; }
 button { cursor: pointer; touch-action: manipulation; }
 @media (prefers-reduced-motion: no-preference) {
-  :root:not([data-motion="off"]) :is(button:enabled, .tab, .btn, .btn-icon, .user-chip, .tile, .card, .home-today):active { scale: .94; }
+  :root[data-glass="full"]:not([data-motion="off"], [data-contrast="high"]) {
+    --press: .38s cubic-bezier(.22, 1.65, .38, 1);
+    --slide: .43s cubic-bezier(.24, 1.18, .43, 1);
+  }
+  :root:not([data-motion="off"]) :is(button:enabled, .tab, .btn, .btn-icon, .user-chip, .tile, .card, .home-today):active {
+    --press: 85ms ease-out;
+    scale: .96;
+  }
 }
 a { color: var(--accent); text-underline-offset: .2em; }
 h1, h2, h3 { font-family: var(--font-display); line-height: 1.3; margin: 0; letter-spacing: var(--tracking); }
@@ -208,8 +217,16 @@ main { flex: 1; width: 100%; max-width: var(--maxw); margin: 0 auto; padding: 20
 .boot-dot:nth-child(2) { animation-delay: .15s; } .boot-dot:nth-child(3) { animation-delay: .3s; }
 @keyframes bootdot { 0%, 100% { transform: translateY(0); opacity: .4; } 50% { transform: translateY(-10px); opacity: 1; } }
 
-.screen-enter { animation: screen-in .28s var(--ease); }
-@keyframes screen-in { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="off"]) .screen-enter { animation: screen-in .2s var(--ease); }
+  :root[data-glass="full"]:not([data-motion="off"], [data-contrast="high"]) .screen-enter {
+    --enter-blur: blur(3px);
+    animation-duration: .32s;
+  }
+}
+@keyframes screen-in {
+  from { opacity: .3; transform: translateY(6px); filter: var(--enter-blur, none); }
+}
 
 @media (max-width: 520px) {
   .brand-name-2 { display: none; }

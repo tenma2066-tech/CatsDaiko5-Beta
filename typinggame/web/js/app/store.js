@@ -12,7 +12,6 @@ export function defaultSave() {
       scheme: 'auto',     // auto | light | dark
       fontSize: 'm',      // s | m | l | xl
       contrast: false,
-      glassLite: false,   // かるい ひょうじ（ガラスの 屈折・ぼかしを へらす）
       motion: true,
       sound: true,
       volume: 0.7,

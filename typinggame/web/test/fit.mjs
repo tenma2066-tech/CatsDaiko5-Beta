@@ -31,7 +31,7 @@ const rows = [];
 for (const [w,hh] of VPS) for (const [g,sc,fs0,kind,started] of GRADES) {
   const extra = fs0 !== 'm' || kind !== 'words' || started; const tag = `g${g}${fs0 !== 'm' ? '-fs' + fs0 : ''}${kind !== 'words' ? '-文章' : ''}${started ? '-開始後' : ''}`;
   const ctx = await b.newContext({ viewport:{width:w,height:hh} });
-  await ctx.addInitScript(([x, k]) => { localStorage.setItem('tg.save.v1', JSON.stringify(x)); localStorage.setItem('tg.kind.ja', JSON.stringify(k)); }, [{ v:1, profile:{ name:'てすと', grade:g, lang:'ja', avatar:0 }, settings:{ theme:'auto', scheme:sc, motion:false, fontSize:fs0 }, stats:{ plays:3, keys:500, best:{} }, stamps:[] }, kind]);
+  await ctx.addInitScript(([x, k]) => { localStorage.setItem('tg.save.v1', JSON.stringify(x)); localStorage.setItem('tg.kind.ja', JSON.stringify(k)); localStorage.setItem('tg.glass.mode', JSON.stringify('full')); }, [{ v:1, profile:{ name:'てすと', grade:g, lang:'ja', avatar:0 }, settings:{ theme:'auto', scheme:sc, motion:false, fontSize:fs0 }, stats:{ plays:3, keys:500, best:{} }, stamps:[] }, kind]);
   const pg = await ctx.newPage();
   for (const r of [...FIT, ...(extra ? [] : g === 5 ? FLOW : ['menu','games'])]) {
     await pg.goto(base + '#/' + r); await pg.waitForTimeout(350);

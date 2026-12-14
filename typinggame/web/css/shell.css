@@ -48,9 +48,16 @@ html[data-shell="on"] .tabbar { display: block; }
 .tab-lens {
   position: absolute; top: var(--pad); left: var(--pad); pointer-events: none;
   width: var(--cell); height: var(--span); border-radius: var(--radius-pill);
-  transform: translateX(calc(100% * var(--tab-i, 0)));
-  transition: transform .43s var(--ease-bounce);
+  --tab-offset: calc(100% * var(--tab-i, 0));
+  translate: var(--tab-offset) 0;
+  transition: translate var(--slide);
   background: var(--surface-3);
+}
+@supports not (translate: 1px) {
+  .tab-lens { transform: translateX(var(--tab-offset)); }
+  @media (min-width: 900px) {
+    .tab-lens { transform: translateY(var(--tab-offset)); }
+  }
 }
 .tabbar-list {
   position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);
@@ -61,7 +68,7 @@ html[data-shell="on"] .tabbar { display: block; }
   flex-direction: column; gap: 2px; min-height: 58px; padding: 3px 0;
   border-radius: var(--radius-pill); text-decoration: none; white-space: nowrap;
   font-size: min(.72rem, 3.7vw); line-height: 1.3; color: var(--text-2);
-  transition: scale .18s, color var(--t-fast);
+  transition: scale var(--press), color var(--t-fast);
 }
 .tab-ic { display: grid; place-items: center; height: 26px; flex: none; }
 .tab:hover, .tab[aria-current="page"] { color: var(--text); }
@@ -80,7 +87,7 @@ html[data-shell="on"] .tabbar { display: block; }
   .tabbar-list { grid-auto-flow: row; grid-auto-rows: 1fr; }
   .tab-lens {
     width: var(--span); height: var(--cell);
-    transform: translateY(calc(100% * var(--tab-i, 0)));
+    translate: 0 var(--tab-offset);
   }
   .tab {
     flex-direction: row; justify-content: flex-start; gap: var(--s3);
@@ -167,7 +174,7 @@ a.menu-hero-m:hover svg { transform: scale(1.03); transition: transform var(--t-
 .home-today {
   display: flex; flex-direction: column; gap: var(--s3); padding: var(--s4) var(--s5); border-radius: var(--radius);
   background: var(--surface); border: var(--border-w) solid var(--line); box-shadow: var(--shadow-1); color: var(--text); text-decoration: none;
-  transition: transform var(--t-med) var(--ease), border-color var(--t-fast);
+  transition: scale var(--press), transform var(--t-med) var(--ease), border-color var(--t-fast);
 }
 .home-today:hover { transform: translateY(-1px); border-color: var(--accent); }
 .home-today-h { display: flex; align-items: center; justify-content: space-between; font-weight: 600; font-size: var(--fs-md); }
@@ -235,7 +242,7 @@ html[data-fs="xl"] .optfield .seg-btn, html[data-fs="l"] .optfield .seg-btn { fl
   min-width: 0; min-height: 172px; padding: var(--s5) var(--s5) var(--s4);
   border-radius: var(--radius); background: var(--surface); color: var(--text); text-decoration: none;
   border: var(--border-w) solid var(--line); box-shadow: var(--shadow-1);
-  transition: transform var(--t-med) var(--ease), box-shadow var(--t-med) var(--ease), border-color var(--t-fast);
+  transition: scale var(--press), transform var(--t-med) var(--ease), box-shadow var(--t-med) var(--ease), border-color var(--t-fast);
 }
 .tile:hover { transform: translateY(-1px); box-shadow: var(--shadow-2); border-color: var(--accent); }
 .tile-art { flex: none; line-height: 0; }

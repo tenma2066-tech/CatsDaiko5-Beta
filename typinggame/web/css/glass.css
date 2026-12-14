@@ -1,6 +1,6 @@
 /* レイアウトは各画面の CSS に置き、ここでは面の材質だけを切り替える。
    非対応・高コントラスト・透明度を下げる設定では base.css の地色を使う。 */
-:root { --la: -129deg; --lx: -.6; --ly: -.8; }
+:root { --la: -129deg; --lx: -.6; --ly: -.8; --lens-targets: ""; }
 .hands { --skin: var(--surface); --skin-line: var(--text-2); }
 .input::placeholder { color: var(--text-2); opacity: 1; }
 input[type="range"] { accent-color: var(--text); cursor: pointer; }
@@ -23,11 +23,10 @@ select option { background: var(--surface); color: var(--text); }
     --tint: color-mix(in srgb, var(--surface) 76%, transparent);
     --panel-tint: color-mix(in srgb, var(--surface) 90%, transparent);
     --floating: color-mix(in srgb, var(--surface) 96%, transparent);
-    --bar: #10243c99;
-    --nav: #0d284839;
+    --bar: color-mix(in srgb, var(--surface) 94%, transparent);
     --well: #07172f81;
     --cap: #07172f85;
-    --blur: blur(16px) saturate(150%);
+    --blur: blur(8px) saturate(125%);
     --pane-blur: none;
     --rim: inset 0 0 1px 1px #ffffff64, inset 1px 1.3px 1px #ffffffaf,
            inset -1px -1px 1.2px #ffffff62, inset 0 0 10px #fff2;
@@ -35,24 +34,54 @@ select option { background: var(--surface); color: var(--text); }
     --small-shadow: var(--shadow-1), inset 0 0 0 1px #ffffff30,
                     inset 1px 1px 1px #ffffff76, inset -1px -1px 1px #ffffff38;
     --lens-shade: linear-gradient(155deg, #05172b36, transparent 55%, #05172b21);
-    --lens: linear-gradient(155deg, #ffffff69, #ffffff30 55%, #ffffff57);
+    --selection-bg: var(--lens-shade), linear-gradient(155deg, #ffffff69, #ffffff30 55%, #ffffff57), var(--cap);
     --lens-shadow: inset 1px 1px 1px #ffffffbd, inset -1px -1px 1px #ffffff70, 0 2px 8px #15245329;
   }
   :root[data-scheme="light"]:not([data-contrast="high"]) {
     --lens-shade: none;
-    --bar: #f4faffac; --nav: #f4faff55; --well: #18345a19; --cap: #ffffff80;
+    --well: #18345a19; --cap: #ffffff80;
     --shadow-1: 0 2px 6px #00173712;
     --shadow-2: 0 8px 24px #00173718, 0 2px 5px #0017370a;
   }
   @media (prefers-reduced-motion: no-preference) {
     :root[data-glass="full"]:not([data-motion="off"], [data-contrast="high"]) {
-      --pane-blur: var(--blur);
-      --tint: #14284418;
-      --panel-tint: #10243c91;
+      --lens-targets: ".topbar, .tabbar, .dlg, .stage, .home-hero";
+      --blur: blur(6px) saturate(132%);
+      --pane-blur: blur(4px) saturate(122%);
+      --tint: #081a3314;
+      --panel-tint: #10243c65;
+      --bar: #071c36c9;
+      --bar-edge: #071c3645;
+      --dialog: #10243c9e;
+      --type-shadow: 0 1px 4px #00142f52;
+      --film: linear-gradient(174deg, #ffffff19, #ffffff0d 24%, #ffffff08 60%, #ffffff12);
+      --rim: inset 0 0 0 1px #ffffff56, inset 1px 1px 1px #ffffff9c,
+             inset -1px -1px 1px #cbecff59, inset 0 0 5px 1px #ffffff26,
+             inset 0 0 15px 3px #00142f2b;
+      --lens-shadow: inset 1px 1.5px 1px #ffffffd9, inset -1px -1px 1px #dbf6ff91,
+                     inset 0 0 6px 1px #ffffff33, 0 3px 8px #00173740;
+      --sky-light: color-mix(in srgb, var(--accent) 12%, transparent);
+      --horizon: color-mix(in srgb, var(--accent) 9%, transparent);
+      --shade: #04112630;
     }
     :root[data-glass="full"][data-scheme="light"]:not([data-motion="off"], [data-contrast="high"]) {
-      --tint: #ffffff30;
-      --panel-tint: #f2f8ff91;
+      --tint: #ffffff26;
+      --panel-tint: #f2f8ff72;
+      --bar: #f4faffd1;
+      --bar-edge: #f4faff54;
+      --dialog: #f4faffdf;
+      --type-shadow: none;
+      --sky-light: #ffffffad;
+      --horizon: #ffffffad;
+      --shade: color-mix(in srgb, var(--accent) 8%, transparent);
+    }
+    /* 低い光の弧は面の外側まで続く。配色は各テーマのまま。 */
+    :root[data-glass="full"]:not([data-motion="off"], [data-contrast="high"]) body {
+      background-image:
+        radial-gradient(ellipse 58% 43% at 67% 6.5%, var(--sky-light), transparent 85%),
+        radial-gradient(ellipse 115% 82% at 8% -22%, transparent 57%, var(--horizon) 85%,
+          transparent 86.5%, var(--shade) 91%, transparent 116%),
+        var(--bg-grad);
     }
   }
 
@@ -62,16 +91,23 @@ select option { background: var(--surface); color: var(--text); }
     border: 0; box-shadow: var(--pane-shadow);
     -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur);
   }
-  :root:not([data-contrast="high"]) .tabbar { background-color: var(--nav); }
+  /* スクロール中も文字の下は濃く、曲がりの見える縁だけ薄くする。 */
+  :root[data-glass="full"]:not([data-contrast="high"]) :is(.topbar, .tabbar) {
+    background: var(--film), linear-gradient(var(--bar-angle, 180deg),
+      var(--bar-edge, var(--bar)), var(--bar) 12px, var(--bar) calc(100% - 12px), var(--bar-edge, var(--bar)));
+  }
+  @media (min-width: 900px) {
+    .tabbar { --bar-angle: 90deg; }
+  }
   :root:not([data-contrast="high"]) .dlg {
-    background-color: var(--panel-tint); border-radius: 28px;
+    background-color: var(--dialog, var(--panel-tint)); border-radius: 28px;
   }
   :root:not([data-contrast="high"]) .dlg::backdrop { background: #02112685; }
   /* 暗いテーマでは粒の両端にだけ影を足し、白文字との明度差を保つ。 */
-  :root:not([data-contrast="high"]) :is(.tab-lens, .seg-btn[aria-checked="true"]) {
-    background: var(--lens-shade), var(--lens), var(--cap); box-shadow: var(--lens-shadow);
-    color: var(--text); font-weight: 600;
+  :root:not([data-contrast="high"]) :is(.tab-lens, .seg-lens) {
+    background: var(--selection-bg); box-shadow: var(--lens-shadow);
   }
+  :root:not([data-contrast="high"]) .seg-btn[aria-checked="true"] { color: var(--text); }
   :root:not([data-contrast="high"]) .tab-ic { filter: drop-shadow(0 1px 3px #08244933); }
 
   /* 一枚の面につき一度だけぼかす。一覧の各項目やキーにはフィルターを掛けない。 */
@@ -93,13 +129,30 @@ select option { background: var(--surface); color: var(--text); }
   :root:not([data-contrast="high"]) :is(.panel .panel, .mw-list .panel) {
     -webkit-backdrop-filter: none; backdrop-filter: none;
   }
+
+  /* JS はマップを作る前にこの値を読む。URL は標準プロパティにだけ渡す。 */
+  .topbar, .tabbar {
+    --lens-bend: .76; --lens-bezel: 16px; --lens-split: .4;
+    --lens-blur: blur(4px) saturate(132%);
+  }
+  .dlg { --lens-bend: .58; --lens-bezel: 20px; --lens-split: .25; }
+  .home-hero, .stage {
+    --lens-bend: .68; --lens-bezel: 23px; --lens-split: .32;
+    --lens-blur: blur(2.5px) saturate(122%);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    :root[data-glass="full"]:not([data-motion="off"], [data-contrast="high"]) [data-lens="on"] {
+      backdrop-filter: var(--lens) var(--lens-blur, var(--blur));
+    }
+  }
   :root:not([data-contrast="high"]) :is(.hud-stats, .res-tile, .kpi, .lesson-card) { box-shadow: var(--small-shadow); }
   :root:not([data-contrast="high"]) :is(.tile:where(:not(.tile-row)), .card, .home-today) {
-    transition: background-color .2s, scale .18s, transform .25s var(--ease-bounce);
+    transition: background-color .2s, box-shadow .2s, scale var(--press), transform .25s var(--ease-bounce);
   }
   @media (hover: hover) {
     :root:not([data-contrast="high"]) :is(.tile:where(:not(.tile-row)), .card, .home-today):hover {
       background-color: color-mix(in srgb, var(--surface) 35%, var(--tint));
+      box-shadow: inset 0 0 0 1px #ffffff59, var(--pane-shadow);
     }
   }
   :root:not([data-contrast="high"]) :is(.tile-art, .daily-art) svg { filter: saturate(.82); }
@@ -118,11 +171,12 @@ select option { background: var(--surface); color: var(--text); }
     .rank-filters :where(select), .shiri-cand, .theme-pv
   ) {
     border: 0; background: var(--film), var(--well); box-shadow: var(--small-shadow);
-    transition: scale .18s, background-color .2s, transform .24s var(--ease-bounce);
+    transition: scale var(--press), background-color .2s, box-shadow .2s, transform .24s var(--ease-bounce);
   }
   :root:not([data-contrast="high"]) .theme-pv { background-color: var(--sample, var(--panel-tint)); }
   :root:not([data-contrast="high"]) :is(.btn-ghost, .btn-icon, .user-chip, .chip-btn):hover {
     background-color: var(--panel-tint);
+    box-shadow: inset 0 0 0 1px #ffffff59, var(--small-shadow);
   }
   :root:not([data-contrast="high"]) :is(.av-btn, .theme-pv, .grade-btn)[aria-checked="true"],
   :root:not([data-contrast="high"]) :is(.chip-btn, .hud-speak)[aria-pressed="true"],
@@ -139,6 +193,7 @@ select option { background: var(--surface); color: var(--text); }
   :root:not([data-contrast="high"]) :is(.btn-primary, .ls-play):hover,
   :root:not([data-contrast="high"]) .tile-hero:hover .tile-cta {
     background-color: color-mix(in srgb, var(--action) 86%, #001737);
+    box-shadow: inset 0 1px 2px #fff, inset 0 0 0 1px #ffffff78, 0 3px 9px #00173726;
   }
   :root:not([data-contrast="high"]) :is(.seg, .sw-track, .input, .kbd) {
     background: var(--well); border: 0;
@@ -178,29 +233,57 @@ select option { background: var(--surface); color: var(--text); }
   }
   :root:not([data-contrast="high"]) .kb-key.is-miss { color: #fff; background: #932e30ef; }
 
-  /* atan2 の角度を真上基準に移す。マスクで面の中央を抜き、1px の縁に
-     入射側と対向側の光だけを残す。キー、一覧の各行、スクロールする面は対象外。 */
+  /* 粒の translate と伸縮は独立させ、タブ何個分移動しても伸び幅を一定にする。 */
+  @media (prefers-reduced-motion: no-preference) {
+    :root[data-glass="full"]:not([data-motion="off"], [data-contrast="high"])
+      :is(.tab-lens[data-move="1"], .seg[data-move="1"] > .seg-lens) {
+      animation: glass-slide .42s ease-in-out;
+    }
+    @media (min-width: 900px) {
+      .tab-lens { --stretch: .94 1.14; --settle: 1.02 .96; }
+    }
+    @keyframes glass-slide {
+      0%, 100% { scale: 1; }
+      24% { scale: var(--stretch, 1.14 .94); }
+      63% { scale: var(--settle, .96 1.02); }
+    }
+  }
+
+  /* 外周の 1px と、そこから 1px 離れた内側の反射。スクロールする
+     ダイアログの光は面に固定するため、疑似要素を使わない。 */
   @supports (mask-composite: exclude) or (-webkit-mask-composite: xor) {
     @media (prefers-reduced-motion: no-preference) {
       :root[data-glass="full"]:not([data-motion="off"], [data-contrast="high"])
         :is(.home-opts, .home-today, .me-card, .panel, .kb, .hud-stats, .btn-primary, .btn-icon, .user-chip) {
         position: relative;
       }
+      :root[data-glass="full"]:not([data-motion="off"], [data-contrast="high"]) .dlg {
+        box-shadow: var(--pane-shadow),
+          inset calc(-3px * var(--lx)) calc(-3px * var(--ly)) 1px -1px #ffffff52,
+          inset calc(4px * var(--lx)) calc(4px * var(--ly)) 4px -2px #d2f4ff47;
+      }
       :root[data-glass="full"]:not([data-motion="off"], [data-contrast="high"])
-        :is(.topbar, .tabbar, .tab-lens, .home-hero, .home-opts, .home-today, .daily-card,
+        :is(.topbar, .tabbar, .home-hero, .stage, .me-card, .kb)::before,
+      :root[data-glass="full"]:not([data-motion="off"], [data-contrast="high"])
+        :is(.topbar, .tabbar, .tab-lens, .seg-lens, .home-hero, .home-opts, .home-today, .daily-card,
             .tile-hero, .me-card, .res-hero, .panel, .stage, .fall-field, .shiri-stage, .rpg-stage,
             .kb, .hud-stats, .btn-primary, .btn-icon, .user-chip)::after {
         content: ""; position: absolute; inset: 0; padding: 1px; pointer-events: none;
         border-radius: inherit;
         background: conic-gradient(from calc(var(--la) + 90deg)
-          at calc(50% + 12% * var(--lx)) calc(50% + 12% * var(--ly)),
-          #ffff, #ffffff37 19deg, transparent 52deg 135deg,
-          #ffffff21 162deg, #ffffffae 180deg, #ffffff21 198deg,
-          transparent 225deg 308deg, #ffffff37 341deg, #ffff);
+          at calc(50% + 35% * var(--lx)) calc(50% + 35% * var(--ly)),
+          #fff 3deg, #ffffff75 12deg, transparent 58deg 126deg,
+          #b9eaff5c 165deg, #efffffed 180deg, #b9eaff5c 195deg,
+          transparent 234deg 302deg, #ffffff75 348deg, #fff 357deg) padding-box;
         -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
         -webkit-mask-composite: xor;
         mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
         mask-composite: exclude;
+      }
+      :root[data-glass="full"]:not([data-motion="off"], [data-contrast="high"])
+        :is(.topbar, .tabbar, .home-hero, .stage, .me-card, .kb)::before {
+        border: 2px solid transparent;
+        padding: 1.5px; opacity: .34;
       }
     }
   }

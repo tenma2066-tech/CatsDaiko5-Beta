@@ -1,8 +1,10 @@
 // ガラスの効果の 出し方：全部入り（full）か、軽い版（lite）かを 決める。ふちの 光の 向きも ここ。
-//  - html[data-glass="full"]：カードの ぼかし・ポインターで 向きが かわる ふちの 光
-//  - html[data-glass="lite"]：ぼかしは バーと ダイアログだけ。遅い 端末・「かるい ひょうじ」・うごきを へらす とき
+//  - html[data-glass="full"]（洗練）：ふちの 屈折・カードの ぼかし・ポインターで 向きが かわる ふちの 光
+//  - html[data-glass="lite"]（軽量）：ぼかしは バーと ダイアログだけ
+// どちらに するかは、この 端末で 最初に えらぶ（はじめの 画面／前からの 人には 1 回だけ ダイアログ／設定）。
 // CSS の 取り決め：:root に --la（角度）・--lx・--ly（向き -1〜1）を 入れる。既定値は CSS が 持つ。
 import { get, getLocal, setLocal } from './store.js';
+import { refreshLenses, initLenses } from './lens.js';
 
 const SLOW_KEY = 'glass.slow';
 const SLOW_DAYS = 30;
@@ -18,19 +20,36 @@ function weakDevice() {
   return (typeof mem === 'number' && mem <= 2) || (typeof cpu === 'number' && cpu <= 2);
 }
 
+/* ---------- 洗練（full）か 軽量（lite）か：この 端末で 最初に えらぶ ---------- */
+const MODE_KEY = 'glass.mode'; // 端末ごと（学校と 家で べつ。セーブには 入れない）
+
+/** この 端末で えらんだ ひょうじ（'full' | 'lite'）。まだ なら '' */
+export function chosenGlass(save = get()) {
+  const v = getLocal(MODE_KEY, '');
+  if (v === 'full' || v === 'lite') return v;
+  return save.settings.glassLite ? 'lite' : ''; // 前の 版の「かるい ひょうじ」
+}
+export function chooseGlass(mode) {
+  setLocal(MODE_KEY, mode === 'lite' ? 'lite' : 'full');
+  applyGlass();
+}
+/** えらぶ ときの おすすめ（おそい・小さい 端末は 軽量） */
+export function recommendedGlass() { return weakDevice() || knownSlow() ? 'lite' : 'full'; }
+
 /** いまの 設定と 端末で full / lite の どちらに するか */
 export function glassMode(save = get()) {
   const st = save.settings;
-  if (st.glassLite || st.contrast || st.motion === false) return 'lite';
+  // 見やすさの 設定が 先（くっきり・うごきを へらす・透明度を 下げる）
+  if (st.contrast || st.motion === false) return 'lite';
   if ((mqT && mqT.matches) || (mqM && mqM.matches)) return 'lite';
-  if (weakDevice() || knownSlow()) return 'lite';
-  return 'full';
+  return chosenGlass(save) || recommendedGlass();
 }
 
 export function applyGlass(save = get()) {
   const mode = glassMode(save);
   document.documentElement.dataset.glass = mode;
   if (mode !== 'full') resetLight();
+  refreshLenses();
 }
 
 /* ---------- 動きが かくつく 端末は 自動で 軽く する ---------- */
@@ -49,7 +68,7 @@ export function probeSpeed() {
     probing = false;
     const xs = gaps.slice(10).sort((a, b) => a - b); // はじめの 数こまは 読みこみで 乱れる
     const median = xs[Math.floor(xs.length / 2)] || 0;
-    if (median > 34) { setLocal(SLOW_KEY, Date.now()); applyGlass(); } // 30fps を 下回る
+    if (median > 34) { setLocal(SLOW_KEY, Date.now()); applyGlass(); } // 30fps を 下回る（まだ えらんで いない 人は 軽量に。えらんだ 人は そのまま）
   };
   requestAnimationFrame(step);
 }
@@ -79,6 +98,7 @@ function resetLight() {
 export function initGlass() {
   applyGlass();
   initLight();
+  initLenses();
   for (const mq of [mqT, mqM]) mq?.addEventListener?.('change', () => applyGlass());
   document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(probeSpeed, 1500); });
 }

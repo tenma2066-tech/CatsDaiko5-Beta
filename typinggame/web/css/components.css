@@ -9,7 +9,7 @@
   border-radius: var(--radius-pill);
   border: var(--border-w) solid transparent;
   font-weight: 500; font-size: 1rem; line-height: 1.2; text-decoration: none;
-  transition: scale .18s, transform var(--t-fast) var(--ease), background var(--t-fast), box-shadow var(--t-fast), border-color var(--t-fast);
+  transition: scale var(--press), transform var(--t-fast) var(--ease), background var(--t-fast), box-shadow var(--t-fast), border-color var(--t-fast);
   user-select: none; -webkit-user-select: none;
   white-space: nowrap;
 }
@@ -27,7 +27,7 @@
   display: inline-grid; place-items: center; width: 44px; height: 44px; flex: none;
   border-radius: 50%; border: var(--border-w) solid var(--line);
   background: var(--surface); color: var(--text); text-decoration: none;
-  transition: border-color var(--t-fast), color var(--t-fast), transform var(--t-fast);
+  transition: scale var(--press), border-color var(--t-fast), color var(--t-fast), transform var(--t-fast);
 }
 .btn-icon:hover { border-color: var(--accent); color: var(--accent); }
 
@@ -77,7 +77,7 @@
   background: var(--surface); color: var(--text);
   border: var(--border-w) solid var(--line); border-radius: var(--radius);
   box-shadow: var(--shadow-1);
-  transition: scale .18s, transform var(--t-med) var(--ease), box-shadow var(--t-med) var(--ease), border-color var(--t-fast);
+  transition: scale var(--press), transform var(--t-med) var(--ease), box-shadow var(--t-med) var(--ease), border-color var(--t-fast);
 }
 .card:hover { transform: translateY(-1px); box-shadow: var(--shadow-2); border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); }
 .card-ic {
@@ -91,17 +91,36 @@
 
 /* ---------- 切り替え（セグメント） ---------- */
 .seg {
+  position: relative;
   display: inline-flex; flex-wrap: wrap; gap: 4px; padding: 4px;
   background: var(--surface-3); border-radius: var(--radius-pill); border: var(--border-w) solid var(--line);
 }
 .seg-btn {
+  position: relative;
   min-height: 40px; padding: .35em 1.1em; border: 0; border-radius: var(--radius-pill);
   background: transparent; color: var(--text-2); font-weight: 500; font-size: .875rem;
-  transition: scale .18s, background var(--t-fast), color var(--t-fast), box-shadow var(--t-fast);
+  transition: scale var(--press), background var(--t-fast), color var(--t-fast), box-shadow var(--t-fast);
 }
 .seg-btn:hover { color: var(--text); }
-.seg-btn[aria-checked="true"] { background: var(--surface); color: var(--accent); box-shadow: var(--shadow-1); }
+.seg-btn[aria-checked="true"] {
+  background: var(--selection-bg, var(--surface)); color: var(--accent); font-weight: 600;
+  box-shadow: var(--lens-shadow, var(--shadow-1));
+}
 
+/* 先頭に粒がある時だけ選択背景を移す。旧 JS ではボタン自体に残す。 */
+.seg-lens { display: none; }
+@supports (translate: 1px) {
+  .seg-lens {
+    display: block; position: absolute; top: 0; left: 0; pointer-events: none;
+    width: var(--seg-w, 0px); height: var(--seg-h, 0px);
+    translate: var(--seg-x, 0px) var(--seg-y, 0px);
+    border-radius: inherit; background: var(--surface); box-shadow: var(--shadow-1);
+  }
+  .seg[data-move="1"] > .seg-lens {
+    transition: translate var(--slide), width var(--slide), height var(--slide);
+  }
+  .seg-lens ~ .seg-btn[aria-checked="true"] { background: transparent; box-shadow: none; }
+}
 [data-contrast="high"] .seg-btn[aria-checked="true"] { outline: 2px solid var(--accent); }
 
 /* ---------- スイッチ ---------- */
@@ -167,6 +186,70 @@
 .dlg-title { font-size: 1.25rem; font-weight: 600; margin-bottom: 12px; }
 .dlg-body { color: var(--text); }
 .dlg-actions { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; margin-top: 20px; }
+
+/* 初回・ダイアログ・設定で共通の表示選択 */
+.dlg-glass { width: min(92vw, 600px); padding: clamp(16px, 4vw, 26px); }
+.dlg-glass .dlg-actions .btn { min-width: 8em; white-space: normal; }
+.glass-pick {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px; width: 100%; min-width: 0;
+}
+.glass-opt {
+  position: relative; display: flex; flex-wrap: wrap; align-content: flex-start;
+  align-items: center; gap: 6px 10px; min-width: 0; padding: 12px;
+  text-align: left; line-height: 1.45; overflow-wrap: anywhere;
+  border-radius: 22px; border: 1px solid var(--line);
+  background: var(--surface-2); color: var(--text);
+  transition: scale var(--press), box-shadow .2s, border-color .2s;
+}
+.glass-opt:hover { border-color: var(--text-2); }
+.glass-opt[aria-checked="true"] {
+  border-color: var(--accent); background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent), 0 0 12px var(--accent-soft);
+}
+.glass-opt::after {
+  content: ""; position: absolute; right: 20px; top: 20px;
+  display: grid; place-items: center; width: 22px; height: 22px;
+  border-radius: 50%; border: 1.5px solid white; background: #10243c88;
+  box-shadow: 0 1px 4px #00173745; text-shadow: none;
+}
+.glass-opt[aria-checked="true"]::after {
+  content: "✓"; color: #102842; background: white; font: 600 16px/1 system-ui;
+}
+.glass-opt-t { font-size: 1.0625rem; font-weight: 600; }
+.glass-opt-d { order: 1; flex: 0 0 100%; color: var(--text-2); font-size: .85rem; text-wrap: pretty; }
+.glass-opt-rec {
+  padding: 2px 8px; border-radius: var(--radius-pill); font-size: .72rem;
+  font-weight: 600; color: var(--accent-ink); background: var(--accent); text-shadow: none;
+}
+[data-contrast="high"] .glass-opt[aria-checked="true"] { outline-offset: -2px; box-shadow: none; }
+[data-contrast="high"] .glass-opt[aria-checked="true"]:focus-visible { outline: var(--focus); outline-offset: 3px; }
+
+/* 同じ夕景を粒の中だけ拡大して見せる。端末のフィルターやテーマに依存しない。 */
+.glass-opt-pv {
+  --sky: linear-gradient(162deg, #3762ac 5%, #8fabe6 26%, #ffb395 45%, #ffcf9f 51%, #5494be 52%, #1f639c 65%, #133967 90%);
+  flex: 0 0 100%; height: 86px; margin-bottom: 4px; border-radius: 12px;
+  display: grid; place-items: center; background: var(--sky); box-shadow: inset 0 0 0 1px #ffffff38;
+}
+.glass-opt-pv::before {
+  content: ""; width: 66px; height: 66px; border-radius: 50%;
+  background: #365c83; box-shadow: inset 0 0 0 1px #ffffff70, 0 3px 7px #00173742;
+}
+[data-glass-opt="full"] .glass-opt-pv::before {
+  background:
+    radial-gradient(ellipse 36% 12% at 42% 6%, #ffffffe0, transparent),
+    linear-gradient(145deg, #ffffff82, transparent 42%, #17457936 70%, #95f4ff92),
+    var(--sky) center / 155% 155%;
+  box-shadow: inset 1px 1px 1px #fff, inset -1px -1px 1px #cafbff,
+    inset 0 0 0 3px #ffffff42, inset -3px -4px 6px #9eeaff96, 0 4px 10px #00173755;
+}
+@media (max-width: 419.98px) {
+  .glass-pick { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .glass-opt { min-height: 94px; padding-left: 96px; column-gap: 6px; align-content: center; }
+  .glass-opt-pv { position: absolute; left: 10px; top: 50%; margin: 0; transform: translateY(-50%); width: 76px; height: 72px; }
+  .glass-opt-pv::before { width: 52px; height: 52px; }
+  .glass-opt::after { right: auto; left: 7px; top: calc(50% - 39px); }
+}
 
 /* ---------- 小物 ---------- */
 .chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 12px; border-radius: var(--radius-pill); background: var(--surface-3); font-size: .8rem; font-weight: 500; color: var(--text-2); }

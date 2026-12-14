@@ -377,14 +377,15 @@ export default async function features({ test, assert, fresh, typeByGuide, brows
     await page.waitForSelector('.home-hero');
     const mode = () => page.evaluate(() => document.documentElement.dataset.glass);
     assert(['full', 'lite'].includes(await mode()), 'data-glass が 付く: ' + await mode());
-    // 「かるい ひょうじ」で lite に、もどすと 端末まかせ に
+    // 設定の「ひょうじ」で 軽量に、洗練に もどせる（この 端末だけに おぼえる）
     await page.goto(BASE + '#/settings');
-    const sw = page.locator('.sw', { hasText: /かるい ひょうじ|軽い表示/ });
-    await sw.click();
-    assert((await mode()) === 'lite', 'lite に なる');
-    assert(await page.evaluate(() => JSON.parse(localStorage.getItem('tg.save.v1')).settings.glassLite) === true, 'glassLite が 入る');
-    await sw.click();
-    assert(await page.evaluate(() => JSON.parse(localStorage.getItem('tg.save.v1')).settings.glassLite) === false, 'glassLite が もどる');
+    const local = () => page.evaluate(() => JSON.parse(localStorage.getItem('tg.glass.mode')));
+    await page.click('.settings .glass-opt[data-glass-opt="lite"]');
+    assert((await mode()) === 'lite' && (await local()) === 'lite', '軽量に なる');
+    assert(await page.locator('.settings .glass-opt[data-glass-opt="lite"]').getAttribute('aria-checked') === 'true', '軽量が えらばれて いる');
+    await page.click('.settings .glass-opt[data-glass-opt="full"]');
+    assert((await mode()) === 'full' && (await local()) === 'full', '洗練に もどる');
+    assert(!('glassLite' in (await page.evaluate(() => JSON.parse(localStorage.getItem('tg.save.v1')).settings))), 'セーブには 入れない');
     // くっきり みやすく の ときは いつも lite
     await page.locator('.sw', { hasText: /くっきり みやすく|ハイコントラスト/ }).click();
     assert((await mode()) === 'lite', 'lite に なる');
@@ -412,6 +413,49 @@ export default async function features({ test, assert, fresh, typeByGuide, brows
     assert(l1.n === 1 && l1.i === '2' && l1.keep === 'x' && l1.tabs === 4, 'きろくで 粒は 2 番: ' + JSON.stringify(l1));
     assert(!page.errors.length, page.errors.join('\n'));
     await ctx.close();
+  });
+
+  await test('glass-choose-first', async () => {
+    // はじめての 人：はじめの 画面の いちばん 上で えらぶ。えらぶと その場で かわる
+    const a = await fresh(browser, { width: 1280, height: 860 });
+    await a.page.goto(BASE);
+    await a.page.waitForSelector('.start .glass-pick');
+    const order = await a.page.evaluate(() => { const p = document.querySelector('.start-panel'); return [...p.children].findIndex(e => e.classList.contains('glass-pick')) < [...p.children].findIndex(e => e.classList.contains('grade-grid')); });
+    assert(order, 'ひょうじ は 学年より 前');
+    assert(await a.page.locator('.start .glass-opt-rec').count() === 1, 'おすすめ は 1 つ');
+    await a.page.click('.start .glass-opt[data-glass-opt="lite"]');
+    assert(await a.page.evaluate(() => document.documentElement.dataset.glass) === 'lite', 'その場で 軽量');
+    await a.page.click('.grade-btn[data-g="4"]');
+    await a.page.click('#start-go');
+    await a.page.waitForSelector('.home-hero');
+    assert(await a.page.evaluate(() => JSON.parse(localStorage.getItem('tg.glass.mode'))) === 'lite', '軽量を おぼえる');
+    assert(await a.page.locator('dialog.dlg-glass').count() === 0, 'えらんだ 人には きかない');
+    assert(!a.page.errors.length, a.page.errors.join('\n'));
+    await a.ctx.close();
+    // 前からの 人（まだ えらんで いない）：ホームで 1 回だけ きく
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 860 } });
+    const page = await ctx.newPage();
+    page.errors = []; page.on('pageerror', e => page.errors.push(e.message));
+    await page.addInitScript(() => { if (!localStorage.getItem('tg.save.v1')) localStorage.setItem('tg.save.v1', JSON.stringify({ v: 1, profile: { grade: 5, lang: 'ja' }, settings: { sound: false } })); });
+    await page.goto(BASE + '#/menu');
+    await page.waitForSelector('dialog.dlg-glass[open] .glass-pick');
+    await page.click('dialog.dlg-glass .glass-opt[data-glass-opt="full"]');
+    await page.click('dialog.dlg-glass .dlg-actions .btn-primary');
+    await page.waitForSelector('dialog.dlg-glass', { state: 'detached' });
+    assert(await page.evaluate(() => JSON.parse(localStorage.getItem('tg.glass.mode'))) === 'full', '洗練を おぼえる');
+    await page.goto(BASE + '#/games'); await page.goto(BASE + '#/menu');
+    await page.waitForSelector('.home-hero');
+    await page.waitForTimeout(200);
+    assert(await page.locator('dialog.dlg-glass').count() === 0, '2 回目は きかない');
+    // 前の 版で「かるい ひょうじ」に して いた 人は、きかずに 軽量
+    const c2 = await browser.newContext({ viewport: { width: 1280, height: 860 } });
+    const p2 = await c2.newPage();
+    await p2.addInitScript(() => { if (!localStorage.getItem('tg.save.v1')) localStorage.setItem('tg.save.v1', JSON.stringify({ v: 1, profile: { grade: 5, lang: 'ja' }, settings: { sound: false, glassLite: true } })); });
+    await p2.goto(BASE + '#/menu');
+    await p2.waitForSelector('.home-hero');
+    assert(await p2.evaluate(() => document.documentElement.dataset.glass) === 'lite' && await p2.locator('dialog.dlg-glass').count() === 0, '前の 設定を ひきつぐ');
+    assert(!page.errors.length, page.errors.join('\n'));
+    await c2.close(); await ctx.close();
   });
 
   await test('features-narrow-320', async () => {

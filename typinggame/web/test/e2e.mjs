@@ -137,6 +137,7 @@ async function fresh(browser, { width = 1280, height = 860, grade, lang = 'ja', 
       sessionStorage.setItem('seeded', '1');
       const save = { v: 1, updatedAt: 1, profile: { name: 'テスト', grade: g, lang: l, avatar: 1 }, settings: { sound: false, ...st } };
       localStorage.setItem('tg.save.v1', JSON.stringify(save));
+      localStorage.setItem('tg.glass.mode', JSON.stringify('full')); // ひょうじは えらび ずみ（きく ダイアログを 出さない）
     }, [grade, lang, settings]);
   }
   return { ctx, page };
@@ -341,7 +342,7 @@ try {
   await test('mobile-notice', async () => {
     const ctx = await browser.newContext({ viewport: { width: 375, height: 760 }, hasTouch: true, isMobile: true });
     const page = await ctx.newPage();
-    await page.addInitScript(() => localStorage.setItem('tg.save.v1', JSON.stringify({ v: 1, profile: { grade: 2, lang: 'ja' }, settings: { sound: false } })));
+    await page.addInitScript(() => { localStorage.setItem('tg.save.v1', JSON.stringify({ v: 1, profile: { grade: 2, lang: 'ja' }, settings: { sound: false } })); localStorage.setItem('tg.glass.mode', JSON.stringify('full')); });
     await page.goto(BASE + '#/menu');
     await page.waitForSelector('.notice-kb');
     const sw = await page.evaluate(() => document.documentElement.scrollWidth);
@@ -482,7 +483,7 @@ try {
         const cdp = await ctx.newCDPSession(page);
         await cdp.send('WebAuthn.enable');
         const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
-        await page.addInitScript(() => { if (!localStorage.getItem('tg.save.v1')) localStorage.setItem('tg.save.v1', JSON.stringify({ v: 1, profile: { grade: 5, lang: 'ja' }, settings: { sound: false } })); });
+        await page.addInitScript(() => { if (!localStorage.getItem('tg.save.v1')) localStorage.setItem('tg.save.v1', JSON.stringify({ v: 1, profile: { grade: 5, lang: 'ja' }, settings: { sound: false } })); localStorage.setItem('tg.glass.mode', JSON.stringify('full')); });
         await page.goto('https://localhost/#/account?tab=signup');
         await page.fill('#su-id', 'passkey_kun');
         await page.fill('#su-nick', 'パスキーくん');

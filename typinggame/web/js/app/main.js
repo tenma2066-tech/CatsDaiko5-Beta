@@ -12,7 +12,9 @@ import { gradeLabel, t } from './text.js';
 import { keepy } from './looks.js';
 import { initPWA } from './pwa.js';
 import { initShell, paint as paintShell } from './shell.js';
-import { initGlass, probeSpeed } from './glass.js';
+import { initGlass, probeSpeed, chosenGlass, chooseGlass, recommendedGlass } from './glass.js';
+import { refreshLenses } from './lens.js';
+import { dialog, glassPick } from './ui.js';
 
 const needProfile = (fn) => async (p, s) => (get().profile.grade ? fn(p, s) : { redirect: { name: 'start' } });
 const lazy = (path, exp = 'default') => async (p, s) => (await import(path))[exp](p, s);
@@ -76,6 +78,22 @@ function paintChrome() {
   document.querySelector('.skip').textContent = t('ほんぶんへ すすむ', '本文へ移動');
 }
 
+/** 前から あそんで いる 人に、ひょうじ（洗練／軽量）を 1 回だけ きく（ホームで） */
+let asking = false;
+async function askGlassOnce(name) {
+  if (asking || name !== 'menu' || !get().profile.grade || chosenGlass()) return;
+  asking = true;
+  let pick = recommendedGlass();
+  await dialog({
+    cls: 'dlg-glass', dismissible: false,
+    title: t('ひょうじを えらぼう', '表示を選ぶ'),
+    body: h('div.stack', h('p.muted.small', t('あとで「せってい」から かえられるよ。', 'あとで「設定」から変えられます。')), glassPick(pick, v => { pick = v; chooseGlass(v); }, { recommend: pick })),
+    actions: [{ label: t('これで きまり', '決定'), kind: 'primary', value: true }],
+  });
+  chooseGlass(pick);
+  asking = false;
+}
+
 async function boot() {
   initTheme();
   initGlass();
@@ -84,7 +102,7 @@ async function boot() {
   subscribe(paintChrome);
   onUser(paintChrome);
   initShell($('#tabbar'));
-  onRoute((name) => { document.getElementById('topbar').dataset.screen = name; paintShell(name); });
+  onRoute((name) => { document.getElementById('topbar').dataset.screen = name; paintShell(name); refreshLenses(); askGlassOnce(name); });
   paintChrome();
   initSync();
   await loadEngine();

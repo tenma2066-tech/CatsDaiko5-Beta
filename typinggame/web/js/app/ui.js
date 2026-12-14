@@ -27,12 +27,22 @@ export function button(label, { kind = 'primary', size = '', icon: ic = null, on
  * 切り替え（ラジオボタン相当）。options: [{ id, label }]
  */
 export function segmented(name, options, value, onChange, { label = '' } = {}) {
-  const wrap = h('div.seg', { role: 'radiogroup', 'aria-label': label || name });
+  const lens = h('span.seg-lens', { 'aria-hidden': 'true' });
+  const wrap = h('div.seg', { role: 'radiogroup', 'aria-label': label || name }, lens);
+  let moveT = 0, placed = false;
+  // 選択中の ボタンの 位置と 大きさを CSS に わたす（粒が そこへ すべる）
+  const place = (animate) => {
+    const on = btns.find(b => b.getAttribute('aria-checked') === 'true');
+    if (!on || !on.offsetWidth) return;
+    for (const [k, v] of [['x', on.offsetLeft], ['y', on.offsetTop], ['w', on.offsetWidth], ['h', on.offsetHeight]]) wrap.style.setProperty('--seg-' + k, v + 'px');
+    if (animate && placed) { wrap.dataset.move = '1'; clearTimeout(moveT); moveT = setTimeout(() => { delete wrap.dataset.move; }, 450); }
+    placed = true;
+  };
   const btns = options.map(o => h('button.seg-btn', {
     type: 'button', role: 'radio', 'aria-checked': String(o.id === value), dataset: { v: o.id },
     onclick: () => { set(o.id); sfx.click(); onChange(o.id); },
   }, o.label));
-  function set(v) { btns.forEach(b => { const on = b.dataset.v === String(v); b.setAttribute('aria-checked', String(on)); b.tabIndex = on ? 0 : -1; }); }
+  function set(v) { btns.forEach(b => { const on = b.dataset.v === String(v); b.setAttribute('aria-checked', String(on)); b.tabIndex = on ? 0 : -1; }); place(true); }
   wrap.addEventListener('keydown', (e) => {
     if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
     e.preventDefault();
@@ -41,6 +51,36 @@ export function segmented(name, options, value, onChange, { label = '' } = {}) {
     btns[j].click(); btns[j].focus();
   });
   btns.forEach(b => wrap.appendChild(b));
+  set(value);
+  try { new ResizeObserver(() => place(false)).observe(wrap); } catch { /* 古い ブラウザ：粒は 出ない（文字色で 分かる） */ }
+  return wrap;
+}
+
+/**
+ * ひょうじを えらぶ（洗練＝ガラスが 光って うごく／軽量＝さくさく）。value: 'full' | 'lite'
+ */
+export function glassPick(value, onChange, { recommend = '' } = {}) {
+  const OPTS = [
+    { id: 'full', title: t('せんれん', '洗練'), desc: t('ガラスが ひかって なめらかに うごく。あたらしい パソコンむき', 'ガラスが光って、なめらかに動きます。新しめのパソコン向き') },
+    { id: 'lite', title: t('けいりょう', '軽量'), desc: t('ふるい パソコンでも さくさく うごく', '古いパソコンでも軽く動きます') },
+  ];
+  const btns = OPTS.map(o => h('button.glass-opt', {
+    type: 'button', role: 'radio', 'aria-checked': String(o.id === value), dataset: { glassOpt: o.id },
+    onclick: () => { sfx.click(); set(o.id); onChange(o.id); },
+  },
+    h('span.glass-opt-pv', { 'aria-hidden': 'true' }),
+    h('span.glass-opt-t', o.title),
+    h('span.glass-opt-d', o.desc),
+    o.id === recommend ? h('span.glass-opt-rec', t('おすすめ', 'おすすめ')) : null,
+  ));
+  function set(v) { btns.forEach(b => { const on = b.dataset.glassOpt === v; b.setAttribute('aria-checked', String(on)); b.tabIndex = on ? 0 : -1; }); }
+  const wrap = h('div.glass-pick', { role: 'radiogroup', 'aria-label': t('ひょうじ', '表示') }, btns);
+  wrap.addEventListener('keydown', (e) => {
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
+    e.preventDefault();
+    const j = btns.findIndex(b => b.getAttribute('aria-checked') === 'true') === 0 ? 1 : 0;
+    btns[j].click(); btns[j].focus();
+  });
   set(value);
   return wrap;
 }
@@ -63,9 +103,9 @@ export function toast(msg, kind = 'info', ms = 3200) {
 }
 
 /** ダイアログ（ネイティブ <dialog>）。actions: [{ label, kind, value }] → 押された value を返す */
-export function dialog({ title, body, actions = [{ label: 'OK', kind: 'primary', value: true }], dismissible = true }) {
+export function dialog({ title, body, actions = [{ label: 'OK', kind: 'primary', value: true }], dismissible = true, cls = '' }) {
   return new Promise(resolve => {
-    const dlg = h('dialog.dlg', { 'aria-labelledby': 'dlg-title' },
+    const dlg = h('dialog.dlg' + (cls ? '.' + cls : ''), { 'aria-labelledby': 'dlg-title' },
       h('h2#dlg-title.dlg-title', title),
       h('div.dlg-body', body),
       h('div.dlg-actions', actions.map(a => button(a.label, { kind: a.kind || 'ghost', onclick: () => close(a.value) }))),

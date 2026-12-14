@@ -33,7 +33,7 @@ export function parentRoute(name) {
 }
 export function isTabRoot(name) { return TABS.some(x => x.route === name); }
 
-let nav = null;
+let nav = null, moveT = 0;
 export function initShell(el) {
   nav = el;
   paint('');
@@ -52,7 +52,11 @@ export function paint(name) {
   // 選択を しめす ガラスの粒（.tab-lens）は 作り直さない（画面が かわるとき すべって 動く）。位置は CSS が --tab-i から 決める
   let lens = nav.querySelector('.tab-lens');
   if (!lens) { clear(nav); lens = nav.appendChild(h('span.tab-lens', { 'aria-hidden': 'true' })); }
-  nav.style.setProperty('--tab-i', String(Math.max(0, TABS.findIndex(x => x.id === cur))));
+  const idx = String(Math.max(0, TABS.findIndex(x => x.id === cur)));
+  if (nav.style.getPropertyValue('--tab-i') && nav.style.getPropertyValue('--tab-i') !== idx) {
+    lens.dataset.move = '1'; clearTimeout(moveT); moveT = setTimeout(() => { delete lens.dataset.move; }, 450); // 進む 向きへ 少し のびる
+  }
+  nav.style.setProperty('--tab-i', idx);
   nav.style.setProperty('--tab-n', String(TABS.length));
   nav.querySelector('.tabbar-list')?.remove();
   nav.append(
