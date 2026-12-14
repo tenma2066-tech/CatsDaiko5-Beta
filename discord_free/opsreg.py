@@ -1301,10 +1301,15 @@ async def _psp2_stop(bot, a):
 
 # ---- ファンパレ代行の管理導線。連携情報そのものは台帳に載せない
 # （Discord の管理者だけのボタンで見る。psp2 と同じ方針）。
-@op("phanpara_install", "🌀 ファンパレ代行の注文チャンネルを作ってパネルを置く", "server", "change")
+@op("phanpara_install", "🌀 ファンパレ代行の注文チャンネルを作ってパネルを置く", "server", "change",
+    args=(Arg("guild_id", "サーバーID（空なら本店）", required=False, max_len=25),))
 async def _phanpara_install(bot, a):
+    gid = str(a.get("guild_id") or "").strip()
     try:
-        return await bot.phanpara_install(await _guild(bot))
+        guild = bot.get_guild(int(gid)) if gid.isdigit() else await _guild(bot)
+        if gid and not gid.isdigit():
+            raise ValueError("サーバーID（数字）を入れてください。")
+        return await bot.phanpara_install(guild)
     except ValueError as e:
         raise Fail(str(e)) from None
 

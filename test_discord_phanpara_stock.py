@@ -381,7 +381,7 @@ class PhanparaInstallTest(unittest.IsolatedAsyncioTestCase):
             guild_marker = object()
             boku_ch = SimpleNamespace(id=10, category=cat, guild=guild_marker)
             ch = SimpleNamespace(id=77, move=AsyncMock())
-            guild = SimpleNamespace(get_channel=lambda i: None, text_channels=[],
+            guild = SimpleNamespace(id=999, get_channel=lambda i: None, text_channels=[],
                                     create_text_channel=AsyncMock(return_value=ch))
             guild_marker = guild
             boku_ch.guild = guild
@@ -400,7 +400,7 @@ class PhanparaInstallTest(unittest.IsolatedAsyncioTestCase):
             lock.assert_awaited_once()
             bot._place.assert_awaited_with(ch, "phanpara")
             bot.refresh_panels.assert_awaited_with({"guide"})
-            self.assertEqual(settings.get("phanpara_channel"), 77)
+            self.assertEqual(settings.get("phanpara_channel_999"), 77)
             self.assertIn("phanpara_install", opsreg.REG)
 
 

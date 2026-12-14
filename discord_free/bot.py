@@ -2985,7 +2985,8 @@ class FreeBot(discord.Client):
         すでにパネル／同名チャンネルがあれば、重複して作らずそのパネルを最新にする。"""
         if guild is None:
             raise ValueError("サーバーが見つかりません。")
-        cid = self.settings.get("phanpara_channel")
+        setting_key = f"phanpara_channel_{int(guild.id)}" if getattr(guild, "id", None) else "phanpara_channel"
+        cid = self.settings.get(setting_key) or self.settings.get("phanpara_channel")
         ch = guild.get_channel(int(cid)) if cid else None
         if ch is None:
             for _key, panel_cid, _mid, kind in self.panels.entries():
@@ -3012,7 +3013,7 @@ class FreeBot(discord.Client):
                 log.warning("free: ファンパレのチャンネルを動かせませんでした")
             if self.settings.get("lock_public"):
                 await support.lock_channel(ch, guild, await support.keep_list(guild, self.cfg.owners))
-        self.settings.set("phanpara_channel", int(ch.id))
+        self.settings.set(setting_key, int(ch.id))
         state = await self._place(ch, "phanpara")
         await self.refresh_panels({"guide"})   # 📖 利用方法のゲームの一覧にも出す
         return f"🌀 <#{ch.id}> にファンパレ代行のパネルを{'置きました' if state == 'placed' else '最新にしました'}。"
