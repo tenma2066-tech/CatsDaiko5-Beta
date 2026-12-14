@@ -31,6 +31,7 @@ export default function settings() {
         h('div.set-row', h('span.set-label', t('もじの おおきさ', '文字の大きさ')),
           segmented('fs', [{ id: 's', label: t('ちいさい', '小') }, { id: 'm', label: t('ふつう', '中') }, { id: 'l', label: t('おおきい', '大') }, { id: 'xl', label: t('とても おおきい', '特大') }], st.fontSize, v => set(x => { x.fontSize = v; }))),
         toggle(t('くっきり みやすく', 'ハイコントラスト'), st.contrast, v => set(x => { x.contrast = v; }), { hint: t('いろの ちがいを はっきりさせる', '色の差をはっきりさせます') }),
+        toggle(t('かるい ひょうじ', '軽い表示'), !!st.glassLite, v => set(x => { x.glassLite = v; }), { hint: t('ガラスの こうかを へらして かるく する', 'ガラスの効果を減らして動作を軽くします') }),
         toggle(t('うごきを へらす', '動きを減らす'), st.motion === false, v => set(x => { x.motion = !v; }), { hint: t('アニメーションを すくなくする', 'アニメーションを控えめにします') }),
       ),
       h('div.panel',

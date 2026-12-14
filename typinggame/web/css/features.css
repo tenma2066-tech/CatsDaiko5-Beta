@@ -25,11 +25,12 @@
 .hud-speak[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
 
 /* ---------- えいご リスニング ---------- */
-.ls-stage { gap: 14px; }
-.ls-top { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.listen { --key-size: clamp(22px, var(--vh) * 5.1, 86px); }
+.ls-stage { gap: var(--play-gap); line-height: 1.35; }
+.ls-top { display: flex; flex-direction: column; align-items: center; gap: var(--play-gap); max-width: 100%; }
 .ls-play {
-  display: grid; place-items: center; gap: 2px; width: 112px; height: 112px; border-radius: 50%;
-  border: 0; background: var(--hero); color: #fff; box-shadow: var(--shadow-2);
+  display: grid; place-items: center; gap: 2px; width: min(6.5rem, var(--vh) * 12); aspect-ratio: 1; border-radius: 50%;
+  border: 0; background: var(--accent); color: var(--accent-ink); box-shadow: var(--shadow-2);
   transition: transform var(--t-med) var(--ease-bounce);
 }
 .ls-play:hover { transform: scale(1.05); }
@@ -37,21 +38,45 @@
 .ls-play-l { font-weight: 800; font-size: .85rem; margin-top: -10px; }
 [data-theme="sty"] .ls-play { box-shadow: var(--glow); }
 .ls-tools { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
-.ls-slots { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; font-family: var(--font-mono); margin-top: 4px; }
+.ls-slots { display: flex; flex-wrap: wrap; justify-content: center; gap: clamp(2px, .5vw, 8px); font-family: var(--font-mono); max-width: 100%; }
 .ls-c {
   display: grid; place-items: center; min-width: 1.15em; height: 1.45em; padding: 0 2px;
-  font-size: clamp(2rem, 6vw, 3rem); font-weight: 800; line-height: 1; color: var(--text);
+  font-size: clamp(16px, min(5.5vw, var(--vh) * 5.7), 3rem); font-weight: 800; line-height: 1; color: var(--text);
   border-bottom: 4px solid var(--line); border-radius: 4px 4px 0 0;
 }
 .ls-c.is-done { color: var(--accent); border-color: var(--accent); }
 .ls-c.is-cur { border-color: var(--accent-3); background: color-mix(in srgb, var(--accent-3) 14%, transparent); }
-.ls-c.is-peek { color: color-mix(in srgb, var(--text-2) 70%, transparent); }
+.ls-c.is-peek { color: var(--text-2); }
 .ls-meaning { font-weight: 800; color: var(--text-2); font-size: 1.05rem; }
 .ls-prev { min-height: 1.6em; color: var(--text-2); display: flex; align-items: center; gap: 4px; flex-wrap: wrap; justify-content: center; }
 .ls-prev b { color: var(--text); font-family: var(--font-mono); }
 .ls-prev .ico { color: var(--good); }
 .ls-nov { max-width: 520px; }
-@media (max-width: 520px) { .ls-play { width: 92px; height: 92px; } .ls-c { font-size: 1.8rem; } }
+/* ヒントと前の答えが両方出ても収まるよう、低い窓では操作を一列にまとめる。 */
+@media (max-height: 1040px), (max-width: 760px) {
+  .ls-top { flex-direction: row; }
+  .ls-play { display: flex; align-items: center; justify-content: center; flex: none; width: auto; aspect-ratio: auto; min-height: 44px; padding: .4em .85em; border-radius: 99px; gap: 5px; }
+  .ls-play .ico { width: 1.4em; height: 1.4em; }
+  .ls-play-l { margin-top: 0; }
+  .ls-prev, .listen > .small { font-size: .82rem; line-height: 1.35; }
+}
+@media (max-width: 760px) {
+  .ls-top { gap: 6px; }
+  .ls-tools { gap: 4px; }
+  .ls-tools .chip-btn { gap: 2px; padding: 4px 6px; font-size: clamp(12px, 3.5vw, .85rem); min-height: 38px; }
+  .ls-meaning { font-size: .92rem; }
+  .ls-stage { gap: 6px; }
+}
+@media (max-width: 480px) { .ls-top { flex-direction: column; } }
+@media (max-height: 680px) {
+  .listen { --key-size: max(22px, var(--vh) * 4.55); }
+  .ls-stage, .ls-top { gap: 4px; }
+  .ls-prev, .ls-meaning, .listen > .small { font-size: min(.88rem, 16px); }
+  .ls-prev { min-height: 1.35em; gap: 2px; }
+  .ls-play { font-size: min(1rem, 18px); }
+  .ls-tools .chip-btn { font-size: clamp(12px, 3.5vw, min(.85rem, 16px)); }
+  .ls-nov { font-size: min(.9rem, 16px); padding: 6px 10px; }
+}
 
 /* ---------- カレンダー ---------- */
 .cal-hero { display: flex; align-items: center; gap: 18px; margin-bottom: 16px; }

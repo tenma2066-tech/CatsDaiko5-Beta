@@ -371,6 +371,42 @@ export default async function features({ test, assert, fresh, typeByGuide, brows
     await c.ctx.close();
   });
 
+  await test('glass-full-lite-and-sheen', async () => {
+    const { ctx, page } = await fresh(browser, { width: 1280, height: 800, grade: 5 });
+    await page.goto(BASE + '#/menu');
+    await page.waitForSelector('.home-hero');
+    const mode = () => page.evaluate(() => document.documentElement.dataset.glass);
+    assert(['full', 'lite'].includes(await mode()), 'data-glass が 付く: ' + await mode());
+    // 「かるい ひょうじ」で lite に、もどすと 端末まかせ に
+    await page.goto(BASE + '#/settings');
+    const sw = page.locator('.sw', { hasText: /かるい ひょうじ|軽い表示/ });
+    await sw.click();
+    assert((await mode()) === 'lite', 'lite に なる');
+    assert(await page.evaluate(() => JSON.parse(localStorage.getItem('tg.save.v1')).settings.glassLite) === true, 'glassLite が 入る');
+    await sw.click();
+    assert(await page.evaluate(() => JSON.parse(localStorage.getItem('tg.save.v1')).settings.glassLite) === false, 'glassLite が もどる');
+    // くっきり みやすく の ときは いつも lite
+    await page.locator('.sw', { hasText: /くっきり みやすく|ハイコントラスト/ }).click();
+    assert((await mode()) === 'lite', 'lite に なる');
+    await page.locator('.sw', { hasText: /くっきり みやすく|ハイコントラスト/ }).click();
+    // full の ときだけ、ポインターの 位置が ガラスの 面に 入る（遅い 端末あつかい なら とばす）
+    await page.evaluate(() => { localStorage.removeItem('tg.glass.slow'); });
+    await page.goto(BASE + '#/menu');
+    await page.reload();
+    await page.waitForSelector('.home-hero');
+    if (await mode() === 'full') {
+      const box = await page.locator('.home-hero').boundingBox();
+      await page.mouse.move(box.x + box.width * 0.25, box.y + box.height * 0.5);
+      await page.mouse.move(box.x + box.width * 0.26, box.y + box.height * 0.5);
+      await page.waitForTimeout(120);
+      const got = await page.evaluate(() => { const e = document.querySelector('.home-hero'); return { sheen: getComputedStyle(e).getPropertyValue('--sheen').trim(), mx: e.style.getPropertyValue('--mx') }; });
+      assert(got.sheen === '1', 'ホームの 大きな面に --sheen: ' + got.sheen);
+      assert(/^2[0-9](\.\d)?%$/.test(got.mx), '--mx が ポインターの 位置: ' + got.mx);
+    }
+    assert(!page.errors.length, page.errors.join('\n'));
+    await ctx.close();
+  });
+
   await test('features-narrow-320', async () => {
     for (const g of [1, 7]) {
       const { ctx, page } = await fresh(browser, { width: 320, height: 640, grade: g });

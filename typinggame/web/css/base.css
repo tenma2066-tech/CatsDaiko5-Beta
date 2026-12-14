@@ -21,7 +21,9 @@
   --radius-sm: 10px;
   --radius-pill: 999px;
   --gap: 16px;
-  --maxw: 1080px;
+  --maxw: max(1080px, 70vw);
+  --base-size: clamp(16px, 1.04vw, 24px);
+  --vh: 1vh;
   --ease: cubic-bezier(.2, .8, .2, 1);
   --ease-bounce: cubic-bezier(.34, 1.56, .64, 1);
   --t-fast: 120ms;
@@ -209,10 +211,11 @@
 :root[data-contrast="high"][data-scheme="dark"][data-theme] { --bg: #000000; --surface: #000000; --surface-2: #0A0A0A; --text: #FFFFFF; --accent: #7FF0FF; --accent-ink: #000; --good: #8FD3FF; --bad: #FFB07A; --key: #000; --key-ink: #FFF; --focus-c: #FFE600; }
 
 /* ---------- 文字の大きさ ---------- */
-html { font-size: calc(16px * var(--scale)); }
-html[data-fs="s"] { font-size: calc(14px * var(--scale)); }
-html[data-fs="l"] { font-size: calc(18.5px * var(--scale)); }
-html[data-fs="xl"] { font-size: calc(21px * var(--scale)); }
+@supports (height: 1dvh) { :root { --vh: 1dvh; } }
+html { font-size: calc(var(--base-size) * var(--scale) * var(--font-ratio, 1)); }
+html[data-fs="s"] { --font-ratio: .875; }
+html[data-fs="l"] { --font-ratio: 1.15625; }
+html[data-fs="xl"] { --font-ratio: 1.3125; }
 
 /* ---------- 基本 ---------- */
 *, *::before, *::after { box-sizing: border-box; }

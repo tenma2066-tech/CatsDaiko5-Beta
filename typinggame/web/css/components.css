@@ -68,7 +68,6 @@
   background: var(--surface); border: var(--border-w) solid var(--line);
   border-radius: var(--radius); padding: 20px; box-shadow: var(--shadow-1);
 }
-[data-theme="sty"] .panel { backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
 .panel + .panel { margin-top: 16px; }
 .panel-title { font-size: 1.05rem; font-weight: 800; margin-bottom: 12px; display: flex; align-items: center; gap: 8px; }
 .panel-title .ico { color: var(--accent); }

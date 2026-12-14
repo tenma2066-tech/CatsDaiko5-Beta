@@ -65,20 +65,27 @@
 [data-theme="sty"] .sublink { border-radius: var(--radius-sm); background: transparent; }
 
 /* ---------- ゲームの HUD ---------- */
-.play { display: flex; flex-direction: column; gap: 14px; }
-.hud { display: flex; align-items: center; gap: 14px; }
+.play, .rpg-battle, .shiri {
+  position: relative;
+  display: flex; flex-direction: column; flex: 1 0 auto; gap: var(--play-gap);
+  --key-size: clamp(22px, var(--vh) * 5.55, 86px);
+  --hands-size: clamp(128px, var(--vh) * 26, 400px);
+}
+.play[data-mode="weak"] { --hands-size: clamp(116px, var(--vh) * 22, 360px); }
+.hud { display: flex; align-items: center; gap: var(--play-gap); }
 .hud-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
-.hud-mascot { width: 56px; height: 56px; flex: none; }
+.hud-mascot { width: clamp(42px, var(--vh) * 6.4, 80px); flex: none; }
+.hud-mascot svg { width: 100%; height: auto; }
 .hud-title { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
 .hud-mode { font-weight: 800; font-size: 1.05rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hud-kind { font-size: .78rem; color: var(--text-2); }
 .hud-stats { display: flex; gap: 8px; }
 .hud-stat {
-  display: flex; flex-direction: column; align-items: center; justify-content: center; min-width: 78px; padding: 6px 12px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; min-width: 4.6rem; padding: .25rem .65rem;
   border-radius: var(--radius-sm); background: var(--surface); border: var(--border-w) solid var(--line); line-height: 1.2;
 }
-.hud-l { font-size: .68rem; color: var(--text-2); font-weight: 700; letter-spacing: .06em; }
-.hud-v { font-size: 1.3rem; font-weight: 800; }
+.hud-l { font-size: max(11px, .72rem); color: var(--text-2); font-weight: 700; letter-spacing: .06em; }
+.hud-v { font-size: 1.26rem; font-weight: 800; font-variant-numeric: tabular-nums; }
 .hud-main .hud-v { color: var(--accent); }
 .hud-main.is-low .hud-v { color: var(--bad); animation: bump .5s infinite; }
 .hud-combo.is-hot { border-color: var(--accent-3); background: color-mix(in srgb, var(--accent-3) 14%, var(--surface)); }
@@ -86,11 +93,17 @@
 [data-theme="sty"] .hud-stat { background: transparent; }
 [data-theme="sty"] .hud-main .hud-v { text-shadow: var(--glow); }
 [data-theme="sty"] .hud-combo.is-hot { box-shadow: 0 0 14px color-mix(in srgb, var(--accent-3) 40%, transparent); }
-@media (max-width: 760px) {
-  .hud { flex-wrap: wrap; }
+@media (max-width: 899px) {
+  .hud-stat { min-width: 0; padding: 4px 8px; }
+  .hud-v { font-size: min(1.12rem, 19px); }
+}
+@media (max-width: 660px) {
+  .hud { flex-wrap: wrap; gap: 4px 8px; }
   .hud-stats { order: 3; width: 100%; }
-  .hud-stat { flex: 1; min-width: 0; padding: 6px 4px; }
-  .hud-v { font-size: 1.1rem; }
+  .hud-stat { flex: 1; padding: 3px 1px; }
+  .hud-l { font-size: clamp(10px, 3.4vw, .75rem); letter-spacing: 0; }
+  .hud-v { font-size: clamp(14px, 4.5vw, 1.1rem); }
+  .hud-mascot { width: 40px; }
 }
 
 /* ---------- 出題の舞台 ---------- */
@@ -174,6 +187,46 @@
 .weak-note { align-items: center; }
 .weak-note .kbd { margin: 0 2px; }
 
+/* 出題は実際の行数に合わせて伸ばす。少ないときはガイドまでの空間を使う。 */
+.play > .stage {
+  flex: 1 0 auto; min-height: 124px;
+  padding: calc(var(--play-gap) * 1.5) var(--play-side) var(--play-gap);
+}
+:is(.play, .shiri, .rpg-battle) > .notice {
+  margin: 0; gap: 8px; padding: 5px 12px; align-items: center;
+  font-size: .85rem; line-height: 1.35;
+}
+.play .hud-bar { height: clamp(4px, var(--vh) * .6, 8px); }
+.play .start-hint { margin-top: var(--play-gap); line-height: 1.4; }
+.board, .wb, .wb-units { min-width: 0; }
+.wb-meaning, .wb-disp { text-align: center; overflow-wrap: anywhere; }
+:is(.play, .rpg-battle) .wb { gap: clamp(3px, var(--vh) * .72, 10px); }
+:is(.play, .rpg-battle) .wb-units { margin-top: 0; }
+.play .wb:not(.wb-long) .wb-disp { font-size: clamp(1.6rem, min(6vw, var(--vh) * 7), 3.35rem); }
+.play .wb:not(.wb-long) .u-k { font-size: clamp(1.25rem, min(4.6vw, var(--vh) * 4.85), 2.3rem); }
+.play .wb:not(.wb-long) .wb-ascii .u { font-size: clamp(1.65rem, min(7vw, var(--vh) * 8), 3.6rem); }
+.play .u-r { font-size: clamp(.94rem, min(2.5vw, var(--vh) * 2.55), 1.24rem); }
+@media (max-height: 699px), (max-width: 520px) {
+  :is(.play, .rpg-battle) .u { padding: 1px 2px 2px; }
+  :is(.play, .rpg-battle) .wb-units { gap: 1px; }
+  :is(.play, .rpg-battle) .u-k, :is(.play, .rpg-battle) .u-r { line-height: 1.18; }
+  :is(.play, .rpg-battle) .u-r { min-height: 1.18em; }
+  .play .start-hint, .play > .notice { font-size: .8rem; }
+}
+/* 一時停止、開始・終了カードは拡大時にも操作を全てたどれるようにする。 */
+.overlay { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.overlay .pause-card { max-height: 100%; max-width: 100%; overflow: auto; }
+@media (max-height: 800px), (max-width: 660px) {
+  .screen .overlay .pause-card {
+    max-width: min(36rem, calc(100% - 14px)); padding: 10px 14px;
+    gap: 6px; line-height: 1.35; font-size: .92rem;
+  }
+  .pause-card h2 { font-size: 1.35rem; }
+  .overlay .start-hint, .pause-card .center-row { margin-top: 0; }
+  .pause-card .btn { padding: .45em 1em; min-height: 40px; font-size: .95rem; }
+  .pause-card .center-row { gap: 6px; }
+}
+
 /* ---------- キーボード ---------- */
 .guide { display: flex; flex-direction: column; align-items: center; gap: 8px; }
 .kb { --k: clamp(26px, 5.6vw, 52px); display: flex; flex-direction: column; gap: 6px; padding: 14px; border-radius: var(--radius); background: var(--surface-2); border: var(--border-w) solid var(--line); user-select: none; }
@@ -243,6 +296,61 @@
 .hands-label.f-4 { --fc: var(--f4); } .hands-label.f-3 { --fc: var(--f3); } .hands-label.f-2 { --fc: var(--f2); } .hands-label.f-1 { --fc: var(--f1); } .hands-label.f-0 { --fc: var(--f0); }
 @media (max-width: 520px) { .hands { width: 210px; } }
 
+/* 最長行は Shift 2個を含めて13キー分、縦は Space を含めて4.8段。
+   隙間と外枠もキーに比例させ、結果画面のヒートマップには適用しない。 */
+:is(.play, .shiri, .rpg-battle) .kb {
+  --row-units: 15;
+  --k: min(var(--key-size), (100vw - 2 * var(--play-side) - env(safe-area-inset-left) - env(safe-area-inset-right) - 6px) / var(--row-units));
+  --key-gap: calc(var(--k) * .115);
+  align-self: center; max-width: 100%; padding: calc(var(--k) * .25); gap: var(--key-gap);
+}
+:is(.play, .shiri, .rpg-battle) .kb-mini { --key-size: clamp(22px, var(--vh) * 4.48, 72px); }
+:is(.play, .shiri, .rpg-battle) .kb-row { gap: var(--key-gap); }
+:is(.play, .shiri, .rpg-battle) .kb-key { line-height: 1; font-size: max(11px, var(--k) * .37); }
+:is(.play, .shiri, .rpg-battle) .kb-space { font-size: max(10px, var(--k) * .26); }
+:is(.play, .shiri, .rpg-battle) .kb-shift { font-size: max(9px, var(--k) * .24); }
+.play .guide { gap: calc(var(--play-gap) * .7); }
+.play .hands-wrap { gap: 2px; }
+.play .hands { width: min(64vw, var(--hands-size)); }
+.play .hands-label { font-size: .86rem; line-height: 1.35; min-height: calc(1.35em + 4px); }
+@media (max-width: 440px) {
+  :is(.play, .shiri, .rpg-battle) .kb { --row-units: 13.1; }
+}
+@media (max-height: 639px), (max-height: 900px) and (max-width: 660px) {
+  .play .hands { display: none; }
+}
+@media (max-height: 759px) {
+  .play[data-mode="weak"] .hands { display: none; }
+}
+@media (max-height: 900px) {
+  /* キーボード接続の注意はホームにも表示される。 */
+  :is(.play, .shiri, .rpg-battle) > .notice-kb { display: none; }
+  html:is([data-fs="l"], [data-fs="xl"]) .play .hands { display: none; }
+  .play:has(.wb-long) .hands { display: none; }
+}
+/* 大きな文字で二行になったときは、指の名前を残してキーと余白から高さを確保。 */
+@media (max-height: 740px) {
+  html:is([data-fs="l"], [data-fs="xl"]) .play[data-mode],
+  .play[data-mode="weak"] { --key-size: max(22px, var(--vh) * 4.9); }
+  .play .wb-long .wb-disp { font-size: min(2.2rem, 3.6vw, var(--vh) * 5.4); }
+  .play .wb-long .u-k { font-size: min(1.7rem, 2.8vw, var(--vh) * 4); }
+  .play .u-r { font-size: clamp(14px, var(--vh) * 2.8, 1.1rem); }
+  .play > .weak-note { font-size: min(.82rem, 16px); }
+}
+@media (max-width: 660px) and (max-height: 699px) {
+  .play[data-mode] .kb { --key-size: max(22px, var(--vh) * 4.3); }
+  .play > .stage:not(.ls-stage) { padding: 9px 6px 5px; }
+  .play .wb:not(.wb-long) .wb-disp { font-size: clamp(21px, 6vw, 1.8rem); }
+  .play .wb:not(.wb-long) .u-k { font-size: clamp(17px, 4.6vw, 1.35rem); }
+  .play .wb-long .wb-disp { font-size: min(1.25rem, 5.6vw); }
+  .play .wb-long .u-k { font-size: min(1.1rem, 4.8vw); }
+  .play .wb .u-r { font-size: clamp(13px, 3.8vw, .9rem); }
+  .play .wb .u { padding-inline: 1px; }
+  .play .wb-meaning { font-size: min(.9rem, 16px); line-height: 1.25; }
+  .play .start-hint, .play > .weak-note { font-size: min(.82rem, 14px); }
+  .play > .weak-note { padding: 3px 6px; gap: 4px; }
+}
+
 /* ---------- 結果 ---------- */
 .result { display: flex; flex-direction: column; gap: 16px; }
 .res-hero { display: grid; grid-template-columns: auto 1fr auto; gap: 24px; align-items: center; padding: 26px 30px; overflow: hidden; position: relative; }
@@ -296,7 +404,7 @@
 
 /* ---------- おちもの ---------- */
 .fall-field {
-  position: relative; height: min(58vh, 520px); min-height: 320px; overflow: hidden;
+  position: relative; flex: 1 0 auto; min-height: 200px; overflow: hidden;
   border-radius: calc(var(--radius) + 4px); border: var(--border-w) solid var(--line);
   background: linear-gradient(180deg, var(--surface) 0%, var(--surface-2) 100%);
   box-shadow: var(--shadow-2);

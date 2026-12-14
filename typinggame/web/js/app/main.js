@@ -12,6 +12,7 @@ import { gradeLabel, t } from './text.js';
 import { keepy } from './looks.js';
 import { initPWA } from './pwa.js';
 import { initShell, paint as paintShell } from './shell.js';
+import { initGlass, probeSpeed } from './glass.js';
 
 const needProfile = (fn) => async (p, s) => (get().profile.grade ? fn(p, s) : { redirect: { name: 'start' } });
 const lazy = (path, exp = 'default') => async (p, s) => (await import(path))[exp](p, s);
@@ -77,6 +78,7 @@ function paintChrome() {
 
 async function boot() {
   initTheme();
+  initGlass();
   unlockAudio();
   $('#btn-sound').addEventListener('click', () => update(s => { s.settings.sound = !s.settings.sound; }));
   subscribe(paintChrome);
@@ -89,6 +91,7 @@ async function boot() {
   refreshMe(); // 待たない（オフラインでも遊べる）
   startRouter($('#main'));
   initPWA();
+  setTimeout(probeSpeed, 2500); // 画面が 出て 落ち着いてから 測る
 }
 
 boot().catch(e => {
