@@ -286,6 +286,13 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+- **2026-12-14 ファンパレ新規垢の外伝状態を作成してから回収するよう修正（ブランチ fix/phanpara-gaiden-none）**
+  - 依頼：オーナー指示の石垢毎日生産の初回確認で、在庫0・生産ジョブの外伝フェーズ失敗が繰り返し出ていた。
+  - 原因と修正：新規垢では suites の UserMainExtraQuest が未作成（None）で、phase_gaiden がそのまま参照して TypeError になっていた。アプリと同じ UserMainExtraQuestCreate（POST /users/{playerId}/main-extra-quests）で状態を作成してから外伝へ進み、作成できなければ外伝だけ飛ばして後続フェーズを続けるよう変更。UserMainExtraQuestAchievements が None の場合も空として扱う。
+  - お金への影響：なし（料金・注文・在庫販売の挙動は不変。外伝回収が通るようになる）。
+  - テスト：test_discord_phanpara_engine.py に、状態None→作成API→外伝クエストへ進むテストを追加。実通信なし。
+  - 主なファイル：discord_free/phanpara_client/runner.py・test_discord_phanpara_engine.py
+
 - **2026-12-14 ファンパレパネルをサブ店舗にも置けるよう修正（ブランチ fix/phanpara-sub-panel）**
   - 依頼：オーナー指示の石垢毎日生産・500円販売の本番化。PR #21 マージ・Mac反映後、本店には「🌀｜ファンパレ代行」ができたが、サブ店舗側は設置できなかった。
   - 原因と修正：phanpara_install が隣の注文チャンネルをパネル台帳から探すため、サブ店舗では本店のチャンネルが先に見つかり、同じサーバーのものが無いと判定していた。台帳で見つからない場合は、対象サーバー内の同名チャンネル（ボク殺3・プロスピ・にゃんこ等）を探すよう変更。

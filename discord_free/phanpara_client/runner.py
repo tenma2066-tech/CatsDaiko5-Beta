@@ -746,8 +746,21 @@ class Runner:
         quests = sorted(self.masters.table("MainExtraQuestMasters"),
                         key=lambda x: x["MainExtraQuestId"])
         s = self.fetch_suites()
+        if not s.get("UserMainExtraQuest"):
+            # 新規垢では外伝の状態が未作成（None）。アプリと同じ作成APIで用意する。
+            st, payload = self.call(
+                "POST", f"/users/{self.pid}/main-extra-quests",
+                "UserMainExtraQuestCreate", {"PlayerId": self.pid},
+                allow_fail=True, retries=0)
+            if st == 200 and isinstance(payload, dict) and payload.get("UserMainExtraQuest"):
+                s["UserMainExtraQuest"] = payload["UserMainExtraQuest"]
+            else:
+                s = self.fetch_suites()
+            if not s.get("UserMainExtraQuest"):
+                self._event("gaiden", done=0, finished=True, skipped=True)
+                return {"done": 0, "skipped": True}
         cleared = {a["MainExtraQuestId"]
-                   for a in s.get("UserMainExtraQuestAchievements", [])
+                   for a in s.get("UserMainExtraQuestAchievements") or []
                    if a.get("Cleared")}
         done = 0
         for q in quests:
