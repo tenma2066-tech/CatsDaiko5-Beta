@@ -306,6 +306,27 @@ class RunnerSafetyTest(unittest.TestCase):
         with self.assertRaises(R.StopAll):
             runner.fetch_suites()
 
+    def test_gaiden_creates_missing_state(self):
+        # 新規垢は UserMainExtraQuest が None。作成APIで用意してから外伝へ進む。
+        suites = {"UserParam": {"Restricted": False, "Ap": 250},
+                  "UserItems": [], "UserMainExtraQuest": None,
+                  "UserMainExtraQuestAchievements": None}
+        runner, client = self._runner([
+            self._resp(200, suites),
+            self._resp(200, {"UserMainExtraQuest": {"UserMainExtraQuestId": 42}}),
+            self._resp(200, suites),
+        ])
+        runner.masters = SimpleNamespace(table=lambda name: (
+            [{"MainExtraQuestId": 1001}] if name == "MainExtraQuestMasters" else []))
+        runner.battle_quest = unittest.mock.Mock()
+        out = runner.phase_gaiden()
+        self.assertEqual(out, {"done": 1})
+        create_req = client.transport.requests[1]
+        self.assertEqual(create_req.method, "POST")
+        self.assertTrue(create_req.url.endswith("/users/pid-1/main-extra-quests"))
+        self.assertEqual(create_req.headers["Operation-Id"], "UserMainExtraQuestCreate")
+        self.assertIn("/main-extra-quests/42", runner.battle_quest.call_args.args[4])
+
     def test_ap_spend_cap_blocks_currency_recovery(self):
         # 無料・アイテムなし＋廻珠消費が上限を超える場合は回復を実行しない
         suites = {"UserParam": {"UserParamId": 1, "Ap": 0, "Restricted": False},
