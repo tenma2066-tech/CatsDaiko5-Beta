@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ASD・ADHD傾向チェッカー</title>
+<meta name="claude:search" content="ASD（自閉スペクトラム症）とADHD（注意欠如・多動症）の傾向を、質問に一問ずつ答えて目安のパーセンテージで表示するセルフチェックツール。年齢層・性別・回答者（本人または保護者）に合わせて質問文と採点が変わる。領域別のスコアバー、強くあてはまった項目、注意点と相談先を表示する。診断ではなくスクリーニングの目安。">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Zen+Kaku+Gothic+New:wght@400;700;900&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f4f3ef,#111318);--card:light-dark(#fff,#1b1e26);--ink:light-dark(#15171d,#eeece6);--mute:light-dark(#5d6170,#a3a7b4);--line:light-dark(#dcdad3,#2e323d);--asd:light-dark(#2449d8,#7d9bff);--adhd:light-dark(#e2521a,#ff8a52);--soft:light-dark(#ebe9e3,#232731)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.7 "Zen Kaku Gothic New","Hiragino Sans","Noto Sans JP",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{line-height:1.2;margin:0 0 .5em;font-weight:900}
+.wrap{max-width:860px;margin:0 auto;padding:20px 16px 60px}
+button{font:inherit;color:inherit;cursor:pointer;border:0;border-radius:14px;min-height:44px}
+button:focus-visible,input:focus-visible{outline:3px solid var(--asd);outline-offset:2px}
+.btn{background:var(--ink);color:var(--bg);padding:12px 22px;font-weight:700}
+.ghost{background:transparent;border:1.5px solid var(--line);padding:10px 18px}
+.hide{display:none!important}
+.small{font-size:13px;color:var(--mute)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<style>
+#start .hero{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:24px;align-items:center;margin:12px 0 20px}
+#start h1{font-size:clamp(32px,7vw,50px);line-height:1.08}
+#start .lead{font-size:17px;color:var(--mute)}
+#start svg{width:100%;height:auto}
+.feat{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:10px;margin:18px 0}
+.feat div{background:var(--card);border-radius:14px;padding:14px 16px;font-size:15px}
+.feat b{display:block;font-size:17px}
+.warn{background:var(--soft);border-radius:14px;padding:14px 16px;font-size:14px;margin:16px 0}
+@media(max-width:640px){#start .hero{grid-template-columns:1fr}#start svg{max-width:320px;margin:0 auto;display:block;order:-1}}
+</style>
+<section id="start">
+  <div class="hero">
+    <div>
+      <h1>ASD・ADHD<br>傾向チェッカー</h1>
+      <p class="lead">年齢・性別・回答者に合わせて質問が変わる、全57問＋背景情報の詳細版。答え終わると、それぞれの傾向の強さを目安のパーセンテージで表示します。</p>
+      <p><button class="btn" id="go">チェックを始める</button> <button class="ghost hide" id="resume">続きから再開</button></p>
+    </div>
+    <svg viewBox="0 0 400 300" role="img" aria-label="ASDとADHDの重なりを示す図">
+      <circle cx="150" cy="150" r="118" fill="var(--asd)" opacity=".85"/>
+      <circle cx="250" cy="150" r="118" fill="var(--adhd)" opacity=".8" style="mix-blend-mode:multiply"/>
+      <text x="105" y="156" fill="#fff" font-size="30" font-weight="900" text-anchor="middle">ASD</text>
+      <text x="300" y="156" fill="#fff" font-size="30" font-weight="900" text-anchor="middle">ADHD</text>
+      <text x="200" y="146" fill="#fff" font-size="15" font-weight="700" text-anchor="middle">重なる</text>
+      <text x="200" y="166" fill="#fff" font-size="15" font-weight="700" text-anchor="middle">ことも</text>
+    </svg>
+  </div>
+  <div class="feat">
+    <div><b>7つの領域で評価</b>対人コミュニケーション、こだわり、感覚、擬態、不注意、多動・衝動、感情調整</div>
+    <div><b>年齢・性別に対応</b>幼児〜高齢者で質問文を切替。女性に多い「擬態」や不注意優勢型も考慮</div>
+    <div><b>背景情報で補正</b>幼少期からの有無、家族歴、生活への支障、睡眠・不安など紛らわしい要因</div>
+  </div>
+  <div class="warn"><b>大切なこと：</b>これは医療機関の診断ではなく、傾向をつかむためのセルフチェックです。パーセンテージは「診断される確率」ではなく、回答パターンが特性の典型像にどれだけ近いかの目安です。気になる結果が出たら専門機関に相談してください。回答は端末の中だけに保存され、送信されません。</div>
+</section>
+
+<style>
+#prof h2{font-size:28px}
+.grp{background:var(--card);border-radius:16px;padding:16px;margin:0 0 14px}
+.grp h3{font-size:17px;margin-bottom:10px}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chips button{background:var(--soft);padding:8px 16px;font-size:15px}
+.chips button[aria-pressed=true]{background:var(--ink);color:var(--bg);font-weight:700}
+.chips button:disabled{opacity:.35;cursor:not-allowed}
+</style>
+<section id="prof" class="hide">
+  <h2>まず、対象の方について</h2>
+  <p class="small">選択に応じて、質問文と採点基準が自動で切り替わります。</p>
+  <div class="grp"><h3>年齢層</h3><div class="chips" id="c-age"></div></div>
+  <div class="grp"><h3>性別</h3><div class="chips" id="c-sex"></div></div>
+  <div class="grp"><h3>回答する人</h3><div class="chips" id="c-who"></div><p class="small" id="whonote"></p></div>
+  <p><button class="btn" id="pgo" disabled>質問へ進む</button> <button class="ghost" id="pback">戻る</button></p>
+</section>
+
+<style>
+#quiz .top{display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:14px;color:var(--mute)}
+.bar{height:8px;background:var(--soft);border-radius:8px;overflow:hidden;margin:8px 0 22px}
+.bar i{display:block;height:100%;background:var(--ink);transition:width .25s}
+.qc{background:var(--card);border-radius:20px;padding:22px 20px;min-height:340px}
+.tag{display:inline-block;font-size:13px;font-weight:700;padding:3px 10px;border-radius:20px;color:#fff;margin-bottom:12px}
+.qt{font-size:clamp(20px,4.6vw,26px);font-weight:700;line-height:1.45;margin:0 0 6px}
+.hint{font-size:14px;color:var(--mute);margin-bottom:18px}
+.opts{display:grid;gap:8px}
+.opts button{background:var(--soft);text-align:left;padding:12px 16px;font-size:16px;display:flex;gap:12px;align-items:center}
+.opts button .dot{flex:none;width:22px;height:22px;border-radius:50%;border:2px solid var(--mute)}
+.opts button.on{background:var(--ink);color:var(--bg);font-weight:700}
+.opts button.on .dot{border-color:var(--bg);background:var(--bg)}
+.opts button.unk{background:transparent;border:1.5px dashed var(--line);font-size:14px}
+.nav{display:flex;justify-content:space-between;gap:10px;margin-top:16px}
+</style>
+<section id="quiz" class="hide">
+  <div class="top"><span id="qsec"></span><span id="qnum"></span></div>
+  <div class="bar"><i id="qbar"></i></div>
+  <div class="qc">
+    <span class="tag" id="qtag"></span>
+    <p class="qt" id="qtext"></p>
+    <p class="hint" id="qhint"></p>
+    <div class="opts" id="qopts"></div>
+  </div>
+  <div class="nav"><button class="ghost" id="qprev">← 前へ</button><button class="ghost" id="qnext">次へ →</button></div>
+</section>
+
+<style>
+#res h2{font-size:clamp(28px,6vw,40px)}
+.gauges{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:14px;margin:16px 0}
+.g{background:var(--card);border-radius:20px;padding:20px}
+.g .lab{font-weight:700;font-size:17px}
+.g .pct{font-size:clamp(56px,13vw,80px);font-weight:900;line-height:1}
+.g .pct small{font-size:.35em}
+.g .band{font-weight:700;margin:4px 0 12px}
+.scale{position:relative;height:14px;border-radius:8px;background:linear-gradient(90deg,var(--soft) 0 25%,color-mix(in srgb,var(--c) 30%,var(--soft)) 25% 55%,color-mix(in srgb,var(--c) 60%,var(--soft)) 55% 80%,var(--c) 80%)}
+.scale i{position:absolute;top:-6px;width:4px;height:26px;background:var(--ink);border-radius:2px;transform:translateX(-2px)}
+.ticks{display:flex;justify-content:space-between;font-size:12px;color:var(--mute);margin-top:6px}
+.g p{font-size:15px;margin:12px 0 0}
+.sec{background:var(--card);border-radius:20px;padding:20px;margin:0 0 14px}
+.sec h3{font-size:20px}
+.row{display:grid;grid-template-columns:minmax(0,11em) minmax(0,1fr) 3em;gap:10px;align-items:center;margin:8px 0;font-size:15px}
+.row .tr{height:12px;background:var(--soft);border-radius:6px;overflow:hidden}
+.row .tr i{display:block;height:100%}
+.row b{text-align:right}
+@media(max-width:520px){.row{grid-template-columns:minmax(0,1fr) 3em}.row .tr{grid-column:1/-1;order:3}}
+.sec ul{padding-left:1.2em;margin:0}.sec li{margin:6px 0}
+.pill{font-size:12px;padding:1px 8px;border-radius:10px;color:#fff;margin-right:6px;white-space:nowrap}
+.acts{display:flex;flex-wrap:wrap;gap:10px;margin:18px 0}
+</style>
+<section id="res" class="hide">
+  <h2>チェック結果</h2>
+  <p class="small" id="rprof"></p>
+  <div class="gauges" id="gauges"></div>
+  <div class="sec"><h3>領域別スコア</h3><p class="small">各領域の回答の平均（0%＝全くない、100%＝ほぼいつも）</p><div id="doms"></div></div>
+  <div class="sec"><h3>特に強くあてはまった項目</h3><ul id="tops"></ul></div>
+  <div class="sec"><h3>結果を読むときの注意</h3><ul id="notes"></ul></div>
+  <div class="sec"><h3>次の一歩</h3><ul id="next"></ul></div>
+  <div class="acts"><button class="btn" id="copy">結果をコピー</button><button class="ghost" id="edit">回答を見直す</button><button class="ghost" id="restart">最初からやり直す</button></div>
+  <p class="small" id="copied"></p>
+  <div class="warn">この結果は診断ではありません。スコアは回答の傾向を数値化した目安で、医学的な検査（面接、発達歴の聴取、心理検査など）の代わりにはなりません。</div>
+</section>
+
+</div>
+<script>
+{
+const S=['全くない','まれに','ときどき','よくある','ほぼいつも'];
+const D={
+ soc:{n:'社会的コミュニケーション',t:'asd'},rrb:{n:'こだわり・反復行動',t:'asd'},sen:{n:'感覚の過敏・鈍麻',t:'asd'},cam:{n:'カモフラージュ（擬態）',t:'asd'},
+ ina:{n:'不注意',t:'adhd'},hyp:{n:'多動性・衝動性',t:'adhd'},emo:{n:'感情調整・実行機能',t:'adhd'}};
+const Q=[
+['soc','相手の表情や声のトーンから気持ちを読み取るのが難しい','相手の表情から気持ちを読み取るのが苦手なようだ'],
+['soc','雑談（目的のない会話）が苦痛、または何を話せばいいかわからない','友だちのおしゃべりや遊びの輪に入るのが苦手'],
+['soc','冗談・皮肉・たとえ話を文字どおりに受け取ってしまう','冗談やたとえ話を本気にしてしまう'],
+['soc','自分の興味のある話題を一方的に話しすぎると言われる','好きな話題を、相手の反応に関係なく話し続ける'],
+['soc','「空気を読む」ことが苦手だと感じる、または指摘される','場の雰囲気に合わない言動をしてしまう'],
+['soc','視線を合わせるのが不自然、または意識しないとできない','話すときに目が合いにくい'],
+['soc','暗黙のルールは、誰かに説明されないとわからない','集団の暗黙のルールがわからず戸惑う'],
+['soc','友人関係を作ったり保ったりするのが難しい','同年代の友だちを作るのが難しい'],
+['soc','「適当に」「いい感じに」など曖昧な指示で困る','「ちょっと待って」など曖昧な言葉で混乱する'],
+['soc','相手の立場に立って考えるのに、時間や意識的な努力が必要','ごっこ遊びや、相手の気持ちを想像する遊びが少ない'],
+['soc','うなずき・身振りなどの非言語表現が少ない、またはぎこちないと言われる','指さしや身振りで気持ちを伝えることが少ない'],
+['soc','電話や大人数での会話が、特に疲れる','大人数の場では一人で過ごすことを好む'],
+['rrb','予定の急な変更に強い不安やいら立ちを感じる','予定が変わると、かんしゃくや強い不安が出る'],
+['rrb','決まった手順やルーティンを崩されたくない','決まった順番・やり方に強くこだわる'],
+['rrb','特定のテーマに非常に強く深い興味を持ち、長時間没頭する','特定のもの（電車、図鑑、数字、マークなど）に強い興味を持ち没頭する'],
+['rrb','同じ食べ物・服・道順を好んで繰り返す','同じ服・同じ道・同じ食べ物にこだわる'],
+['rrb','体を揺らす、指を動かすなど、落ち着くための繰り返し動作がある','手をひらひら、ぴょんぴょん跳ぶ、くるくる回るなどの動きを繰り返す'],
+['rrb','全体像よりも細部に目が行き、細かな点が気になる','物を一列に並べる、細かな部分をじっと見続ける'],
+['rrb','物事が「きちんと」していないと強く気になる','物の位置が変わるとすぐ気づき、元に戻そうとする'],
+['rrb','同じ言葉・フレーズ・映像を、繰り返し口にしたり再生したりする','聞いた言葉やCMのセリフをそのまま繰り返す（オウム返し）'],
+['sen','特定の音（掃除機、ざわめき、咀嚼音など）が耐えがたいほど不快','特定の音を極端に嫌がり、耳をふさぐ'],
+['sen','服のタグや素材の肌触りが気になって仕方がない','服のタグや特定の素材を強く嫌がる'],
+['sen','光のまぶしさやにおいに過敏','まぶしさやにおいに敏感'],
+['sen','痛み・暑さ寒さ・空腹に気づきにくい','けがをしても痛がらない、暑さ寒さに気づきにくい'],
+['sen','人混みや騒がしい場所で、極端に疲れる・パニックになる','人混みや騒がしい場所でパニックになる'],
+['sen','食感や見た目のせいで食べられないものが多い','偏食が強い（食感・見た目で拒否する）'],
+['cam','人前では「普通」に見えるよう、表情や話し方を意識的に演じている','園や学校では頑張っているが、家に帰るとぐったりする・荒れる'],
+['cam','人付き合いのあと、一人で回復する時間がかなり必要','外出や集団活動のあと、ひとりになりたがる'],
+['cam','会話の受け答えを、他人やドラマを観察して「覚えて」きた','周りの子のまねをして合わせているように見える'],
+['cam','本当の自分を出すと浮いてしまうと感じている','「自分はほかの子と違う」と話すことがある'],
+['ina','細かいところで、うっかりミスをする','遊びや作業で不注意なミスが多い'],
+['ina','興味のない作業に集中し続けるのが難しい','興味のない課題や遊びに集中が続かない'],
+['ina','直接話しかけられても、上の空になることがある','話しかけても聞いていないように見える'],
+['ina','作業を最後までやり遂げられず、途中で別のことを始める','課題や遊びを最後までやらずに次へ移る'],
+['ina','物事を順序立てて計画・整理するのが苦手','持ち物や課題の整理が苦手'],
+['ina','頭を使う面倒な作業を先延ばしにする','頭を使う課題や片付けを嫌がる・後回しにする'],
+['ina','鍵・スマホ・財布などをよくなくす','鉛筆、プリント、おもちゃなど持ち物をよくなくす'],
+['ina','周りの音や自分の考えごとで、簡単に気が散る','周りの物音ですぐ気が散る'],
+['ina','約束・締め切り・支払いを忘れる','持ち物や提出物、約束を忘れる'],
+['ina','頭の中が常に忙しく、考えが次々に湧いて止まらない','ぼーっと空想にふけっていることが多い'],
+['ina','時間の感覚がずれやすく、遅刻が多い','朝の支度や活動の切り替えにとても時間がかかる'],
+['ina','長い文章を読んでも、内容が頭に入ってこない','絵本や長い説明を最後まで聞いていられない'],
+['hyp','座っているとき、手足をそわそわ動かす','座っていても手足をもじもじ動かす'],
+['hyp','長く座っていなければならない場面で、席を立ちたくなる','食事中や集団活動中に席を離れる'],
+['hyp','内面的に落ち着かず、じっとしていられない感覚がある','不適切な場面で走り回ったり、高い所に登ったりする'],
+['hyp','静かに余暇を過ごすのが苦手','静かに遊ぶことが難しい'],
+['hyp','しゃべりすぎてしまう','しゃべりすぎる'],
+['hyp','相手の話が終わる前に話し始めてしまう','質問が終わる前に答えてしまう'],
+['hyp','順番待ちや行列が苦痛','順番を待つのが苦手'],
+['hyp','他人の会話や作業に割り込んでしまう','人の遊びや会話に割り込む'],
+['hyp','後先を考えず、衝動的に買い物・発言・決断をする','危険を考えずに飛び出す・行動する'],
+['hyp','常に何かしていないと落ち着かない（エンジンで動かされているよう）','エンジンで動かされているように、常に動き回っている'],
+['emo','感情の起伏が激しく、イライラが急に爆発する','怒りやかんしゃくが急に爆発する'],
+['emo','拒絶や批判に、過剰なほど傷つく','注意されると極端に落ち込む・怒る'],
+['emo','好きなことには時間を忘れて没頭（過集中）し、切り替えられない','ゲームや好きなことに没頭すると切り替えられない'],
+['emo','複数の作業を同時に進めると混乱する','一度に複数の指示を出されると混乱する'],
+['emo','退屈に耐えられず、刺激を求める','退屈するとすぐ別の刺激を探す']
+];
+const B=[
+ {id:'onset',t:'これらの特徴は、子どもの頃（12歳より前）からありましたか？',k:'これらの特徴は、いつ頃から見られますか？',o:[['明らかにあった',1],['たぶんあった',.5],['最近になってから',-1],['わからない',0]],ko:[['3歳より前から',1],['就学前から',.7],['小学校に入ってから',.3],['わからない',0]]},
+ {id:'dev',t:'幼少期に、言葉の遅れや発達について指摘されたことがありますか？',o:[['ある',1],['ない',0],['わからない',0]]},
+ {id:'set',t:'困りごとが出るのは、いくつの場面ですか？（家庭・学校や職場・友人関係・外出先など）',o:[['ほとんど出ない',0],['1つの場面だけ',1],['2つの場面',2],['3つ以上の場面',3]]},
+ {id:'imp',t:'これらの特徴によって、生活にどの程度支障がありますか？',o:[['ほとんどない',0],['少しある',1],['かなりある',2],['非常に大きい',3]]},
+ {id:'fam',t:'血のつながった家族に、ASDやADHDと診断された人はいますか？',o:[['ASDの人がいる','a'],['ADHDの人がいる','d'],['両方いる','b'],['いない・わからない','n']]},
+ {id:'conf',multi:1,t:'現在あてはまるものをすべて選んでください（似た症状を起こしうる要因です）',o:[['慢性的な睡眠不足・睡眠の病気','sleep'],['強い不安やストレスが続いている','anx'],['気分の落ち込みが続いている','dep'],['つらい出来事（トラウマ）の影響','tr'],['聴こえ・見え方の問題','hear'],['甲状腺など体の病気','body'],['アルコール・薬物の影響','sub'],['最近になって物忘れが増えた','mem'],['あてはまるものはない','none']]}
+];
+const AGE=[['pre','幼児（3〜5歳）'],['sch','小学生（6〜12歳）'],['teen','中高生（13〜17歳）'],['adult','成人（18〜64歳）'],['old','高齢者（65歳〜）']];
+const SEX=[['m','男性'],['f','女性'],['x','その他・答えない']];
+const WHO=[['self','本人'],['other','保護者・家族など']];
+const KEY='asdadhd-v1';
+let st={age:null,sex:null,who:null,i:0,a:{},b:{}};
+const $=id=>document.getElementById(id);
+const kid=()=>st.age==='pre'||st.age==='sch';
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(st))}catch(e){}};
+try{const s=JSON.parse(localStorage.getItem(KEY));if(s&&s.age){st=s;$('resume').classList.remove('hide')}}catch(e){}
+
+function steps(){
+ const qs=Q.map((q,i)=>({k:'q',i})).filter(s=>!(st.age==='pre'&&Q[s.i][0]==='cam'));
+ const bs=B.filter(b=>!(b.id==='mem'&&st.age!=='old')).map(b=>({k:'b',id:b.id}));
+ return qs.concat(bs);
+}
+function view(v){for(const s of ['start','prof','quiz','res'])$(s).classList.toggle('hide',s!==v);scrollTo(0,0)}
+
+function chips(el,list,key){
+ $(el).innerHTML=list.map(([v,l])=>`<button data-v="${v}" aria-pressed="${st[key]===v}">${l}</button>`).join('');
+}
+function renderProf(){
+ if(st.age==='pre')st.who='other';
+ chips('c-age',AGE,'age');chips('c-sex',SEX,'sex');chips('c-who',WHO,'who');
+ const sb=$('c-who').querySelector('[data-v=self]');sb.disabled=st.age==='pre';
+ $('whonote').textContent=st.age==='pre'?'幼児は保護者などの回答になります。':st.age==='sch'?'小学生は保護者の回答を推奨します。本人が答える場合は大人と一緒に。':'本人以外が答える場合は、日頃の様子を思い浮かべて答えてください。';
+ $('pgo').disabled=!(st.age&&st.sex&&st.who);
+}
+for(const [id,key] of [['c-age','age'],['c-sex','sex'],['c-who','who']])$(id).addEventListener('click',e=>{const b=e.target.closest('button');if(!b||b.disabled)return;st[key]=b.dataset.v;renderProf()});
+
+function renderQ(){
+ const ss=steps();if(st.i>=ss.length){showRes();return}
+ const s=ss[st.i];
+ $('qnum').textContent=`${st.i+1} / ${ss.length}`;$('qbar').style.width=(st.i/ss.length*100)+'%';
+ const other=st.who==='other';
+ let opts='';
+ if(s.k==='q'){
+  const q=Q[s.i],d=D[q[0]];
+  $('qsec').textContent=d.t==='asd'?'ASD関連の質問':'ADHD関連の質問';
+  const t=$('qtag');t.textContent=d.n;t.style.background=`var(--${d.t})`;
+  $('qtext').textContent=kid()?q[2]:q[1];
+  $('qhint').textContent=(other?'対象の方の':'あなたの')+'ここ6か月ほどの様子に、どのくらいあてはまりますか？';
+  const cur=st.a[s.i];
+  opts=S.map((l,v)=>`<button data-v="${v}" class="${cur===v?'on':''}"><span class="dot"></span>${l}</button>`).join('')+`<button data-v="u" class="unk ${cur===null?'on':''}"><span class="dot"></span>わからない・判断できない</button>`;
+ }else{
+  const b=B.find(x=>x.id===s.id);
+  $('qsec').textContent='背景情報';
+  const t=$('qtag');t.textContent=b.multi?'複数選択可':'背景';t.style.background='var(--mute)';
+  $('qtext').textContent=kid()&&b.k?b.k:b.t;
+  $('qhint').textContent=b.multi?'選び終えたら「次へ」を押してください。':'結果の補正に使います。';
+  const o=kid()&&b.ko?b.ko:b.o,cur=st.b[b.id];
+  opts=o.map(([l,v],j)=>{const on=b.multi?(cur||[]).includes(v):cur===v;return `<button data-j="${j}" class="${on?'on':''}"><span class="dot"></span>${l}</button>`}).join('');
+ }
+ $('qopts').innerHTML=opts;
+ $('qprev').disabled=false;
+ const answered=s.k==='q'?st.a.hasOwnProperty(s.i):st.b.hasOwnProperty(s.id);
+ $('qnext').textContent=st.i===ss.length-1?'結果を見る →':'次へ →';
+ $('qnext').disabled=!answered;
+ save();
+}
+$('qopts').addEventListener('click',e=>{
+ const btn=e.target.closest('button');if(!btn)return;
+ const s=steps()[st.i];
+ if(s.k==='q'){st.a[s.i]=btn.dataset.v==='u'?null:+btn.dataset.v;st.i++;renderQ();return}
+ const b=B.find(x=>x.id===s.id),o=kid()&&b.ko?b.ko:b.o,v=o[+btn.dataset.j][1];
+ if(b.multi){let c=st.b[b.id]||[];if(v==='none')c=c.includes('none')?[]:['none'];else{c=c.filter(x=>x!=='none');c=c.includes(v)?c.filter(x=>x!==v):c.concat(v)}st.b[b.id]=c;renderQ()}
+ else{st.b[b.id]=v;st.i++;renderQ()}
+});
+$('qprev').addEventListener('click',()=>{if(st.i===0){view('prof');renderProf();return}st.i--;renderQ()});
+$('qnext').addEventListener('click',()=>{st.i++;renderQ()});
+
+function domScore(d){
+ const v=Q.map((q,i)=>q[0]===d?st.a[i]:undefined).filter(x=>typeof x==='number');
+ return v.length?v.reduce((a,b)=>a+b,0)/v.length/4:null;
+}
+function comp(ws,ds){let s=0,w=0;for(const k in ws)if(ds[k]!=null){s+=ds[k]*ws[k];w+=ws[k]}return w?s/w:0}
+const sig=z=>1/(1+Math.exp(-z));
+function band(p){return p<25?['低い','回答パターンからは、この特性の傾向はあまり見られません。']:p<55?['中程度','いくつかの特徴が見られます。特性の「グラデーション」の中間域で、環境や時期によって困りごとが変わることがあります。']:p<80?['高い','特性に一致する回答が多く見られます。生活上の困りごとがあれば、専門機関での相談をおすすめします。']:['非常に高い','特性の典型像に強く一致する回答パターンです。専門機関での評価を受けることを強くおすすめします。']}
+
+function calc(){
+ const ds={};for(const d in D)ds[d]=domScore(d);
+ const fem=st.sex==='f',x=st.sex==='x',adultish=!kid();
+ const asdW=fem?{soc:.35,rrb:.22,sen:.16,cam:.27}:x?{soc:.37,rrb:.26,sen:.15,cam:.22}:{soc:.4,rrb:.3,sen:.15,cam:.15};
+ const adhdW=adultish?{ina:.48,hyp:.24,emo:.28}:{ina:.42,hyp:.4,emo:.18};
+ const xa=comp(asdW,ds),xd=comp(adhdW,ds);
+ let za=10*(xa-(fem?.46:.48)),zd=10*(xd-(st.age==='pre'?.56:fem?.48:.5));
+ const b=st.b,c=b.conf||[];
+ const on=b.onset??0;za+=on>0?on*.4:on<0?-.7:0;zd+=on>0?on*.5:on<0?-1.2:0;
+ if(b.dev===1)za+=.5;
+ const set=b.set??1;za+=[-.5,0,.3,.4][set];zd+=[-.7,-.2,.4,.5][set];
+ const imp=b.imp??1;za+=[-.8,0,.4,.6][imp];zd+=[-.8,0,.4,.6][imp];
+ if(b.fam==='a'||b.fam==='b')za+=.5;if(b.fam==='d'||b.fam==='b')zd+=.5;
+ const pa={anx:.2,dep:.15,tr:.25,hear:.3,sub:.1},pd={sleep:.4,anx:.25,dep:.3,tr:.25,hear:.2,body:.2,sub:.3,mem:.6};
+ let ca=0,cd=0;for(const k of c){ca+=pa[k]||0;cd+=pd[k]||0}
+ za-=Math.min(ca,.6);zd-=Math.min(cd,1);
+ const unk=Object.values(st.a).filter(v=>v===null).length;
+ const cl=p=>Math.round(Math.min(99,Math.max(1,p*100)));
+ return {ds,pa:cl(sig(za)),pd:cl(sig(zd)),unk,c};
+}
+
+function showRes(){
+ view('res');save();
+ const r=calc();
+ const lab=(l,v)=>l.find(a=>a[0]===v)[1];
+ $('rprof').textContent=`${lab(AGE,st.age)}・${lab(SEX,st.sex)}・回答者：${lab(WHO,st.who)}　（未回答・わからない：${r.unk}問）`;
+ $('gauges').innerHTML=[['asd','ASD（自閉スペクトラム症）傾向',r.pa],['adhd','ADHD（注意欠如・多動症）傾向',r.pd]].map(([k,l,p])=>{const[bn,tx]=band(p);return `<div class="g" style="--c:var(--${k})"><div class="lab">${l}</div><div class="pct" style="color:var(--${k})">${p}<small>%</small></div><div class="band">傾向：${bn}</div><div class="scale"><i style="left:${p}%"></i></div><div class="ticks"><span>0</span><span>25</span><span>55</span><span>80</span><span>100</span></div><p>${tx}</p></div>`}).join('');
+ $('doms').innerHTML=Object.entries(D).filter(([k])=>r.ds[k]!=null).map(([k,d])=>{const v=Math.round(r.ds[k]*100);return `<div class="row"><span>${d.n}</span><div class="tr"><i style="width:${v}%;background:var(--${d.t})"></i></div><b>${v}%</b></div>`}).join('');
+ const tops=Object.entries(st.a).filter(([,v])=>v>=3).map(([i,v])=>({i:+i,v})).sort((a,b)=>b.v-a.v).slice(0,8);
+ $('tops').innerHTML=tops.length?tops.map(({i,v})=>{const q=Q[i],d=D[q[0]];return `<li><span class="pill" style="background:var(--${d.t})">${d.t.toUpperCase()}</span>${kid()?q[2]:q[1]}（${S[v]}）</li>`}).join(''):'<li>「よくある」以上の項目はありませんでした。</li>';
+ const n=[];
+ if(r.pa>=55&&r.pd>=55)n.push('ASDとADHDの両方が高めです。2つの特性は併存することが珍しくなく、どちらの特性による困りごとかを専門家と整理すると対策が立てやすくなります。');
+ if(st.sex==='f')n.push('女性は周囲に合わせる「カモフラージュ」で特性が見えにくく、診断が遅れやすいことが知られています。このチェッカーでは女性の場合、擬態の項目の比重を高めています。ADHDも多動より不注意が目立つ型が多いとされます。');
+ if(st.sex==='x')n.push('性別を選ばなかった場合は、男女の中間的な重み付けで計算しています。');
+ if(st.age==='pre')n.push('幼児期は発達の個人差が大きく、活発さや衝動性は年齢相応のこともあります。そのため多動の基準を高めに設定しています。気になる点は乳幼児健診や保健センターで相談できます。');
+ if(st.age==='sch'||st.age==='teen')n.push('学校の環境（クラス替え、進学など）で困りごとの出方が変わります。家庭と学校の両方の様子を合わせて見ることが大切です。');
+ if(st.age==='old')n.push('高齢期は、加齢や認知機能の変化による物忘れ・注意力低下と区別する必要があります。特徴が子どもの頃から続いているかどうかが大きな手がかりです。');
+ if(st.b.onset===-1)n.push('特徴が「最近になってから」の場合、発達特性よりも、ストレス・睡眠・気分の変化・体の病気などの影響が考えられるため、スコアを低めに補正しています。');
+ if(r.c.length&&!r.c.includes('none'))n.push('睡眠不足、不安、うつ状態、トラウマ、体の病気などは、集中力の低下や対人面の困難など似た症状を起こします。選んだ要因に応じてスコアを低めに補正していますが、まずはそちらのケアを優先することも大切です。');
+ if(r.unk>8)n.push('「わからない」が多いため、結果の信頼性は低めです。');
+ if(st.who==='other')n.push('本人以外の回答は、内面の感覚（疲れ、不安、感覚の不快さ）が反映されにくい点に注意してください。');
+ n.push('スコアは自己記入式の質問への回答傾向を数値化したもので、実際の診断には医師による面接・発達歴の確認・心理検査などが必要です。');
+ $('notes').innerHTML=n.map(t=>`<li>${t}</li>`).join('');
+ const nx=kid()?['市区町村の保健センター・子育て支援窓口（乳幼児健診の相談も可）','園や学校の先生、スクールカウンセラーに、園・学校での様子を聞いてみる','小児科、または児童精神科・発達外来（予約が数か月待ちのこともあるので早めに）','各都道府県の発達障害者支援センター']:['各都道府県・政令市の発達障害者支援センター（無料で相談可）','精神科・心療内科の「発達外来」や成人の発達障害を診る医療機関','可能なら、子どもの頃の通知表・母子手帳など発達歴がわかる資料を用意しておく','困りごと別の工夫（タスク管理、刺激を減らす環境づくり、休息の確保）は診断前から試せます'];
+ $('next').innerHTML=nx.map(t=>`<li>${t}</li>`).join('');
+ $('copied').textContent='';
+}
+$('copy').addEventListener('click',async()=>{
+ const r=calc();
+ const txt=`【ASD・ADHD傾向チェック結果】\n${$('rprof').textContent}\nASD傾向：${r.pa}%（${band(r.pa)[0]}）\nADHD傾向：${r.pd}%（${band(r.pd)[0]}）\n`+Object.entries(D).filter(([k])=>r.ds[k]!=null).map(([k,d])=>`・${d.n}：${Math.round(r.ds[k]*100)}%`).join('\n')+'\n※セルフチェックの目安で、診断ではありません。';
+ try{await navigator.clipboard.writeText(txt);$('copied').textContent='コピーしました。'}catch(e){$('copied').textContent='コピーできませんでした。'}
+});
+$('go').addEventListener('click',()=>{st={age:null,sex:null,who:null,i:0,a:{},b:{}};view('prof');renderProf()});
+$('resume').addEventListener('click',()=>{view('quiz');renderQ()});
+$('pback').addEventListener('click',()=>view('start'));
+$('pgo').addEventListener('click',()=>{st.i=0;view('quiz');renderQ()});
+$('edit').addEventListener('click',()=>{st.i=0;view('quiz');renderQ()});
+$('restart').addEventListener('click',()=>{try{localStorage.removeItem(KEY)}catch(e){}st={age:null,sex:null,who:null,i:0,a:{},b:{}};$('resume').classList.add('hide');view('start')});
+}
+</script>
+</body>
+</html>

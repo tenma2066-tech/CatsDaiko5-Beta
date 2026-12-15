@@ -7,13 +7,15 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// ゲームとは別の単独ページ（/adhd・/bench）。オフライン用の一覧には入れない（sw.js もさわらない）
+const SEPARATE = new Set(['adhd', 'bench']);
 const EXT = /\.(js|mjs|css|html|svg|png|webmanifest|json|woff2)$/;
 
 export function listFiles() {
   const out = [];
   const walk = (d) => {
     for (const e of fs.readdirSync(d, { withFileTypes: true })) {
-      if (e.name.startsWith('.') || e.name === 'test' || e.name === 'node_modules') continue;
+      if (e.name.startsWith('.') || e.name === 'test' || e.name === 'node_modules' || (d === WEB && SEPARATE.has(e.name))) continue;
       const p = path.join(d, e.name);
       if (e.isDirectory()) walk(p);
       else if (EXT.test(e.name) && e.name !== 'sw.js') out.push(path.relative(WEB, p).split(path.sep).join('/'));

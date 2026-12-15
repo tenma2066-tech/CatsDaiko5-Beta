@@ -43,6 +43,8 @@ self.addEventListener('fetch', (e) => {
   const base = new URL('./', self.location).pathname;
   const rel = url.pathname.startsWith(base) ? url.pathname.slice(base.length) : url.pathname;
   if (rel.startsWith('api/') || rel === 'ws' || rel === 'sw.js') return;
+  // ゲームとは別の単独ページ（/adhd・/bench）は ふつうにネットから（キャッシュの index.html を上書きしない）
+  if (/^(adhd|bench)(\/|$)/.test(rel)) return;
 
   // 手元（版が 'dev' のまま）は つねに ネット優先（なおしたファイルが すぐ見えるように）
   if (isPage(req, url) || VERSION === 'dev') {

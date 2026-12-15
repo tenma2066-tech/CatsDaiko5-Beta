@@ -361,7 +361,7 @@ if [ -f "$TYPING_WEB/index.html" ]; then
   # オフライン用の Service Worker（sw.js）に、配るファイルの一覧と版（中身のハッシュ）を書き込む。
   # 版が変わると、端末は新しいファイルをまとめて取り直す（古い JS と新しい JS が混ざらない）。
   if [ -f "$APP_DIR/typing-www/sw.js" ]; then
-    TYPING_FILES="$(cd "$APP_DIR/typing-www" && find . -type f ! -name sw.js \( -name '*.js' -o -name '*.mjs' -o -name '*.css' -o -name '*.html' -o -name '*.svg' -o -name '*.png' -o -name '*.webmanifest' -o -name '*.json' -o -name '*.woff2' \) | sed 's#^\./##' | LC_ALL=C sort | awk 'BEGIN { printf "[\"./\"" } { printf ",\"%s\"", $0 } END { printf "]" }')"
+    TYPING_FILES="$(cd "$APP_DIR/typing-www" && find . -type f ! -name sw.js ! -path './adhd/*' ! -path './bench/*' \( -name '*.js' -o -name '*.mjs' -o -name '*.css' -o -name '*.html' -o -name '*.svg' -o -name '*.png' -o -name '*.webmanifest' -o -name '*.json' -o -name '*.woff2' \) | sed 's#^\./##' | LC_ALL=C sort | awk 'BEGIN { printf "[\"./\"" } { printf ",\"%s\"", $0 } END { printf "]" }')"
     TYPING_VER="$(cd "$APP_DIR/typing-www" && find . -type f ! -name sw.js | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-12)"
     sed -i "s#/\*FILES\*/.*/\*END\*/#/*FILES*/$TYPING_FILES/*END*/#; s#^const VERSION = '[^']*';#const VERSION = '$TYPING_VER';#" "$APP_DIR/typing-www/sw.js"
     echo "typing: sw.js version $TYPING_VER"
@@ -387,9 +387,19 @@ $TYPING_HOST {
 		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()"
 		Cross-Origin-Opener-Policy "same-origin"
 		Cross-Origin-Resource-Policy "same-origin"
-		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' wss://$TYPING_HOST; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 		-Server
 	}
+	# ゲームとは別の単独ページ（typinggame/web/adhd・bench）。中に書いたスクリプトと Google Fonts を使うので CSP を分ける
+	@tools path /adhd /adhd/* /bench /bench/*
+	@game not path /adhd /adhd/* /bench /bench/*
+	header @game Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' wss://$TYPING_HOST; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+	header @tools {
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' blob: data:; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+		Cache-Control "no-cache"
+	}
+	# ベンチマークは SharedArrayBuffer（マルチスレッド計測）のためにクロスオリジン分離する
+	@bench path /bench /bench/*
+	header @bench Cross-Origin-Embedder-Policy "credentialless"
 $TYPING_API_ROUTE
 	handle {
 		root * /srv/typing

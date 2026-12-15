@@ -1,0 +1,643 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ブラウザ総合ベンチマーク</title>
+<meta name="claude:search" content="ブラウザだけで端末の性能を計測する総合ベンチマーク。AnTuTuのようにCPU（シングル・マルチコア、WebAssembly）、GPU（WebGL2・WebGPU）、メモリ・ストレージ、UXを順に計測し、共通の基準値に対する総合スコアを出す。取得できる限りの端末情報（GPU名、コア数、画面、コーデック対応など）も一覧表示し、結果の履歴とJSONコピーができる。鋼色のパネルに赤いアクセントの計器盤風デザイン。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700&family=Inter:wght@400;500;600&family=Noto+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0f1113);--panel:light-dark(#d5dbe0,#16191c);--ink:light-dark(#0b0c0d,#eef1f3);--mute:light-dark(#4a5258,#9aa3aa);--line:light-dark(#b3bcc3,#2c3237);--card:light-dark(#eef1f3,#1b1f23);--red:#e8251a;--track:light-dark(#bfc7cd,#262b30)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,"Noto Sans JP",system-ui,sans-serif;overflow-x:clip}
+h1,h2,.num{font-family:"Inter Tight",Inter,"Noto Sans JP",sans-serif;font-weight:700;line-height:1.05}
+h2{font-size:clamp(24px,4vw,32px);margin:0 0 6px}
+.wrap{max-width:1240px;margin:0 auto;padding:0 clamp(16px,3vw,32px)}
+section{padding:40px 0;border-top:1px solid var(--line)}
+.lead{color:var(--mute);margin:0 0 20px;max-width:70ch}
+button,select{font:inherit;font-size:16px;min-height:44px;border-radius:6px;padding:0 18px;border:1px solid var(--ink);background:var(--ink);color:var(--bg);cursor:pointer}
+button.ghost,select{background:transparent;color:var(--ink)}
+button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+pre,.scroll{overflow-x:auto}code{overflow-wrap:anywhere}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.hero{background:var(--panel);padding:28px 0 32px}
+.hero .top{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
+.hero h1{font-size:clamp(30px,5vw,48px);margin:0}
+.ver{font-size:14px;color:var(--mute)}
+.grid{display:grid;grid-template-columns:minmax(0,4fr) minmax(0,6fr);gap:clamp(20px,4vw,48px);margin-top:24px}
+@media(max-width:820px){.grid{grid-template-columns:minmax(0,1fr)}}
+.readout{background:var(--ink);color:var(--bg);border-radius:10px;padding:24px;display:flex;flex-direction:column;gap:10px}
+.readout .lbl{font-size:14px;opacity:.75}
+.big{font-size:clamp(56px,9vw,96px);color:var(--red);letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.readout .sub{font-size:15px;opacity:.85}
+.ctl{display:flex;gap:10px;flex-wrap:wrap;margin-top:6px}
+.readout button{background:var(--red);border-color:var(--red);color:#fff;font-weight:600}
+.readout button.ghost,.readout select{background:transparent;border-color:color-mix(in srgb,var(--bg) 55%,transparent);color:var(--bg)}
+.readout select option{color:#000}
+.prog{height:6px;background:color-mix(in srgb,var(--bg) 18%,transparent);border-radius:3px;overflow:hidden;margin-top:6px}
+#bar{height:100%;width:0;background:var(--red);transition:width .25s}
+.stat{font-size:14px;opacity:.85;min-height:1.5em}
+.strips{display:flex;flex-direction:column;gap:14px;justify-content:center}
+.strip{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;align-items:end;padding-bottom:12px;border-bottom:1px solid var(--line)}
+.strip .n{font-weight:600;font-size:17px}
+.strip .s{font-family:"Inter Tight",sans-serif;font-weight:700;font-size:clamp(26px,4vw,36px);font-variant-numeric:tabular-nums;text-align:end}
+.strip .t{grid-column:1/-1;height:10px;background:var(--track);border-radius:5px;overflow:hidden}
+.strip .t i{display:block;height:100%;width:0;background:var(--ink);transition:width .5s}
+.strip .r{grid-column:1/-1;font-size:13px;color:var(--mute)}
+.warn{font-size:14px;color:var(--mute);margin:18px 0 0}
+</style>
+<header class="hero">
+ <div class="wrap">
+  <div class="top"><h1>ブラウザ総合ベンチマーク</h1><span class="ver">スコア体系 WBX 1.2 · 基準機 = 100,000点</span></div>
+  <div class="grid">
+   <div class="readout">
+    <div class="lbl">総合スコア</div>
+    <div class="big num" id="total">—</div>
+    <div class="sub" id="dev">端末情報を取得中…</div>
+    <div class="ctl">
+     <select id="mode" aria-label="計測モード"><option value="std">標準（約1分）</option><option value="pre">精密（約2〜3分）</option></select>
+     <button id="run">計測開始</button>
+     <button id="sus" class="ghost">持続性能テスト</button>
+    </div>
+    <div class="prog"><div id="bar"></div></div>
+    <div class="stat" id="stat">準備完了。計測中はこのタブを前面に表示したままにしてください。</div>
+   </div>
+   <div class="strips" id="strips"></div>
+  </div>
+  <p class="warn">精度を上げるには：充電器につなぐ、他のアプリとタブを閉じる、端末が冷えた状態で始める、省電力モードを切る。同じ端末でも数%は上下します。</p>
+ </div>
+</header>
+
+<style>
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td{text-align:start;padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:13px;color:var(--mute);font-weight:500}
+td.v,th.v,td.sc,th.sc{text-align:end;white-space:nowrap}
+td.sc{font-family:"Inter Tight",sans-serif;font-weight:700;font-size:18px}
+tr.cat td{background:var(--card);font-weight:700;font-size:15px;border-bottom:0}
+.err{color:var(--red);font-size:13px;display:block}
+.note{color:var(--mute);font-size:13px;display:block}
+.cvb{font-size:13px;color:var(--mute)}
+.mbar{height:4px;background:var(--track);border-radius:2px;margin-top:6px;overflow:hidden}
+.mbar i{display:block;height:100%;background:var(--red)}
+@media(max-width:600px){table{font-size:14px}th,td{padding:8px 4px}.hide-s{display:none}}
+</style>
+<section id="results">
+ <div class="wrap">
+  <h2>詳細結果</h2>
+  <p class="lead">基準比は「基準機の何倍速いか」です。部門スコアは部門内の基準比を配点で重み付けした幾何平均 × 部門の満点で、全項目が2倍なら部門も2倍になります。1項目だけ極端に速い・遅い場合に総合を振り回さない方式です。非対応・失敗した項目は基準の1/10として扱います。値は中央値、ばらつきは繰り返し計測の変動係数です。下のバーは基準比4倍で満杯です。</p>
+  <div class="scroll"><table id="tbl"><thead><tr><th>テスト</th><th class="v">計測値</th><th class="v hide-s">ばらつき</th><th class="sc">基準比</th></tr></thead><tbody id="tbody"></tbody></table></div>
+ </div>
+</section>
+
+<style>
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:32px}
+@media(max-width:820px){.two{grid-template-columns:minmax(0,1fr)}}
+.lrow{display:grid;grid-template-columns:5.5em minmax(0,1fr) 6em;gap:10px;align-items:center;padding:6px 0;font-variant-numeric:tabular-nums}
+.lrow .b{height:14px;background:var(--track);border-radius:3px;overflow:hidden}
+.lrow .b i{display:block;height:100%;background:var(--ink)}
+.lrow span:last-child{text-align:end}
+.sus{display:flex;align-items:flex-end;gap:2px;height:160px;border-bottom:1px solid var(--line);margin-top:8px}
+.sus i{flex:1;background:var(--ink);border-radius:2px 2px 0 0;min-height:2px}
+.sus i.hot{background:var(--red)}
+.kpi{font-family:"Inter Tight",sans-serif;font-weight:700;font-size:clamp(28px,4vw,40px)}
+.small{font-size:14px;color:var(--mute)}
+</style>
+<section id="deep">
+ <div class="wrap two">
+  <div>
+   <h2>メモリ階層の遅延</h2>
+   <p class="lead">作業領域を広げながらランダムに辿った1回あたりの時間。小さい領域はL1/L2キャッシュ、大きい領域はメインメモリ（DRAM）の速さを表します。</p>
+   <div id="lat"><p class="small">計測後に表示されます。</p></div>
+   <p class="small" id="mtinfo"></p>
+  </div>
+  <div>
+   <h2>持続性能（発熱スロットリング）</h2>
+   <p class="lead">全コアに60秒間負荷をかけ、2秒ごとの処理速度を記録します。後半の落ち込みが大きいほど発熱で性能が絞られています。総合スコアには含みません。</p>
+   <div class="kpi" id="susk">—</div>
+   <div class="small" id="susd">「持続性能テスト」を押すと開始します。</div>
+   <div class="sus" id="susc"></div>
+  </div>
+ </div>
+</section>
+
+<style>
+.ig{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr));gap:20px}
+.ib{background:var(--card);border-radius:8px;padding:16px 18px}
+.ib h3{margin:0 0 8px;font-size:16px}
+.ib dl{margin:0;display:grid;grid-template-columns:minmax(0,9em) minmax(0,1fr);gap:4px 12px;font-size:14px}
+.ib dt{color:var(--mute)}
+.ib dd{margin:0;overflow-wrap:anywhere}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chips span{font-size:13px;padding:3px 9px;border-radius:12px;border:1px solid var(--line)}
+.chips span.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+</style>
+<section id="info">
+ <div class="wrap">
+  <h2>端末情報</h2>
+  <p class="lead">ブラウザが公開している範囲で取得した情報です。プライバシー保護のため、ブラウザによっては値が丸められたり（メモリ量など）、隠されたりします。</p>
+  <div class="ig" id="ig"><p class="small">取得中…</p></div>
+ </div>
+</section>
+
+<style>
+.hrow{display:grid;grid-template-columns:minmax(0,14em) minmax(0,1fr) 7em;gap:12px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+.hrow .b{height:12px;background:var(--track);border-radius:3px;overflow:hidden}
+.hrow .b i{display:block;height:100%;background:var(--ink)}
+.hrow.cur .b i{background:var(--red)}
+.hrow .s{text-align:end;font-family:"Inter Tight",sans-serif;font-weight:700;font-size:16px}
+@media(max-width:600px){.hrow{grid-template-columns:minmax(0,1fr) 6em}.hrow .b{grid-column:1/-1;grid-row:2}}
+.acts{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}
+textarea{width:100%;min-height:160px;font:13px/1.4 ui-monospace,monospace;margin-top:12px;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:10px}
+details{margin-top:8px}
+summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:center}
+.method{columns:2 320px;column-gap:40px;font-size:15px}
+.method p{margin:0 0 12px;break-inside:avoid}
+</style>
+<section id="hist">
+ <div class="wrap">
+  <h2>計測履歴</h2>
+  <p class="lead">このブラウザ内にだけ保存されます。他の端末と比べるときは、結果をコピーして貼り付けてください。</p>
+  <div id="hl"><p class="small">まだ記録はありません。</p></div>
+  <div class="acts">
+   <button id="copy" class="ghost" disabled>結果をJSONでコピー</button>
+   <button id="copys" class="ghost" disabled>要約をコピー</button>
+   <button id="clr" class="ghost">履歴を消去</button>
+  </div>
+  <textarea id="out" readonly hidden aria-label="結果JSON"></textarea>
+ </div>
+</section>
+
+<section id="method">
+ <div class="wrap">
+  <h2>計測方法と注意点</h2>
+  <details open><summary>どのように計っているか</summary>
+  <div class="method">
+   <p><b>精度の工夫。</b>各テストはまず短い呼び出しを繰り返してJITコンパイラを最上位の最適化段階まで引き上げ（これを省くと同じ端末でも2倍以上ぶれます）、処理量を倍々に増やして所要時間を校正したうえで、指定時間ぶんの処理を5〜7回繰り返して中央値を採ります。結果はチェックサムに集約し、最適化で計算が省かれないようにしています。</p>
+   <p><b>CPU。</b>シングルコアのテストは専用のWeb Workerで動かし、画面描画の影響を受けません。マルチコアは、ブラウザが申告するコア数（Safariなどは実際より少なく申告します）から始めてWorkerを増やし、合計スループットが伸びなくなる並列度で測ります。WebAssemblyはこのページに埋め込んだ自前のモジュールです。</p>
+   <p><b>GPU。</b>WebGL2は1024×1024のオフスクリーンバッファへの描画をまとめて発行し、ピクセル読み戻しで完了を待って時間を測ります。描画は加算合成で重ねるので、スマホGPUの隠面除去（上書きされる描画を省く仕組み）で計算が省かれることはありません。WebGPUは1024×1024行列積（共有メモリ使用のタイル版）と32MBのバッファコピーを、キュー完了を待って測ります。</p>
+   <p><b>メモリ・ストレージ。</b>32MBの配列で順次読み書き・コピー帯域、最大64MBの単一巡回リストを辿ってランダムアクセス遅延を測ります。ストレージはOPFS（同期アクセスハンドル）とIndexedDB（確実に書き込むモード）で、計測後にテストデータは削除します。ストレージは採点外の参考値です。読み出しはOSのキャッシュから返る、Safariは「確実に書き込む」指定を無視する、管理された端末ではポリシーでOPFSが禁止される、といった理由で、ブラウザからは機種間で公平に測れないためです。</p>
+   <p><b>UX。</b>DOMの生成とレイアウト確定、Canvas 2Dの図形・文字・画像描画、1920×1080 JPEGのデコード、WebCodecsによる720p動画エンコードを測ります。</p>
+   <p><b>共通指数。</b>各テストの基準値と配点は固定で、どの端末でも同じ式でスコアになります（CPU 30,000 / GPU 35,000 / メモリ 20,000 / UX 15,000、計100,000点が基準機）。部門スコアは基準比の重み付き幾何平均で出します（SPECやGeekbenchと同じ考え方）。基準値は実機2台（2026年のiPhone上位機と、Celeron級の2コア学校用ノートPC）の計測値の幾何平均で決めており、両者のちょうど中間の性能が10万点になります。比較は同じスコア体系（WBX 1.2）同士で行ってください。AnTuTuの点数とは別物で、数値は直接比べられません。</p>
+   <p><b>限界。</b>ブラウザは本来の性能の一部しか引き出せません。同じ端末でもブラウザ（Chrome / Safari / Firefox）やバージョン、省電力設定、温度で結果が変わります。ブラウザがタイマー精度を落としている場合も、1回の計測を長めにとることで誤差を1%未満に抑えています。iOSではすべてのブラウザがSafariの描画エンジンを使います。</p>
+  </div>
+  </details>
+ </div>
+</section>
+
+<script type="text/plain" id="wk">
+const now=()=>performance.now();
+let W=null,sink=0;
+function med(a){const s=[...a].sort((x,y)=>x-y),m=s.length>>1;return s.length%2?s[m]:(s[m-1]+s[m])/2}
+function cvf(a){const m=a.reduce((x,y)=>x+y,0)/a.length;if(!m)return 0;return Math.sqrt(a.reduce((x,y)=>x+(y-m)**2,0)/a.length)/m}
+function bench(fn,P){let n=1,dt=0;for(;;){const t=now();sink^=fn(n)|0;dt=now()-t;if(dt>=1||n>=(1<<28))break;n*=2}
+ const tw=now();while(now()-tw<(P.warm||200))sink^=fn(n)|0;
+ for(;;){const t=now();sink^=fn(n)|0;dt=now()-t;if(dt>=20||n>=(1<<28))break;n*=2}
+ const N=Math.max(1,Math.round(n/Math.max(dt,.01)*P.ms/P.rounds));sink^=fn(N)|0;const s=[];
+ for(let r=0;r<P.rounds;r++){const t=now();sink^=fn(N)|0;s.push(N/(now()-t)*1000)}return{v:med(s),cv:cvf(s)}}
+async function abench(fn,P){let n=1,dt=0;for(;;){const t=now();sink^=(await fn(n))|0;dt=now()-t;if(dt>=30||n>=4096)break;n*=2}
+ const N=Math.max(1,Math.round(n/Math.max(dt,.01)*P.ms/P.rounds));sink^=(await fn(N))|0;const s=[];
+ for(let r=0;r<P.rounds;r++){const t=now();sink^=(await fn(N))|0;s.push(N/(now()-t)*1000)}return{v:med(s),cv:cvf(s)}}
+function kInt(n){let x=0x12345678|0,a=0,b=1;for(let i=0;i<n;i++){x^=x<<13;x^=x>>>17;x^=x<<5;a=(a+Math.imul(x,0x9E3779B1))|0;b=((b^(a>>>7))+i)|0}return a^b}
+const MN=64,MA=new Float64Array(MN*MN),MB=new Float64Array(MN*MN),MC=new Float64Array(MN*MN);
+for(let i=0;i<MN*MN;i++){MA[i]=(i%17)*.01;MB[i]=(i%13)*.02}
+function kFp(n){let a=0;for(let r=0;r<n;r++){MC.fill(0);for(let i=0;i<MN;i++){const co=i*MN;for(let k=0;k<MN;k++){const av=MA[co+k],ro=k*MN;for(let j=0;j<MN;j++)MC[co+j]+=av*MB[ro+j]}}a+=MC[r&4095]}return a*1000|0}
+let JSTR=null;function jsonData(){if(JSTR)return JSTR;const a=[];for(let i=0;i<1500;i++)a.push({id:i,name:'item-'+i+'-テスト',active:i%3==0,score:i*1.37,tags:['a'+i%7,'b'+i%11,'c'],pos:{x:i%100,y:i*7%100,z:null},hist:[i,i+1,i+2,i*.5]});return JSTR=JSON.stringify(a)}
+let TXT=null;function text(){if(TXT)return TXT;let s=12345;const r=()=>(s=(Math.imul(s,1103515245)+12345)&0x7fffffff)/0x7fffffff;const w=['lorem','ipsum','dolor','benchmark','browser','device','score','memory','gpu','cpu','東京','性能','計測','sample'];const o=[];for(let i=0;i<12000;i++)o.push(r()<.03?'user'+(r()*1000|0)+'@mail'+(r()*50|0)+'.com':w[r()*w.length|0]);return TXT=o.join(' ')}
+const EMAIL=/[a-z0-9.]+@[a-z0-9]+\.[a-z]{2,}/g;
+function kText(n){const T=text();let a=0;for(let i=0;i<n;i++){const m=T.match(EMAIL);a+=m?m.length:0;a+=T.toUpperCase().length;a+=T.split(' ').join('_').length;a+=T.replace(/o/g,'0').length;a+=T.indexOf('計測',i%1000)}return a}
+let SA=null,SB,OA;function sortPrep(){SA=new Float64Array(20000);let s=99;for(let i=0;i<SA.length;i++){s=(Math.imul(s,1664525)+1013904223)|0;SA[i]=s/4294967296}SB=new Float64Array(SA.length);OA=[];for(let i=0;i<3000;i++)OA.push({k:SA[i*5],s:'k'+i})}
+function kSort(n){if(!SA)sortPrep();let a=0;for(let i=0;i<n;i++){SB.set(SA);SB.sort();a+=SB[i%20000]*1e6|0;const o=OA.slice();o.sort((x,y)=>x.k-y.k);a+=o[i%3000].s.length}return a}
+function bytes(n){const b=new Uint8Array(n);let s=7;for(let i=0;i<n;i++){s=(Math.imul(s,1103515245)+12345)|0;b[i]=s>>>24}return b}
+let SHA=null,GZ=null;
+const ST={
+ int:P=>{const r=bench(kInt,P);return{v:r.v/1e6,cv:r.cv}},
+ fp:P=>{const r=bench(kFp,P);return{v:r.v*2*MN**3/1e6,cv:r.cv}},
+ wint:P=>{if(!W)throw new Error('WebAssemblyを実行できません');const C=1<<16;const r=bench(n=>{let a=0;for(let i=0;i<n;i++)a^=W.imix(C,i+1);return a},P);return{v:r.v*C/1e6,cv:r.cv}},
+ wfp:P=>{if(!W)throw new Error('WebAssemblyを実行できません');const it=W.mandel(64,48,200);const r=bench(n=>{let a=0;for(let i=0;i<n;i++)a+=W.mandel(64,48,200);return a},P);return{v:r.v*it/1e6,cv:r.cv}},
+ json:P=>{const s=jsonData();const r=bench(n=>{let a=0;for(let i=0;i<n;i++){const o=JSON.parse(s);a+=JSON.stringify(o).length}return a},P);return{v:r.v*s.length*2/1e6,cv:r.cv}},
+ text:P=>{const L=text().length;const r=bench(kText,P);return{v:r.v*L/1e6,cv:r.cv}},
+ sort:P=>{const r=bench(kSort,P);return{v:r.v*23000/1e6,cv:r.cv}},
+ sha:async P=>{if(!crypto.subtle)throw new Error('暗号APIを使えません');SHA=SHA||bytes(4<<20);const r=await abench(async n=>{let a=0;for(let i=0;i<n;i++){const d=await crypto.subtle.digest('SHA-256',SHA);a^=new Uint8Array(d)[0]}return a},P);return{v:r.v*SHA.length/1e6,cv:r.cv}},
+ gz:async P=>{if(typeof CompressionStream!=='function')throw new Error('CompressionStream非対応');if(!GZ){const t=new TextEncoder().encode(text());GZ=new Uint8Array(2<<20);for(let o=0;o<GZ.length;o+=t.length)GZ.set(t.subarray(0,Math.min(t.length,GZ.length-o)),o);const nz=bytes(GZ.length);for(let i=0;i<GZ.length;i+=7)GZ[i]^=nz[i]&3}
+  const r=await abench(async n=>{let a=0;for(let i=0;i<n;i++){const b=await new Response(new Blob([GZ]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();a+=b.byteLength}return a},P);return{v:r.v*GZ.length/1e6,cv:r.cv}}
+};
+const MK={int:()=>{sink^=kInt(1<<20);return 1<<20},fp:()=>{kFp(2);return 4*MN**3},mix:()=>{const s=jsonData();JSON.stringify(JSON.parse(s));return s.length*2}};
+const MF={int:1e-6,fp:1e-6,mix:1e-6};
+const H={
+ init:async b64=>{try{const bin=Uint8Array.from(atob(b64),c=>c.charCodeAt(0));const{instance}=await WebAssembly.instantiate(bin);W=instance.exports;return true}catch(e){return String(e&&e.message||e)}},
+ single:async({id,P})=>ST[id](P),
+ warm:({ms})=>{const t=now();while(now()-t<ms){for(let j=0;j<50;j++)sink^=kInt(2000);sink^=kFp(1)}return true},
+ mt:({kind,ms})=>{const f=MK[kind];f();const t0=now();let u=0,t;do{u+=f();t=now()}while(t-t0<ms);return u/(t-t0)*1000*MF[kind]},
+ mem:({P})=>{let SZ=32<<20,A,B;try{A=new Float64Array(SZ/8);B=new Float64Array(SZ/8)}catch(e){SZ=8<<20;A=new Float64Array(SZ/8);B=new Float64Array(SZ/8)}
+  for(let i=0;i<A.length;i++)A[i]=i*.5;
+  const rd=bench(n=>{let s=0;const L=A.length;for(let r=0;r<n;r++){let a0=0,a1=0,a2=0,a3=0;for(let i=0;i<L;i+=4){a0+=A[i];a1+=A[i+1];a2+=A[i+2];a3+=A[i+3]}s+=a0+a1+a2+a3}return s|0},P);
+  const wr=bench(n=>{for(let r=0;r<n;r++)B.fill(r+.25);return B[7]|0},P);
+  const cp=bench(n=>{for(let r=0;r<n;r++)B.set(A);return B[3]|0},P);
+  const al=bench(n=>{const ring=new Array(1024);let a=0;for(let i=0;i<n;i++){const o={a:i,b:[i,i+1,i+2],c:'s'+(i&15),d:{x:i}};ring[i&1023]=o;a+=o.b.length}return a+ring.length},P);
+  return{read:{v:rd.v*SZ/1e9,cv:rd.cv},write:{v:wr.v*SZ/1e9,cv:wr.cv},copy:{v:cp.v*SZ/1e9,cv:cp.cv},alloc:{v:al.v/1e6,cv:al.cv},sz:SZ}},
+ lat:({P})=>{const sizes=[16<<10,256<<10,2<<20,16<<20,64<<20],out=[];
+  for(const sz of sizes){const L=sz/4;let a;try{a=new Int32Array(L)}catch(e){out.push({sz,ns:null});continue}
+   for(let i=0;i<L;i++)a[i]=i;let s=1234567;for(let i=L-1;i>0;i--){s=(Math.imul(s,1103515245)+12345)|0;const j=(s>>>1)%i;const t=a[i];a[i]=a[j];a[j]=t}
+   let p=0;const r=bench(n=>{let q=p;for(let i=0;i<n;i++)q=a[q];p=q;return q},{ms:P.ms*.7,rounds:P.rounds,warm:60});out.push({sz,ns:1e9/r.v,cv:r.cv});a=null}
+  return out},
+ store:async({P})=>{const res={};const CH=1<<20,TOT=P.big?64:32;const buf=bytes(CH);
+  try{const root=await navigator.storage.getDirectory();const fh=await root.getFileHandle('wbx-bench.bin',{create:true});const h=await fh.createSyncAccessHandle();const ws=[],rs=[];
+   try{for(let r=0;r<3;r++){h.truncate(0);let t=now();for(let i=0;i<TOT;i++)h.write(buf,{at:i*CH});h.flush();ws.push(TOT/((now()-t)/1000));t=now();for(let i=0;i<TOT;i++)h.read(buf,{at:i*CH});rs.push(TOT/((now()-t)/1000))}}finally{h.close()}
+   await root.removeEntry('wbx-bench.bin');res.ow={v:med(ws)*1.048576,cv:cvf(ws)};res.or={v:med(rs)*1.048576,cv:cvf(rs)}}catch(e){res.oerr=String(e&&e.message||e)}
+  try{const db=await new Promise((ok,ng)=>{const q=indexedDB.open('wbx-bench',1);q.onupgradeneeded=()=>q.result.createObjectStore('s');q.onsuccess=()=>ok(q.result);q.onerror=()=>ng(q.error)});
+   const tx=(m,f)=>new Promise((ok,ng)=>{const t=m==='readwrite'?db.transaction('s',m,{durability:'strict'}):db.transaction('s',m);f(t.objectStore('s'));t.oncomplete=ok;t.onerror=()=>ng(t.error);t.onabort=()=>ng(t.error)});
+   const REC=256<<10,NR=TOT*4,blk=bytes(REC);const iw=[],io=[];
+   for(let r=0;r<3;r++){await tx('readwrite',s=>s.clear());let t=now();await tx('readwrite',s=>{for(let i=0;i<NR;i++){blk[0]=i;s.put(blk.buffer.slice(0),'b'+i)}});iw.push(NR*REC/1e6/((now()-t)/1000));
+    await tx('readwrite',s=>s.clear());t=now();const pad='x'.repeat(100);let ops=0;do{await tx('readwrite',s=>{for(let i=0;i<1000;i++)s.put({i,pad},'k'+i)});await tx('readonly',s=>{for(let i=0;i<1000;i++)s.get('k'+i)});ops+=2000}while(now()-t<250);io.push(ops/((now()-t)/1000)/1000)}
+   await tx('readwrite',s=>s.clear());db.close();indexedDB.deleteDatabase('wbx-bench');res.iw={v:med(iw),cv:cvf(iw)};res.io={v:med(io),cv:cvf(io)}}catch(e){res.ierr=String(e&&e.message||e)}
+  return res}
+};
+onmessage=async e=>{const{id,cmd,arg}=e.data;try{const res=await H[cmd](arg);postMessage({id,res})}catch(err){postMessage({id,err:String(err&&err.message||err)})}};
+</script>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const now=()=>performance.now();
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const frame=()=>new Promise(r=>requestAnimationFrame(()=>r()));
+const VER='WBX-1.2';
+const WASM='AGFzbQEAAAABDgJgAn9/AX9gA39/fwF/AwMCAAEHEQIEaW1peAAABm1hbmRlbAABCscCAmsDAX8BfgF/IAEhAkKV+Kn6l7femx4hAwNAIAIgAkENdHMhAiACIAJBEXZzIQIgAiACQQV0cyECIANCrf7V5NSF/ajYAH4gAq18IQMgAyADQh2IhSEDIARBAWohBCAEIABJDQALIAIgA6dzC9gBAgR/BXwDQEQzMzMzMzPzv0QzMzMzMzMDQCAEuKIgAbijoCEIQQAhAwNARAAAAAAAAADARM3MzMzMzARAIAO4oiAAuKOgIQdEAAAAAAAAAAAhCUQAAAAAAAAAACEKQQAhBQNAIAkgCaIgCiAKoqEgB6AhC0QAAAAAAAAAQCAJoiAKoiAIoCEKIAshCSAFQQFqIQUgCSAJoiAKIAqioEQAAAAAAAAQQGUgBSACSXENAAsgBiAFaiEGIANBAWohAyADIABJDQALIARBAWohBCAEIAFJDQALIAYL';
+const CATS=[{id:'cpu',name:'CPU',ref:30000},{id:'gpu',name:'GPU',ref:35000},{id:'mem',name:'メモリ',ref:20000},{id:'ux',name:'UX',ref:15000}];
+// ref = 基準機の計測値, pts = 基準機での配点
+const T=[
+ {id:'c_int',cat:'cpu',g:'シングルコア',name:'JavaScript 整数演算',unit:'M回/s',ref:270,pts:2000},
+ {id:'c_fp',cat:'cpu',g:'シングルコア',name:'JavaScript 浮動小数点（行列積）',unit:'MFLOPS',ref:1100,pts:2000},
+ {id:'c_wint',cat:'cpu',g:'シングルコア',name:'WebAssembly 整数（32/64bit）',unit:'M回/s',ref:430,pts:2000},
+ {id:'c_wfp',cat:'cpu',g:'シングルコア',name:'WebAssembly 浮動小数点',unit:'M回/s',ref:260,pts:2000},
+ {id:'c_json',cat:'cpu',g:'シングルコア',name:'JSON 解析・生成',unit:'MB/s',ref:330,pts:2000},
+ {id:'c_text',cat:'cpu',g:'シングルコア',name:'文字列処理・正規表現',unit:'M文字/s',ref:49,pts:2000},
+ {id:'c_sort',cat:'cpu',g:'シングルコア',name:'ソート',unit:'M要素/s',ref:14,pts:2000},
+ {id:'c_sha',cat:'cpu',g:'シングルコア',name:'SHA-256 ハッシュ',unit:'MB/s',ref:1000,pts:2000},
+ {id:'c_gz',cat:'cpu',g:'シングルコア',name:'gzip 圧縮',unit:'MB/s',ref:20,pts:2000},
+ {id:'m_int',cat:'cpu',g:'マルチコア',name:'全コア 整数演算',unit:'M回/s',ref:730,pts:4000},
+ {id:'m_fp',cat:'cpu',g:'マルチコア',name:'全コア 浮動小数点',unit:'MFLOPS',ref:2800,pts:4000},
+ {id:'m_mix',cat:'cpu',g:'マルチコア',name:'全コア JSON・メモリ確保',unit:'MB/s',ref:710,pts:4000},
+ {id:'g_alu',cat:'gpu',g:'WebGL2',name:'シェーダ演算',unit:'GFLOPS',ref:250,pts:8000},
+ {id:'g_tex',cat:'gpu',g:'WebGL2',name:'テクスチャ・フィル',unit:'Gtexel/s',ref:1.3,pts:6000},
+ {id:'g_geo',cat:'gpu',g:'WebGL2',name:'ポリゴン処理',unit:'Mtri/s',ref:120,pts:6000},
+ {id:'g_mm',cat:'gpu',g:'WebGPU',name:'コンピュート行列積',unit:'GFLOPS',ref:48,pts:9000},
+ {id:'g_bw',cat:'gpu',g:'WebGPU',name:'GPUメモリ帯域',unit:'GB/s',ref:23,pts:6000},
+ {id:'r_read',cat:'mem',g:'メモリ',name:'順次読み出し',unit:'GB/s',ref:7.8,pts:4000},
+ {id:'r_write',cat:'mem',g:'メモリ',name:'順次書き込み',unit:'GB/s',ref:11,pts:3500},
+ {id:'r_copy',cat:'mem',g:'メモリ',name:'メモリコピー',unit:'GB/s',ref:10,pts:4500},
+ {id:'r_lat',cat:'mem',g:'メモリ',name:'ランダムアクセス遅延（64MB）',unit:'ns',ref:130,pts:3500,lower:true},
+ {id:'r_alloc',cat:'mem',g:'メモリ',name:'オブジェクト生成・GC',unit:'M個/s',ref:34,pts:4500},
+ {id:'s_ow',cat:'mem',g:'ストレージ（参考・採点外）',name:'OPFS 順次書き込み',unit:'MB/s',ref:300,pts:0},
+ {id:'s_or',cat:'mem',g:'ストレージ（参考・採点外）',name:'OPFS 順次読み出し',unit:'MB/s',ref:1000,pts:0},
+ {id:'s_iw',cat:'mem',g:'ストレージ（参考・採点外）',name:'IndexedDB 書き込み',unit:'MB/s',ref:300,pts:0},
+ {id:'s_io',cat:'mem',g:'ストレージ（参考・採点外）',name:'IndexedDB 小レコード',unit:'K件/s',ref:20,pts:0},
+ {id:'u_dom',cat:'ux',g:'UX',name:'DOM 生成・レイアウト',unit:'K行/s',ref:22,pts:4000},
+ {id:'u_c2d',cat:'ux',g:'UX',name:'Canvas 2D 描画',unit:'K図形/s',ref:12,pts:4000},
+ {id:'u_img',cat:'ux',g:'UX',name:'画像デコード（JPEG）',unit:'MP/s',ref:120,pts:3500},
+ {id:'u_vid',cat:'ux',g:'UX',name:'動画エンコード（720p）',unit:'fps',ref:130,pts:3500}
+];
+const MODES={std:{ms:500,rounds:5,warm:200,mt:1200,gms:400,vframes:120,vrounds:2,big:false},pre:{ms:1200,rounds:7,warm:400,mt:3000,gms:900,vframes:240,vrounds:3,big:true}};
+let R={},INFO=null,LAT=null,MT=null,LAST=null,running=false,hidden=false;
+
+function med(a){const s=[...a].sort((x,y)=>x-y),m=s.length>>1;return s.length%2?s[m]:(s[m-1]+s[m])/2}
+function cvf(a){const m=a.reduce((x,y)=>x+y,0)/a.length;if(!m)return 0;return Math.sqrt(a.reduce((x,y)=>x+(y-m)**2,0)/a.length)/m}
+let sink=0;
+function bench(fn,P){let n=1,dt=0;for(;;){const t=now();sink^=fn(n)|0;dt=now()-t;if(dt>=1||n>=(1<<20))break;n*=2}
+ const tw=now();while(now()-tw<(P.warm||200))sink^=fn(n)|0;
+ for(;;){const t=now();sink^=fn(n)|0;dt=now()-t;if(dt>=20||n>=(1<<20))break;n*=2}
+ const N=Math.max(1,Math.round(n/Math.max(dt,.01)*P.ms/P.rounds));sink^=fn(N)|0;const s=[];
+ for(let r=0;r<P.rounds;r++){const t=now();sink^=fn(N)|0;s.push(N/(now()-t)*1000)}return{v:med(s),cv:cvf(s)}}
+async function abench(fn,P){let n=1,dt=0;for(;;){const t=now();sink^=(await fn(n))|0;dt=now()-t;if(dt>=30||n>=4096)break;n*=2}
+ const N=Math.max(1,Math.round(n/Math.max(dt,.01)*P.ms/P.rounds));sink^=(await fn(N))|0;const s=[];
+ for(let r=0;r<P.rounds;r++){await frame();const t=now();sink^=(await fn(N))|0;s.push(N/(now()-t)*1000)}return{v:med(s),cv:cvf(s)}}
+const withTimeout=(p,ms,msg)=>Promise.race([p,new Promise((_,ng)=>setTimeout(()=>ng(new Error(msg||'タイムアウト')),ms))]);
+
+// ---------- workers ----------
+const WURL=URL.createObjectURL(new Blob([$('wk').textContent],{type:'text/javascript'}));
+function mkWorker(){const w=new Worker(WURL);let seq=0;const pend=new Map();
+ w.onmessage=e=>{const{id,res,err}=e.data;const p=pend.get(id);if(!p)return;pend.delete(id);err?p.ng(new Error(err)):p.ok(res)};
+ w.onerror=e=>{for(const p of pend.values())p.ng(new Error(e.message||'Worker エラー'));pend.clear()};
+ return{call:(cmd,arg)=>new Promise((ok,ng)=>{const id=++seq;pend.set(id,{ok,ng});w.postMessage({id,cmd,arg})}),kill:()=>w.terminate()}}
+const cores=()=>Math.max(1,Math.min(64,navigator.hardwareConcurrency||1));
+
+// ---------- WebGL2 ----------
+async function gpuGL(P){
+ const c=document.createElement('canvas');c.width=c.height=16;
+ const gl=c.getContext('webgl2',{antialias:false,depth:false,stencil:false,powerPreference:'high-performance',preserveDrawingBuffer:false});
+ if(!gl)throw new Error('WebGL2 非対応');
+ const S=1024,px=new Uint8Array(4);
+ const ft=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,ft);gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGBA8,S,S);
+ const fb=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,fb);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,ft,0);gl.viewport(0,0,S,S);
+ gl.bindVertexArray(gl.createVertexArray());
+ const sync=()=>{gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,px);if(gl.isContextLost())throw new Error('GPUコンテキスト消失')};
+ const sh=(t,src)=>{const s=gl.createShader(t);gl.shaderSource(s,src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(s));return s};
+ const prog=(v,f)=>{const p=gl.createProgram();gl.attachShader(p,sh(gl.VERTEX_SHADER,v));gl.attachShader(p,sh(gl.FRAGMENT_SHADER,f));gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(p));return p};
+ const glb=async drawN=>{let n=1,dt=0;sync();for(;;){const t=now();drawN(n);sync();dt=now()-t;if(dt>=40||n>=8192)break;n*=2}
+  const N=Math.max(1,Math.round(n/Math.max(dt,.01)*P.gms/P.rounds));drawN(N);sync();const s=[];
+  for(let r=0;r<P.rounds;r++){await frame();const t=now();drawN(N);sync();s.push(N/(now()-t)*1000)}return{v:med(s),cv:cvf(s)}};
+ const VF=`#version 300 es
+void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.0-1.0,0.0,1.0);}`;
+ const out={};
+ // ALU
+ const IT=32;
+ const pa=prog(VF,`#version 300 es
+precision highp float;uniform float u;uniform vec4 c,d;uniform int it;out vec4 o;
+void main(){vec4 a=vec4(gl_FragCoord.xy*0.001,u,1.0);vec4 b=a.yzwx*0.5+0.25;
+for(int i=0;i<it;i++){a=a*c+d;b=b*c+a*0.0005;a=a*b*0.9+d;b=b*c-a*0.0003;}
+o=a+b;}`);
+ gl.useProgram(pa);gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE);const uU=gl.getUniformLocation(pa,'u');gl.uniform4f(gl.getUniformLocation(pa,'c'),.999,.998,.997,.996);gl.uniform4f(gl.getUniformLocation(pa,'d'),.0011,.0012,.0013,.0014);gl.uniform1i(gl.getUniformLocation(pa,'it'),IT);
+ let r=await glb(n=>{for(let i=0;i<n;i++){gl.uniform1f(uU,i*1e-3);gl.drawArrays(gl.TRIANGLES,0,3)}});
+ out.g_alu={v:r.v*S*S*IT*44/1e9,cv:r.cv};
+ // Texture / fill
+ const TS=2048,td=new Uint8Array(TS*TS*4);let s=1;for(let i=0;i<td.length;i+=4){s=(Math.imul(s,1103515245)+12345)|0;td[i]=s>>>24;td[i+1]=s>>>16&255;td[i+2]=s>>>8&255;td[i+3]=255}
+ const tx=gl.createTexture();gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tx);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,TS,TS,0,gl.RGBA,gl.UNSIGNED_BYTE,td);
+ gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.REPEAT);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.REPEAT);
+ const pt=prog(VF,`#version 300 es
+precision highp float;uniform sampler2D t;uniform vec2 o;out vec4 c;
+void main(){vec2 uv=gl_FragCoord.xy/1024.0;vec4 s=vec4(0.0);
+for(int i=0;i<8;i++){s+=texture(t,uv*1.7+o+vec2(float(i)*0.013,float(i)*0.029));}
+c=s*0.125;}`);
+ gl.useProgram(pt);gl.uniform1i(gl.getUniformLocation(pt,'t'),0);const uO=gl.getUniformLocation(pt,'o');
+ r=await glb(n=>{for(let i=0;i<n;i++){gl.uniform2f(uO,i*.0007,i*.0011);gl.drawArrays(gl.TRIANGLES,0,3)}});
+ out.g_tex={v:r.v*S*S*8/1e9,cv:r.cv};
+ // Geometry
+ const NI=1<<18;
+ const pg=prog(`#version 300 es
+uniform float u;
+void main(){int id=gl_InstanceID;float x=float(id%512)/256.0-1.0;float y=float(id/512)/256.0-1.0;int v=gl_VertexID;
+vec2 o=v==0?vec2(0.0):(v==1?vec2(0.003,0.0):vec2(0.0,0.003));gl_Position=vec4(x+o.x+u,y+o.y,0.0,1.0);}`,`#version 300 es
+precision mediump float;out vec4 c;void main(){c=vec4(0.9,0.2,0.1,1.0);}`);
+ gl.useProgram(pg);const uG=gl.getUniformLocation(pg,'u');
+ r=await glb(n=>{for(let i=0;i<n;i++){gl.uniform1f(uG,(i&7)*1e-4);gl.drawArraysInstanced(gl.TRIANGLES,0,3,NI)}});
+ out.g_geo={v:r.v*NI/1e6,cv:r.cv};
+ const lose=gl.getExtension('WEBGL_lose_context');if(lose)lose.loseContext();
+ return out}
+
+// ---------- WebGPU ----------
+async function gpuWG(P){
+ if(!navigator.gpu)throw new Error('WebGPU 非対応のブラウザ');
+ const ad=await navigator.gpu.requestAdapter({powerPreference:'high-performance'});if(!ad)throw new Error('WebGPU アダプタを取得できません');
+ const dev=await ad.requestDevice();let lost=false;dev.lost.then(()=>{lost=true});
+ const out={};
+ try{
+ const N=1024,bytes=N*N*4;const mk=u=>dev.createBuffer({size:bytes,usage:u});
+ const A=mk(GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST),B=mk(GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST),C=mk(GPUBufferUsage.STORAGE);
+ const h=new Float32Array(N*N);for(let i=0;i<h.length;i++)h[i]=(i%23)*.01;dev.queue.writeBuffer(A,0,h);dev.queue.writeBuffer(B,0,h);
+ const code=`@group(0) @binding(0) var<storage,read> A:array<f32>;
+@group(0) @binding(1) var<storage,read> B:array<f32>;
+@group(0) @binding(2) var<storage,read_write> C:array<f32>;
+const N:u32=1024u;
+var<workgroup> As:array<f32,1024>;
+var<workgroup> Bs:array<f32,1024>;
+@compute @workgroup_size(16,16)
+fn main(@builtin(workgroup_id) wg:vec3u,@builtin(local_invocation_id) l:vec3u){
+ let r0=wg.y*64u;let c0=wg.x*64u;let li=l.y*16u+l.x;
+ var acc:array<f32,16>;
+ for(var k0=0u;k0<N;k0+=16u){
+  for(var e=0u;e<4u;e++){let idx=li*4u+e;As[idx]=A[(r0+idx/16u)*N+k0+idx%16u];Bs[idx]=B[(k0+idx/64u)*N+c0+idx%64u];}
+  workgroupBarrier();
+  for(var k=0u;k<16u;k++){
+   var a:array<f32,4>;var b:array<f32,4>;
+   for(var i=0u;i<4u;i++){a[i]=As[(l.y*4u+i)*16u+k];b[i]=Bs[k*64u+l.x*4u+i];}
+   for(var i=0u;i<4u;i++){for(var j=0u;j<4u;j++){acc[i*4u+j]=fma(a[i],b[j],acc[i*4u+j]);}}
+  }
+  workgroupBarrier();
+ }
+ for(var i=0u;i<4u;i++){for(var j=0u;j<4u;j++){C[(r0+l.y*4u+i)*N+c0+l.x*4u+j]=acc[i*4u+j];}}
+}`;
+ const pl=await dev.createComputePipelineAsync({layout:'auto',compute:{module:dev.createShaderModule({code}),entryPoint:'main'}});
+ const bg=dev.createBindGroup({layout:pl.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:A}},{binding:1,resource:{buffer:B}},{binding:2,resource:{buffer:C}}]});
+ const run=(p,g,x,y)=>async n=>{const e=dev.createCommandEncoder();const ps=e.beginComputePass();ps.setPipeline(p);ps.setBindGroup(0,g);for(let i=0;i<n;i++)ps.dispatchWorkgroups(x,y);ps.end();dev.queue.submit([e.finish()]);await dev.queue.onSubmittedWorkDone();if(lost)throw new Error('GPUデバイス消失');return n};
+ let r=await abench(run(pl,bg,16,16),{ms:P.gms,rounds:P.rounds});
+ out.g_mm={v:r.v*2*N**3/1e9,cv:r.cv};
+ const BW=32<<20;const S1=dev.createBuffer({size:BW,usage:GPUBufferUsage.STORAGE}),S2=dev.createBuffer({size:BW,usage:GPUBufferUsage.STORAGE});
+ const p2=await dev.createComputePipelineAsync({layout:'auto',compute:{module:dev.createShaderModule({code:`@group(0) @binding(0) var<storage,read> s:array<vec4f>;
+@group(0) @binding(1) var<storage,read_write> d:array<vec4f>;
+@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g:vec3u){let i=g.x;d[i]=s[i]*1.0001+vec4f(0.5);}`}),entryPoint:'main'}});
+ const bg2=dev.createBindGroup({layout:p2.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:S1}},{binding:1,resource:{buffer:S2}}]});
+ r=await abench(run(p2,bg2,BW/16/256,1),{ms:P.gms,rounds:P.rounds});
+ out.g_bw={v:r.v*BW*2/1e9,cv:r.cv};
+ }finally{dev.destroy()}
+ return out}
+
+// ---------- UX ----------
+function uxDom(P){
+ const box=document.createElement('div');box.style.cssText='position:fixed;left:-10000px;top:0;width:640px;height:4000px;overflow:hidden;contain:strict;font:14px/1.4 sans-serif';document.body.appendChild(box);
+ try{const r=bench(n=>{let a=0;for(let k=0;k<n;k++){const f=document.createDocumentFragment();
+  for(let i=0;i<100;i++){const d=document.createElement('div');d.className='r'+i%5;d.style.cssText='display:flex;gap:4px;padding:2px;border:1px solid #888';const s1=document.createElement('span');s1.textContent='行 '+i+' テスト文字列 sample';const s2=document.createElement('b');s2.textContent=String(i*k);d.append(s1,s2);f.appendChild(d)}
+  box.appendChild(f);a+=box.scrollHeight;for(const ch of box.children)ch.style.width=(200+((k+a)&255))+'px';a+=box.firstChild.offsetWidth;box.textContent=''}return a},P);
+  return{v:r.v*100/1000,cv:r.cv}}finally{box.remove()}}
+function uxCanvas(P){
+ const c=document.createElement('canvas');c.width=1024;c.height=768;const x=c.getContext('2d');
+ const sp=document.createElement('canvas');sp.width=sp.height=64;const sx=sp.getContext('2d');const rg=sx.createRadialGradient(32,32,4,32,32,32);rg.addColorStop(0,'#fff');rg.addColorStop(1,'#e8251a');sx.fillStyle=rg;sx.fillRect(0,0,64,64);
+ const g=x.createLinearGradient(0,0,1024,768);g.addColorStop(0,'#e8251a');g.addColorStop(1,'#1a6be8');
+ const r=bench(n=>{for(let q=0;q<n;q++){for(let i=0;i<50;i++){const k=(i*37+q*11)%997;
+  x.fillStyle=`hsl(${k%360} 70% 50%)`;x.fillRect(k%1000,k*7%740,40,28);
+  x.beginPath();x.arc(k*3%1024,k*5%768,18,0,6.283);x.fill();
+  x.strokeStyle=g;x.lineWidth=3;x.beginPath();x.moveTo(k%1024,0);x.bezierCurveTo(k,200,1024-k,500,k*2%1024,768);x.stroke();
+  x.font='16px sans-serif';x.fillStyle='#000';x.fillText('性能 Bench '+k,k*9%900,k*13%760);
+  x.save();x.translate(k*7%1024,k*3%768);x.rotate(k*.01);x.globalAlpha=.7;x.drawImage(sp,-32,-32);x.restore()}
+  x.getImageData(0,0,1,1)}return 1},P);
+ return{v:r.v*250/1000,cv:r.cv}}
+async function uxImg(P){
+ const W=1920,H=1080,c=document.createElement('canvas');c.width=W;c.height=H;const x=c.getContext('2d');
+ let s=3;const rnd=()=>((s=(Math.imul(s,1103515245)+12345)|0)>>>8)/16777216;
+ for(let i=0;i<400;i++){const cx=rnd()*W,cy=rnd()*H,rr=20+rnd()*220;const g=x.createRadialGradient(cx,cy,0,cx,cy,rr);g.addColorStop(0,`hsl(${rnd()*360} 70% 60%)`);g.addColorStop(1,'transparent');x.fillStyle=g;x.fillRect(cx-rr,cy-rr,rr*2,rr*2)}
+ const id=x.getImageData(0,0,W,H);for(let i=0;i<id.data.length;i+=4){const n=(rnd()*24-12)|0;id.data[i]+=n;id.data[i+1]+=n;id.data[i+2]+=n}x.putImageData(id,0,0);
+ const blob=await new Promise(ok=>c.toBlob(ok,'image/jpeg',.9));if(!blob)throw new Error('JPEG を生成できません');
+ const r=await abench(async n=>{for(let i=0;i<n;i++){const b=await createImageBitmap(blob);b.close()}return n},P);
+ return{v:r.v*W*H/1e6,cv:r.cv,note:`${(blob.size/1024|0)}KB`}}
+async function uxVideo(P){
+ if(typeof VideoEncoder!=='function')throw new Error('WebCodecs 非対応');
+ const W=1280,H=720;const cands=[{codec:'avc1.42E01F',avc:{format:'annexb'},name:'H.264'},{codec:'vp8',name:'VP8'},{codec:'vp09.00.10.08',name:'VP9'}];
+ let cfg=null,name='';for(const c of cands){const conf={codec:c.codec,width:W,height:H,bitrate:4e6,framerate:60};if(c.avc)conf.avc=c.avc;try{const q=await VideoEncoder.isConfigSupported(conf);if(q.supported){cfg=conf;name=c.name;break}}catch(e){}}
+ if(!cfg)throw new Error('対応エンコーダなし');
+ const oc=typeof OffscreenCanvas==='function'?new OffscreenCanvas(W,H):Object.assign(document.createElement('canvas'),{width:W,height:H});const x=oc.getContext('2d');
+ const pass=async FR=>{let err=null;const enc=new VideoEncoder({output:()=>{},error:e=>{err=e}});enc.configure(cfg);const t=now();
+  for(let i=0;i<FR;i++){x.fillStyle=`hsl(${i*7%360} 60% 50%)`;x.fillRect(0,0,W,H);x.fillStyle='#fff';x.fillRect(i*13%W,i*7%H,200,120);x.font='64px sans-serif';x.fillText('frame '+i,40+i*5%600,360);
+   const f=new VideoFrame(oc,{timestamp:i*16667});enc.encode(f,{keyFrame:i%60===0});f.close();
+   let w=0;while(enc.encodeQueueSize>4&&w++<5000)await sleep(1);if(err)throw err}
+  await enc.flush();const dt=now()-t;enc.close();if(err)throw err;return FR/dt*1000};
+ await withTimeout(pass(20),20000,'エンコーダ応答なし');const s=[];
+ for(let i=0;i<P.vrounds;i++)s.push(await withTimeout(pass(P.vframes),40000,'エンコードがタイムアウト'));
+ return{v:med(s),cv:cvf(s),note:name}}
+
+// ---------- device info ----------
+function browserName(){const u=navigator.userAgent;let m;
+ if((m=u.match(/Edg\/([\d.]+)/)))return'Edge '+m[1].split('.')[0];
+ if((m=u.match(/OPR\/([\d.]+)/)))return'Opera '+m[1].split('.')[0];
+ if((m=u.match(/SamsungBrowser\/([\d.]+)/)))return'Samsung Internet '+m[1].split('.')[0];
+ if((m=u.match(/Firefox\/([\d.]+)/)))return'Firefox '+m[1].split('.')[0];
+ if((m=u.match(/CriOS\/([\d.]+)/)))return'Chrome (iOS) '+m[1].split('.')[0];
+ if((m=u.match(/Chrome\/([\d.]+)/)))return'Chrome '+m[1].split('.')[0];
+ if((m=u.match(/Version\/([\d.]+).*Safari/)))return'Safari '+m[1];return'不明'}
+function osGuess(){const u=navigator.userAgent;let m;
+ if((m=u.match(/Android ([\d.]+)/)))return'Android '+m[1];
+ if((m=u.match(/(iPhone|iPad|iPod).*OS ([\d_]+)/))){let v=m[2].replace(/_/g,'.');const sv=u.match(/Version\/(\d+)(\.\d+)?/);if(sv&&+sv[1]>=26&&/^18\./.test(v))v=sv[1]+(sv[2]||'')+'（推定）';return m[1]+' iOS '+v}
+ if(/Macintosh/.test(u))return navigator.maxTouchPoints>1?'iPad（デスクトップ表示）':'macOS';
+ if(/Windows/.test(u))return'Windows';if(/CrOS/.test(u))return'ChromeOS';if(/Linux/.test(u))return'Linux';return'不明'}
+async function refreshRate(){const d=[];let last=0;await new Promise(ok=>{const t0=now();const f=t=>{if(last)d.push(t-last);last=t;if(now()-t0<900)requestAnimationFrame(f);else ok()};requestAnimationFrame(f)});
+ if(d.length<5)return null;const m=med(d);return 1000/m}
+function timerRes(){let min=1e9,p=now();for(let i=0;i<200000;i++){const t=now();const d=t-p;if(d>0&&d<min)min=d;p=t}return min}
+async function collectInfo(){
+ const n=navigator,G=[];const yes=b=>b?'対応':'非対応';
+ let ch={};try{if(n.userAgentData)ch=await n.userAgentData.getHighEntropyValues(['architecture','bitness','model','platformVersion','fullVersionList','formFactors','wow64'])}catch(e){}
+ const os=osGuess();let osv=os;if(ch.platform&&ch.platformVersion){osv=ch.platform+' '+ch.platformVersion;if(ch.platform==='Windows'){const mj=parseInt(ch.platformVersion);if(mj>=13)osv='Windows 11（'+ch.platformVersion+'）';else if(mj>0)osv='Windows 10（'+ch.platformVersion+'）'}}
+ const br=browserName();const fv=(ch.fullVersionList||[]).filter(b=>!/Not.?A.?Brand/i.test(b.brand)).map(b=>b.brand+' '+b.version).join(', ');
+ const hz=await refreshRate();
+ const mm=q=>matchMedia(q).matches;
+ // GL
+ let gli={};try{const c=document.createElement('canvas');const gl=c.getContext('webgl2')||c.getContext('webgl');if(gl){const ex=gl.getExtension('WEBGL_debug_renderer_info');gli={ver:gl.getParameter(gl.VERSION),sl:gl.getParameter(gl.SHADING_LANGUAGE_VERSION),vendor:ex?gl.getParameter(ex.UNMASKED_VENDOR_WEBGL):gl.getParameter(gl.VENDOR),renderer:ex?gl.getParameter(ex.UNMASKED_RENDERER_WEBGL):gl.getParameter(gl.RENDERER),tex:gl.getParameter(gl.MAX_TEXTURE_SIZE),rb:gl.getParameter(gl.MAX_RENDERBUFFER_SIZE),vp:Array.from(gl.getParameter(gl.MAX_VIEWPORT_DIMS)).join('×'),samples:gl.MAX_SAMPLES?gl.getParameter(gl.MAX_SAMPLES):'—',ext:(gl.getSupportedExtensions()||[]).length,aniso:(()=>{const a=gl.getExtension('EXT_texture_filter_anisotropic');return a?gl.getParameter(a.MAX_TEXTURE_MAX_ANISOTROPY_EXT):'—'})(),cbf:!!gl.getExtension('EXT_color_buffer_float'),tq:!!gl.getExtension('EXT_disjoint_timer_query_webgl2')};const l=gl.getExtension('WEBGL_lose_context');if(l)l.loseContext()}}catch(e){}
+ // WebGPU
+ let wg=null;try{if(n.gpu){const ad=await n.gpu.requestAdapter({powerPreference:'high-performance'});if(ad){const inf=ad.info||(ad.requestAdapterInfo?await ad.requestAdapterInfo():{});wg={vendor:inf.vendor||'—',arch:inf.architecture||'—',device:inf.device||'',desc:inf.description||'',fb:ad.isFallbackAdapter||(inf.isFallbackAdapter)||false,feat:[...ad.features].sort(),lim:ad.limits}}}}catch(e){}
+ // wasm features
+ const V=b=>{try{return WebAssembly.validate(new Uint8Array(b))}catch(e){return false}};
+ const simd=V([0,97,115,109,1,0,0,0,1,5,1,96,0,1,123,3,2,1,0,10,10,1,8,0,65,0,253,15,253,98,11]);
+ let est={};try{est=await n.storage.estimate()}catch(e){}
+ let bat=null;try{if(n.getBattery){const b=await n.getBattery();bat=`${Math.round(b.level*100)}%（${b.charging?'充電中':'バッテリー駆動'}）`}}catch(e){}
+ const cn=n.connection;
+ // media decode
+ const mc=[['H.264 4K60','video/mp4; codecs="avc1.640033"'],['HEVC 4K60','video/mp4; codecs="hvc1.1.6.L153.B0"'],['VP9 4K60','video/webm; codecs="vp09.00.51.08"'],['AV1 4K60','video/mp4; codecs="av01.0.12M.08"']];
+ const dec=[];for(const[k,t]of mc){let v='判定不可';try{if(n.mediaCapabilities){const q=await n.mediaCapabilities.decodingInfo({type:'file',video:{contentType:t,width:3840,height:2160,bitrate:2e7,framerate:60}});v=!q.supported?'非対応':q.powerEfficient?'対応・省電力（HW）':q.smooth?'対応（滑らか）':'対応（低速）'}}catch(e){}dec.push([k,v])}
+ let au={};try{const A=window.AudioContext||window.webkitAudioContext;if(A){const a=new A();au={sr:a.sampleRate,bl:a.baseLatency};a.close()}}catch(e){}
+ const tr=timerRes();
+ const mem=n.deviceMemory;
+ const scr=screen;const dpr=devicePixelRatio;
+ G.push({t:'端末・OS',rows:[['OS',osv],['機種',ch.model||(/iPhone/.test(n.userAgent)?'iPhone（機種名は非公開）':/iPad/.test(n.userAgent)?'iPad（機種名は非公開）':'非公開')],['フォームファクタ',(ch.formFactors||[]).join(', ')||(n.maxTouchPoints>0&&mm('(pointer:coarse)')?'モバイル/タブレット':'デスクトップ')],['CPU アーキテクチャ',ch.architecture?(ch.architecture+(ch.bitness?' '+ch.bitness+'bit':'')+(ch.wow64?'（WOW64）':'')):'非公開'],['論理コア数',n.hardwareConcurrency||'非公開'],['メモリ（概数）',mem?(mem+' GB'+(mem>=8?' 以上':'')+'（ブラウザが丸めた値）'):'非公開'],['バッテリー',bat||'取得不可'],['言語・地域',(n.languages||[n.language]).slice(0,3).join(', ')+' / '+Intl.DateTimeFormat().resolvedOptions().timeZone]]});
+ G.push({t:'ブラウザ',rows:[['ブラウザ',br],['詳細バージョン',fv||'—'],['User-Agent',n.userAgent],['セキュアコンテキスト',yes(isSecureContext)],['クロスオリジン分離',crossOriginIsolated?'有効':'無効（SharedArrayBuffer 不可）'],['タイマー分解能',tr<1e8?(tr*1000).toFixed(tr<.01?2:1)+' µs':'—'],['ストレージ枠',est.quota?(est.quota/1e9).toFixed(1)+' GB（使用 '+((est.usage||0)/1e6).toFixed(1)+' MB）':'取得不可'],['ネットワーク',cn?`${cn.effectiveType||'—'} / ${cn.downlink??'—'} Mbps / RTT ${cn.rtt??'—'} ms${cn.saveData?' / 節約モード':''}`:'取得不可']]});
+ G.push({t:'画面',rows:[['解像度（CSS）',`${scr.width}×${scr.height}`],['物理解像度（推定）',`${Math.round(scr.width*dpr)}×${Math.round(scr.height*dpr)}`],['ピクセル比',dpr.toFixed(2)],['描画更新レート（実測）',hz?Math.round(hz)+' Hz'+(hz<50?'（埋め込み表示・省電力で抑制されている可能性）':''):'計測不可'],['色深度',scr.colorDepth+' bit'],['色域',mm('(color-gamut: rec2020)')?'Rec.2020':mm('(color-gamut: p3)')?'Display P3':'sRGB'],['HDR',mm('(dynamic-range: high)')?'対応':'非対応'],['入力',`${mm('(pointer:coarse)')?'タッチ':'マウス等'} / 最大タッチ点 ${n.maxTouchPoints||0}`]]});
+ G.push({t:'GPU（WebGL）',rows:[['ベンダー',gli.vendor||'—'],['レンダラー',gli.renderer||'—'],['バージョン',gli.ver||'WebGL 非対応'],['GLSL',gli.sl||'—'],['最大テクスチャ',gli.tex?gli.tex+' px':'—'],['最大ビューポート',gli.vp||'—'],['MSAA 最大',gli.samples??'—'],['異方性フィルタ',gli.aniso??'—'],['拡張機能数',gli.ext??'—'],['浮動小数点描画',gli.ver?yes(gli.cbf):'—'],['GPU タイマー',gli.ver?yes(gli.tq):'—']]});
+ G.push({t:'GPU（WebGPU）',rows:wg?[['ベンダー',wg.vendor],['アーキテクチャ',wg.arch],['デバイス',wg.device||wg.desc||'非公開'],['ソフトウェア実装',wg.fb?'はい（性能は参考外）':'いいえ'],['最大バッファ',(wg.lim.maxBufferSize/2**20|0)+' MB'],['最大ストレージ束縛',(wg.lim.maxStorageBufferBindingSize/2**20|0)+' MB'],['ワークグループ共有メモリ',(wg.lim.maxComputeWorkgroupStorageSize/1024)+' KB'],['WG 最大スレッド',wg.lim.maxComputeInvocationsPerWorkgroup],['機能',wg.feat.join(', ')||'—']]:[['状態','非対応、または無効']]});
+ G.push({t:'動画デコード（4K60）',rows:dec});
+ const api=[['WebAssembly',typeof WebAssembly==='object'],['WASM SIMD',simd],['WASM スレッド',typeof SharedArrayBuffer==='function'&&crossOriginIsolated],['WebGL2',!!gli.ver&&/2\.0/.test(gli.ver)],['WebGPU',!!wg],['WebCodecs',typeof VideoEncoder==='function'],['OffscreenCanvas',typeof OffscreenCanvas==='function'],['OPFS',!!(n.storage&&n.storage.getDirectory)],['CompressionStream',typeof CompressionStream==='function'],['WebNN',!!n.ml],['WebXR',!!n.xr],['WebUSB',!!n.usb],['Web Bluetooth',!!n.bluetooth],['Web Serial',!!n.serial],['WebHID',!!n.hid],['Gamepad',!!n.getGamepads],['Vibration',!!n.vibrate],['Wake Lock',!!n.wakeLock],['Web Share',!!n.share],['File System Access',typeof showOpenFilePicker==='function'],['Compute Pressure',typeof PressureObserver==='function'],['View Transitions',!!document.startViewTransition]];
+ G.push({t:'オーディオ',rows:[['サンプルレート',au.sr?au.sr+' Hz':'—'],['基本遅延',au.bl!=null?(au.bl*1000).toFixed(1)+' ms':'—']]});
+ const osl=/^Windows 1[01]/.test(osv)?osv.replace(/（.*）/,''):os.replace(/^(iPhone|iPad|iPod) /,'');
+ const label=[ch.model||(/iPhone/.test(n.userAgent)?'iPhone':/iPad/.test(n.userAgent)?'iPad':''),osl,br].filter(Boolean).join(' · ');
+ const gname=(()=>{const r=gli.renderer||'';const m=r.match(/^ANGLE \([^,]+, (.+?)(?: \(0x[0-9a-fA-F]+\))?(?: Direct3D| vs_| OpenGL|, |\)$)/);let g=(m?m[1]:r).replace(/^ANGLE Metal Renderer: /,'').replace(/\((R|TM)\)/g,'').replace(/\s+/g,' ').trim();if(!g||/^(apple|webkit)/i.test(g)&&wg&&wg.arch&&wg.arch!=='apple')g=g||wg.arch;return g||(wg&&(wg.device||wg.desc||wg.arch))||''})();
+ return{groups:G,api,label,cores:n.hardwareConcurrency||null,gpu:gname,hz,raw:{ch,gli,wg:wg?{vendor:wg.vendor,arch:wg.arch,device:wg.device,desc:wg.desc,fb:wg.fb}:null}}}
+
+// ---------- scoring & render ----------
+const FLOOR=0.1;
+const ratio=t=>{const r=R[t.id];if(!r||r.err||!(r.v>0))return null;return t.lower?t.ref/r.v:r.v/t.ref};
+const score=t=>{const x=ratio(t);return t.pts&&x?Math.round(t.pts*x):0};
+function totals(){const c={};let tot=0;for(const k of CATS){const ts=T.filter(t=>t.cat===k.id&&t.pts&&R[t.id]);if(!ts.length){c[k.id]=0;continue}
+ let lw=0,sw=0;for(const t of ts){const x=ratio(t)||FLOOR;lw+=t.pts*Math.log(Math.max(x,FLOOR));sw+=t.pts}
+ c[k.id]=Math.round(k.ref*Math.exp(lw/sw));tot+=c[k.id]}return{c,tot}}
+const fmt=v=>v>=1000?Math.round(v).toLocaleString('ja-JP'):v>=100?v.toFixed(0):v>=10?v.toFixed(1):v.toFixed(2);
+function renderScore(){const{c,tot}=totals();const any=Object.keys(R).length>0;
+ $('total').textContent=any?tot.toLocaleString('ja-JP'):'—';
+ $('strips').innerHTML=CATS.map(k=>{const s=c[k.id];const w=Math.min(100,s/(k.ref*2)*100);return`<div class="strip"><span class="n">${esc(k.name)}</span><span class="s num">${any?s.toLocaleString('ja-JP'):'—'}</span><div class="t"><i style="width:${any?w:0}%"></i></div><span class="r">${any?'基準機比 ×'+(s/k.ref).toFixed(2):'基準機 '+k.ref.toLocaleString('ja-JP')+' 点'}</span></div>`}).join('');
+ let h='';for(const k of CATS){const ts=T.filter(t=>t.cat===k.id);let lastg='';h+=`<tr class="cat"><td colspan="4">${esc(k.name)}</td></tr>`;
+  for(const t of ts){const r=R[t.id];const s=score(t);const x=ratio(t);const w=x?Math.min(100,x/4*100):0;
+   h+=`<tr><td>${t.g!==lastg?`<span class="note">${esc(t.g)}</span>`:''}${esc(t.name)}${r&&r.err?`<span class="err">${esc(r.err)}</span>`:''}${r&&r.note?`<span class="note">${esc(r.note)}</span>`:''}<div class="mbar"><i style="width:${w}%"></i></div></td><td class="v">${r&&!r.err?esc(fmt(r.v))+' '+esc(t.unit):r?'—':'<span class="note">未計測</span>'}</td><td class="v hide-s cvb">${r&&!r.err&&r.cv!=null?'±'+(r.cv*100).toFixed(1)+'%':''}</td><td class="sc">${r?(x?'×'+(x>=10?x.toFixed(1):x.toFixed(2)):(t.pts?'×'+FLOOR+'<span class="note">失敗・非対応</span>':'')):''}${r&&!t.pts?'<span class="note">採点外</span>':''}</td></tr>`;lastg=t.g}}
+ $('tbody').innerHTML=h}
+function renderLat(){if(!LAT)return;const ok=LAT.filter(l=>l.ns);const mx=Math.max(...ok.map(l=>l.ns));const lab=b=>b>=1<<20?(b>>20)+' MB':(b>>10)+' KB';
+ $('lat').innerHTML=LAT.map(l=>`<div class="lrow"><span>${lab(l.sz)}</span><div class="b"><i style="width:${l.ns?Math.max(2,l.ns/mx*100):0}%"></i></div><span>${l.ns?l.ns.toFixed(1)+' ns':'確保失敗'}</span></div>`).join('')}
+function renderInfo(){if(!INFO)return;$('dev').textContent=INFO.label+(INFO.gpu?' · '+INFO.gpu:'');
+ $('ig').innerHTML=INFO.groups.map(g=>`<div class="ib"><h3>${esc(g.t)}</h3><dl>${g.rows.map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl></div>`).join('')+`<div class="ib"><h3>使えるWeb API</h3><div class="chips">${INFO.api.map(([k,v])=>`<span class="${v?'on':''}">${esc(k)}${v?'':' ×'}</span>`).join('')}</div></div>`}
+const HK='wbx-history';
+function loadH(){try{return JSON.parse(localStorage.getItem(HK)||'[]')}catch(e){return[]}}
+function saveH(a){try{localStorage.setItem(HK,JSON.stringify(a.slice(-30)))}catch(e){}}
+function renderHist(cur){const a=loadH();if(!a.length){$('hl').innerHTML='<p class="small">まだ記録はありません。</p>';return}
+ const mx=Math.max(...a.map(x=>x.total),1);
+ $('hl').innerHTML=a.slice().reverse().map(x=>`<div class="hrow${cur&&x.t===cur?' cur':''}"><div><b>${esc(x.label||'端末')}</b><div class="small">${esc(new Date(x.t).toLocaleString('ja-JP'))} · ${x.mode==='pre'?'精密':'標準'}${x.ver!==VER?' · 旧体系':''}${x.invalid?' · 無効の可能性':''}</div></div><div class="b"><i style="width:${x.total/mx*100}%"></i></div><span class="s">${x.total.toLocaleString('ja-JP')}</span></div>`).join('')}
+
+const stat=(s,p)=>{$('stat').textContent=s;if(p!=null)$('bar').style.width=(p*100).toFixed(1)+'%'};
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&running)hidden=true});
+
+async function runAll(){
+ if(running)return;running=true;hidden=false;R={};LAT=null;MT=null;renderScore();
+ $('run').disabled=$('sus').disabled=true;$('copy').disabled=$('copys').disabled=true;
+ const mode=$('mode').value,P=MODES[mode];
+ const steps=['init','c_int','c_fp','c_wint','c_wfp','c_json','c_text','c_sort','c_sha','c_gz','mt','mem','lat','store','gl','wg','u_dom','u_c2d','u_img','u_vid'];let si=0;
+ const step=lbl=>stat(lbl,si++/steps.length);
+ const t0=now();let wk=null,pool=[];
+ try{
+  if(!INFO){step('端末情報を取得中…');INFO=await collectInfo();renderInfo()}else si++;
+  wk=mkWorker();const wi=await wk.call('init',WASM);const wasmErr=wi===true?null:wi;
+  await wk.call('warm',{ms:400});
+  for(const id of['int','fp','wint','wfp','json','text','sort','sha','gz']){const t=T.find(x=>x.id==='c_'+id);step('CPU シングルコア：'+t.name);
+   if(wasmErr&&(id==='wint'||id==='wfp')){R[t.id]={err:'WebAssembly 実行不可：'+wasmErr};renderScore();continue}
+   try{R[t.id]=await wk.call('single',{id,P})}catch(e){R[t.id]={err:e.message}}renderScore();await frame()}
+  // multi-core
+  step(`CPU マルチコア：並列度を確認中`);
+  try{const rep=cores();pool=Array.from({length:rep},mkWorker);await Promise.all(pool.map(w=>w.call('warm',{ms:300})));
+   const rateOf=async ws=>(await Promise.all(ws.map(w=>w.call('mt',{kind:'int',ms:500})))).reduce((a,b)=>a+b,0);
+   let best=await rateOf(pool);
+   while(pool.length<32){const ex=Array.from({length:Math.max(2,Math.ceil(pool.length/2))},mkWorker);await Promise.all(ex.map(w=>w.call('warm',{ms:300})));
+    stat(`CPU マルチコア：${pool.length+ex.length} スレッドで並列度を確認中`,null);const trial=[...pool,...ex];const r=await rateOf(trial);
+    let ok=false;if(r>best*1.12){const b2=await rateOf(pool),r2=await rateOf(trial);ok=r2>b2*1.12;if(ok)best=r2}
+    if(ok){pool=trial}else{ex.forEach(w=>w.kill());break}}
+   MT={n:pool.length,reported:rep};
+   for(const k of['int','fp','mix']){const rates=[];for(let rr=0;rr<(mode==='pre'?3:2);rr++){const rs=await Promise.all(pool.map(w=>w.call('mt',{kind:k,ms:P.mt/(mode==='pre'?3:2)})));rates.push(rs.reduce((a,b)=>a+b,0))}
+    const single=await pool[0].call('mt',{kind:k,ms:Math.min(800,P.mt/2)});MT[k]={multi:med(rates),single};R['m_'+k]={v:med(rates),cv:cvf(rates),note:`1スレッド比 ×${(med(rates)/single).toFixed(2)}`};renderScore();await frame()}
+  }catch(e){for(const k of['int','fp','mix'])if(!R['m_'+k])R['m_'+k]={err:e.message}}
+  finally{pool.forEach(w=>w.kill());pool=[]}
+  if(MT&&MT.int)$('mtinfo').textContent=`マルチコア：ブラウザ申告 ${MT.reported} スレッド、実測で有効だったのは ${MT.n} スレッド。${MT.n} スレッドで1スレッドの ${(MT.int.multi/MT.int.single).toFixed(2)} 倍（整数演算）。理想値に対する並列効率 ${(MT.int.multi/MT.int.single/MT.n*100).toFixed(0)}%。高性能コアと高効率コアが混在する端末では効率が下がるのが普通です。`;
+  // memory
+  step('メモリ帯域・オブジェクト生成');
+  try{const m=await wk.call('mem',{P});R.r_read=m.read;R.r_write=m.write;R.r_copy=m.copy;R.r_alloc=m.alloc;if(m.sz<32<<20)R.r_read.note='メモリ不足のため8MBで計測'}catch(e){for(const k of['r_read','r_write','r_copy','r_alloc'])R[k]={err:e.message}}renderScore();
+  step('メモリ遅延（キャッシュ階層）');
+  try{LAT=await wk.call('lat',{P});const big=[...LAT].reverse().find(l=>l.ns);R.r_lat=big?{v:big.ns,cv:big.cv,note:big.sz<64<<20?`${big.sz>>20}MB で計測`:''}:{err:'計測できません'};renderLat()}catch(e){R.r_lat={err:e.message}}renderScore();
+  step('ストレージ（OPFS / IndexedDB）');
+  try{const s=await withTimeout(wk.call('store',{P}),60000,'ストレージ応答なし');
+   if(s.ow){R.s_ow=s.ow;R.s_or=s.or}else{R.s_ow=R.s_or={err:'OPFS 利用不可：'+s.oerr}}
+   if(s.iw){R.s_iw=s.iw;R.s_io=s.io}else{R.s_iw=R.s_io={err:'IndexedDB 利用不可：'+s.ierr}}}catch(e){for(const k of['s_ow','s_or','s_iw','s_io'])R[k]={err:e.message}}renderScore();
+  wk.kill();wk=null;
+  // GPU
+  step('GPU：WebGL2 シェーダ・テクスチャ・ポリゴン');await frame();
+  try{const g=await gpuGL(P);Object.assign(R,g)}catch(e){for(const k of['g_alu','g_tex','g_geo'])if(!R[k])R[k]={err:e.message}}renderScore();
+  step('GPU：WebGPU コンピュート');await frame();
+  try{const g=await withTimeout(gpuWG(P),60000,'WebGPU 応答なし');Object.assign(R,g);if(INFO.raw.wg&&INFO.raw.wg.fb){R.g_mm.note=R.g_bw.note='ソフトウェア実装'}}catch(e){for(const k of['g_mm','g_bw'])if(!R[k])R[k]={err:e.message}}renderScore();
+  // UX
+  step('UX：DOM 生成・レイアウト');await frame();try{R.u_dom=uxDom(P)}catch(e){R.u_dom={err:e.message}}renderScore();
+  step('UX：Canvas 2D 描画');await frame();try{R.u_c2d=uxCanvas(P)}catch(e){R.u_c2d={err:e.message}}renderScore();
+  step('UX：画像デコード');await frame();try{R.u_img=await uxImg(P)}catch(e){R.u_img={err:e.message}}renderScore();
+  step('UX：動画エンコード');await frame();try{R.u_vid=await uxVideo(P)}catch(e){R.u_vid={err:e.message}}renderScore();
+  const{c,tot}=totals();const dur=(now()-t0)/1000;
+  LAST={ver:VER,date:new Date().toISOString(),mode,durationSec:+dur.toFixed(1),total:tot,categories:c,invalid:hidden,device:{label:INFO.label,gpu:INFO.gpu,cores:INFO.cores,refreshHz:INFO.hz?Math.round(INFO.hz):null,ua:navigator.userAgent,detail:INFO.raw},tests:T.map(t=>({id:t.id,name:t.name,ratio:ratio(t)!=null?+ratio(t).toFixed(4):null,value:R[t.id]&&R[t.id].v!=null?+R[t.id].v.toPrecision(5):null,unit:t.unit,cv:R[t.id]&&R[t.id].cv!=null?+R[t.id].cv.toFixed(4):null,score:score(t),error:R[t.id]&&R[t.id].err||null,note:R[t.id]&&R[t.id].note||null})),latency:LAT,multicore:MT};
+  const h=loadH();const ts=Date.now();h.push({t:ts,ver:VER,mode,total:tot,cats:c,label:INFO.label,invalid:hidden});saveH(h);renderHist(ts);
+  stat(hidden?`完了（${dur.toFixed(0)}秒）。計測中にタブが背面に回ったため、結果は低めに出ている可能性があります。`:`完了（${dur.toFixed(0)}秒）。総合 ${tot.toLocaleString('ja-JP')} 点。`,1);
+  $('copy').disabled=$('copys').disabled=false;
+ }catch(e){stat('エラーで中断しました：'+e.message,null)}
+ finally{if(wk)wk.kill();pool.forEach(w=>w.kill());running=false;$('run').disabled=$('sus').disabled=false}}
+
+async function runSus(){
+ if(running)return;running=true;$('run').disabled=$('sus').disabled=true;
+ const n=cores(),pool=Array.from({length:n},mkWorker);const pts=[];const c=$('susc');c.innerHTML='';
+ try{await Promise.all(pool.map(w=>w.call('warm',{ms:300})));
+  for(let i=0;i<30;i++){stat(`持続性能テスト：${i*2} / 60 秒`,i/30);const rs=await Promise.all(pool.map(w=>w.call('mt',{kind:'int',ms:2000})));pts.push(rs.reduce((a,b)=>a+b,0));
+   const mx=Math.max(...pts);c.innerHTML=pts.map(p=>`<i class="${p<mx*.85?'hot':''}" style="height:${p/mx*100}%"></i>`).join('');}
+  const first=med(pts.slice(0,5)),last=med(pts.slice(-5)),mx=Math.max(...pts),mn=Math.min(...pts);
+  $('susk').textContent=`持続率 ${(last/first*100).toFixed(0)}%`;
+  $('susd').textContent=`最初10秒 ${fmt(first)} → 最後10秒 ${fmt(last)} M回/s（${n} スレッド合計）。最大 ${fmt(mx)}、最小 ${fmt(mn)}。赤い棒は最大値の85%未満に落ちた区間です。`;
+  stat('持続性能テスト完了',1);
+  if(LAST)LAST.sustained={ratio:+(last/first).toFixed(3),series:pts.map(p=>+p.toFixed(1))};
+ }catch(e){stat('持続性能テストを中断しました：'+e.message,null)}
+ finally{pool.forEach(w=>w.kill());running=false;$('run').disabled=$('sus').disabled=false}}
+
+async function copyText(s){const o=$('out');try{await navigator.clipboard.writeText(s);stat('クリップボードにコピーしました',null);o.hidden=true}catch(e){o.hidden=false;o.value=s;o.focus();o.select();stat('自動コピーできないため、下の欄から手動でコピーしてください',null)}}
+$('run').addEventListener('click',runAll);
+$('sus').addEventListener('click',runSus);
+$('copy').addEventListener('click',()=>{if(LAST)copyText(JSON.stringify(LAST,null,1))});
+$('copys').addEventListener('click',()=>{if(!LAST)return;const c=LAST.categories;copyText(`ブラウザ総合ベンチマーク ${VER}（${LAST.mode==='pre'?'精密':'標準'}）\n${LAST.device.label}${LAST.device.gpu?' / '+LAST.device.gpu:''}\n総合 ${LAST.total.toLocaleString('ja-JP')}\nCPU ${c.cpu.toLocaleString('ja-JP')} / GPU ${c.gpu.toLocaleString('ja-JP')} / メモリ・ストレージ ${c.mem.toLocaleString('ja-JP')} / UX ${c.ux.toLocaleString('ja-JP')}\n${new Date(LAST.date).toLocaleString('ja-JP')}`)});
+$('clr').addEventListener('click',()=>{saveH([]);try{localStorage.removeItem(HK)}catch(e){}renderHist()});
+renderScore();renderHist();
+collectInfo().then(i=>{if(!INFO){INFO=i;renderInfo()}}).catch(e=>{$('dev').textContent='端末情報の取得に失敗：'+e.message});
+window.__wbx={get R(){return R},get LAST(){return LAST},runAll};
+}
+</script>
+</body>
+</html>
