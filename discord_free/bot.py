@@ -4067,6 +4067,7 @@ class FreeBot(discord.Client):
     # 制限系で止まった注文は outcome が付くため、ここには来ない（自動再開しない）。
     PHANPARA_RESUME_EVERY = 1800        # 30分
     PHANPARA_RESUME_MAX_ATTEMPTS = 12   # 1回の起動あたりの自動再開の上限（約6時間分）
+    PHANPARA_PENDING_SAME_ERROR_MAX = 3  # 同一理由の pending がこの回数続いたら自動再開を止める
 
     def _phanpara_start_task(self, order_id: str, ref: str) -> bool:
         """phanparaジョブを1本だけ始める（実行中なら始めない）。始めたら True。"""
@@ -6065,7 +6066,63 @@ class FreeBot(discord.Client):
                 if uid:
                     await self.give_customer_role(uid)
             elif r.get("pending"):
-                # 経過保存済み・再開可能（上限時間・途中失敗）。結果は入れず、定期再開に任せる
+                # 経過保存済み・再開可能（上限時間・途中失敗）。結果は入れず、定期再開に任せる。
+                # 理由は Discord 通知だけでなく app.log にも必ず残す
+                # （通知が流れたあとでも、止まっている理由をログから追えるように）。
+                log.warning("free: phanpara pending (%s・%s・%s) code=%s error=%s",
+                            ref, menu, kind, r.get("code") or "",
+                            str(r.get("error") or "")[:300])
+                if r.get("code") == "version_outdated":
+                    # バージョン拒否（HTTP 426）は再試行しても直らない。石垢生産を
+                    # 一時停止し、この注文の自動再開も止めて管理者に更新を促す。
+                    # 更新＋再起動後は通常の再開経路で続きから回る（確定失敗にしない）。
+                    await self._phanpara_stock_pause("バージョン拒否（HTTP 426）のため")
+                    state = getattr(self, "_phanpara_resume_state", None)
+                    if state is None:
+                        state = self._phanpara_resume_state = {}
+                    state.setdefault(ref, {"attempts": 0, "last": 0.0,
+                                           "notified": False})["paused"] = True
+                    await self.notify(
+                        "⏸ **ファンパレ：バージョン拒否で生産を一時停止しました**\n"
+                        f"理由：{str(r.get('error') or '')[:300]}\n"
+                        "アプリ更新への追従（environment_data と鍵の差し替え）が必要です。"
+                        "手順は docs/PHANPARA_VERSION_UPDATE.md。更新後に再起動すれば、"
+                        "止まっている分は経過保存から再開します。")
+                    return
+                # 回路遮断：同一理由の pending が続くものは、再開しても同じ壁で
+                # 止まるだけ（夢幻廻楼の状態未作成で生産20件が繰り返した実例）。
+                # 上限回数（PHANPARA_RESUME_MAX_ATTEMPTS）まで回さず早めに止めて
+                # 管理者判断に回す。止めた分は paused=True で定期再開から外れ、
+                # 手動再実行（phanpara_manual_run が状態をリセット）で再開できる。
+                # 時間上限・手動停止（stopped）は進んでいる分なので数えない。
+                if not r.get("stopped"):
+                    state = getattr(self, "_phanpara_resume_state", None)
+                    if state is None:
+                        state = self._phanpara_resume_state = {}
+                    st = state.setdefault(ref, {"attempts": 0, "last": 0.0,
+                                                "notified": False})
+                    error = str(r.get("error") or "")
+                    if st.get("last_error") == error:
+                        st["same_error"] = int(st.get("same_error") or 0) + 1
+                    else:
+                        st["last_error"] = error
+                        st["same_error"] = 1
+                    limit = int(getattr(self, "PHANPARA_PENDING_SAME_ERROR_MAX", 3))
+                    if st["same_error"] >= limit:
+                        st["paused"] = True
+                        log.warning(
+                            "free: phanpara 同一理由の pending が %d 回続いたため"
+                            "自動再開を止めました (%s): %s",
+                            st["same_error"], ref, error[:300])
+                        await self.notify(
+                            f"⏸ **ファンパレ代行：同じ理由で{st['same_error']}回止まったため"
+                            f"自動再開を止めました**（{phanpara_mod.menu_label(menu)}{who}"
+                            f"・受付番号 `{ref}`）\n"
+                            f"理由：{error[:200]}\n"
+                            "経過は保存済みで、結果は確定させていません。"
+                            "直したあとは管理パネル「🌀 ファンパレ」→"
+                            "「🌀 ファンパレ作業待ち」から手動で再実行できます。")
+                        return
                 if uid:
                     await self.dm(uid, "🔄 代行を続けています。経過は保存済みで、終わったらまた連絡します。")
                 await self.notify(f"🌀 **ファンパレ代行は継続中**：{phanpara_mod.menu_label(menu)}{who}\n"
