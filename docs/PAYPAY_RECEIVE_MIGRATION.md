@@ -286,6 +286,22 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+- **2026-12-17 ファンパレ新規垢の夢幻廻楼状態を作成してから回収する修正＋pending回路遮断（ブランチ fix/phanpara-version-guard・未push）**
+  - 依頼・経緯：426ガード反映後の生産20件が夢幻廻楼フェーズで「夢幻廻楼が未解放です」PhaseStop → pending返しを繰り返し、完成在庫0件が続いた（実測1件：ストーリー353/353完了・外伝23件回収済み・残高43,150で tower 開始直後に停止）。進行はサーバー保存済みで、直せば続きから救える。
+  - 原因と修正：新規垢では suites の UserTowerState が未作成（None）で、_require_tower_unlocked が作成APIを呼ばず PhaseStop を投げていた。外伝（PR #23）と同じ形で、アプリの作成API（POST /users/{playerId}/tower-states・UserTowerCreate・Request は PlayerId のみ。endpoints.txt／dump.cs で実在確認）で状態を作成してから進み、作成できなければ理由（作成APIの HTTP ステータス）付き PhaseStop にするよう変更。tower／tower_extra／secret はすべてこの経路を通る。
+  - スペシャルクエスト：UserSpecialQuest の作成APIは実在しない（endpoints／dump.cs とも UserSpecialQuestCreate 相当なし。あるのは {userSpecialQuestId} 付き play/complete のみ）ため、推測で叩くコードは入れていない。未作成（None）の場合は None参照の例外で pending を繰り返さず、外伝と同じく飛ばして後続フェーズを続ける形に整えた（achievements が None の場合も空として扱う）。
+  - pending の見える化と回路遮断：phanpara_run_job の pending 理由を Discord 管理通知だけでなく app.log にも log.warning で必ず残す。同一理由の pending が3回続いたら、その注文の自動再開を止めて（paused=True）管理者に知らせる回路遮断を追加（時間上限・手動停止は数えない。手動再実行で状態がリセットされ再開できる。既存の自動再開上限12回とは別に早めに止める）。
+  - お金への影響：なし（料金・注文・在庫販売の挙動は不変。止まっていた生産が続きから回るようになるだけ）。
+  - テスト：tower状態作成で進む／secretも作成する／作成失敗は理由付きPhaseStop／special未作成は飛ばす、の4件と、同一理由pending3回で回路遮断＋ログ、の1件を追加。ファンパレ関連3ファイル77件成功（426ガード分含む）。実通信なし。
+  - 主なファイル：discord_free/phanpara_client/runner.py・discord_free/bot.py・test_discord_phanpara_engine.py・test_discord_phanpara.py
+
+- **2026-12-16 ファンパレのバージョン拒否（HTTP 426）を検知して生産を止めるガード（ブランチ fix/phanpara-version-guard）**
+  - 依頼・経緯：v4.1.0 公開（12/15朝）で旧バージョンの refresh/login が 426 で拒否され続け、失敗理由を捨てていたため生産20件が無言で再開を繰り返して在庫0が続いた。復旧（新鍵抽出→差し替え→20件再開）は同日夕方に完了し、再発防止として追加。
+  - 修正：セッション再開の失敗理由（refresh/login 両方の HTTP ステータスと ApiError Code/Message。トークンは含めない）を必ずログと結果 error に残す。426 は code="version_outdated"・pending=True（確定失敗にせず、更新後に経過から再開）。ランナー側も 426 は再試行せず VersionStop で即止める。ボットは version_outdated で石垢生産を一時停止し、その注文の自動再開を止めて管理者に更新を促す（更新＋再起動後は通常再開）。更新手順を docs/PHANPARA_VERSION_UPDATE.md に記録（表記だけ上げると鍵ローテーションで 500 になる注意、env 復号による鍵の証明、バックアップ・再プローブ・再起動確認まで）。
+  - お金への影響：なし（料金・注文・在庫販売の挙動は不変。426 のときだけ生産が止まって通知が出る）。
+  - テスト：test_discord_phanpara_engine.py に、再開時 426→version_outdated・pending・理由付き／500→理由付き pending／ランナー 426 は再試行なしで VersionStop、の3件を追加。実通信なし。
+  - 主なファイル：discord_free/phanpara_engine.py・discord_free/phanpara_client/runner.py・discord_free/bot.py・docs/PHANPARA_VERSION_UPDATE.md・test_discord_phanpara_engine.py
+
 - **2026-12-14 ファンパレ新規垢の外伝状態を作成してから回収するよう修正（ブランチ fix/phanpara-gaiden-none）**
   - 依頼：オーナー指示の石垢毎日生産の初回確認で、在庫0・生産ジョブの外伝フェーズ失敗が繰り返し出ていた。
   - 原因と修正：新規垢では suites の UserMainExtraQuest が未作成（None）で、phase_gaiden がそのまま参照して TypeError になっていた。アプリと同じ UserMainExtraQuestCreate（POST /users/{playerId}/main-extra-quests）で状態を作成してから外伝へ進み、作成できなければ外伝だけ飛ばして後続フェーズを続けるよう変更。UserMainExtraQuestAchievements が None の場合も空として扱う。

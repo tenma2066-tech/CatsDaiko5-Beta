@@ -21,10 +21,14 @@ class FakeResp:
 class FakeClient:
     """verify/execute/login/refresh/登録/返却発行の呼び出しを記録する偽クライアント。"""
 
-    def __init__(self, verify_status=200, execute_status=200):
+    def __init__(self, verify_status=200, execute_status=200,
+                 refresh_status=200, login_status=200):
         self.calls = []
         self.verify_status = verify_status
         self.execute_status = execute_status
+        self.refresh_status = refresh_status
+        self.login_status = login_status
+        self.last_payload = None
         self.player_id = "pid-1"
 
     def verify_transfer(self, tid, pw):
@@ -37,11 +41,15 @@ class FakeClient:
 
     def login(self):
         self.calls.append(("login",))
-        return FakeResp(200)
+        if self.login_status != 200:
+            self.last_payload = {"Code": 1021805001, "Message": "Server Error"}
+        return FakeResp(self.login_status)
 
     def refresh(self):
         self.calls.append(("refresh",))
-        return FakeResp(200)
+        if self.refresh_status != 200:
+            self.last_payload = {"Code": 1021805001, "Message": "Server Error"}
+        return FakeResp(self.refresh_status)
 
     def create_user(self, name):
         self.calls.append(("create_user", name))
@@ -170,6 +178,60 @@ class EngineGateTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([c[0] for c in client.calls], ["refresh", "update_password"])
         self.assertEqual(r["currency_spent"], 80 + 240)   # 消費は再開しても引き継ぐ
 
+    async def test_resume_version_rejection_is_pending_with_detail(self):
+        # v4.1.0 公開時の実例：refresh/login とも HTTP 426。確定失敗にせず、
+        # code と理由（ステータス＋ApiError）を結果に残す。
+        client = FakeClient(refresh_status=426, login_status=426)
+        patches = self._patch_engine(client)
+        for p in patches:
+            p.start()
+        try:
+            with patch.dict(os.environ, {"PHANPARA_LIVE": "1"}):
+                with self.assertLogs("discord_free.phanpara_engine", level="WARNING"):
+                    r = await E.run_order("RF1", "initial",
+                                          saved={"registered": True})
+        finally:
+            for p in patches:
+                p.stop()
+        self.assertEqual((r["ok"], r["code"], r["pending"]),
+                         (False, "version_outdated", True))
+        self.assertIn("refresh HTTP 426", r["error"])
+        self.assertIn("login HTTP 426", r["error"])
+        self.assertIn("1021805001", r["error"])
+        self.assertEqual([c[0] for c in client.calls], ["refresh", "login"])
+
+    async def test_resume_other_failure_keeps_detail(self):
+        client = FakeClient(refresh_status=500, login_status=500)
+        patches = self._patch_engine(client)
+        for p in patches:
+            p.start()
+        try:
+            with patch.dict(os.environ, {"PHANPARA_LIVE": "1"}):
+                r = await E.run_order("RF1", "full", "AbCd1234EfGh56", "pw1234",
+                                      saved={"executed": True})
+        finally:
+            for p in patches:
+                p.stop()
+        self.assertEqual((r["ok"], r["pending"]), (False, True))
+        self.assertNotIn("code", r)
+        self.assertIn("refresh HTTP 500", r["error"])
+        self.assertIn("login HTTP 500", r["error"])
+
+    async def test_runner_version_stop_is_pending(self):
+        client = FakeClient()
+        FakeRunner.raise_exc = R.VersionStop("バージョン拒否 HTTP 426")
+        patches = self._patch_engine(client)
+        for p in patches:
+            p.start()
+        try:
+            with patch.dict(os.environ, {"PHANPARA_LIVE": "1"}):
+                r = await E.run_order("RF1", "full", "AbCd1234EfGh56", "pw1234")
+        finally:
+            for p in patches:
+                p.stop()
+        self.assertEqual((r["ok"], r["code"], r["pending"]),
+                         (False, "version_outdated", True))
+
     async def test_restriction_stops_and_returns_account(self):
         client = FakeClient()
         FakeRunner.raise_exc = R.StopAll("制限系応答 HTTP 403")
@@ -279,6 +341,13 @@ class RunnerSafetyTest(unittest.TestCase):
         with self.assertRaises(R.StopAll):
             runner.call("GET", "/users/pid-1/suites", "UserSuitesIndex")
 
+    def test_version_rejection_stops_without_retry(self):
+        runner, client = self._runner(
+            [self._resp(426, {"Code": 1021805001, "Message": "Server Error"})])
+        with self.assertRaises(R.VersionStop):
+            runner.call("GET", "/users/pid-1/suites", "UserSuitesIndex")
+        self.assertEqual(len(client.transport.requests), 1)   # 再試行しても直らない
+
     def test_captcha_stops_all(self):
         runner, _c = self._runner([self._resp(400, {"Code": 11, "Message": "NeedReCaptcha"})])
         with self.assertRaises(R.StopAll):
@@ -326,6 +395,81 @@ class RunnerSafetyTest(unittest.TestCase):
         self.assertTrue(create_req.url.endswith("/users/pid-1/main-extra-quests"))
         self.assertEqual(create_req.headers["Operation-Id"], "UserMainExtraQuestCreate")
         self.assertIn("/main-extra-quests/42", runner.battle_quest.call_args.args[4])
+
+    def test_tower_creates_missing_state(self):
+        # 新規垢は UserTowerState が None。作成APIで用意してから夢幻廻楼へ進む
+        # （作成しないと PhaseStop → pending 繰り返しで生産が止まった実例）。
+        suites = {"UserParam": {"Restricted": False, "Ap": 250},
+                  "UserItems": [], "UserTowerState": None}
+        suites_after = dict(suites, UserTowerState={
+            "UserTowerStateId": 77, "MaxFloor": 1})
+        runner, client = self._runner([
+            self._resp(200, suites),
+            self._resp(200, {"UserTowerState": {"UserTowerStateId": 77,
+                                                "MaxFloor": 0},
+                             "UserTowerStages": []}),
+            self._resp(200, suites_after),
+        ])
+        runner.masters = SimpleNamespace(table=lambda name: (
+            [{"Floor": 1, "TowerStageId": 1001}]
+            if name == "TowerStageMasters" else []))
+        runner.ensure_deck = unittest.mock.Mock()
+        runner.tower_battle = unittest.mock.Mock()
+        out = runner.phase_tower()
+        self.assertEqual(out, {"done": 1, "max_floor": 1, "top": 1})
+        create_req = client.transport.requests[1]
+        self.assertEqual(create_req.method, "POST")
+        self.assertTrue(create_req.url.endswith("/users/pid-1/tower-states"))
+        self.assertEqual(create_req.headers["Operation-Id"], "UserTowerCreate")
+        self.assertEqual(create_req.body, {"PlayerId": "pid-1"})
+        runner.tower_battle.assert_called_once_with(1001, 1)
+
+    def test_secret_also_creates_missing_tower_state(self):
+        # 秘境も同じ _require_tower_unlocked を通る（状態未作成で止まらない）。
+        suites = {"UserParam": {"Restricted": False, "Ap": 250},
+                  "UserItems": [], "UserTowerState": None}
+        runner, client = self._runner([
+            self._resp(200, suites),
+            self._resp(200, {"UserTowerState": {"UserTowerStateId": 77,
+                                                "MaxFloor": 90},
+                             "UserTowerStages": []}),
+            self._resp(200, suites),
+        ])
+        runner.masters = SimpleNamespace(table=lambda name: [])
+        out = runner.phase_secret()
+        self.assertEqual(out, {"done": 0, "skipped": []})
+        self.assertEqual(client.transport.requests[1].headers["Operation-Id"],
+                         "UserTowerCreate")
+
+    def test_tower_create_failure_is_phase_stop(self):
+        # 作成APIが失敗し、再取得しても状態が無ければ理由付き PhaseStop。
+        suites = {"UserParam": {"Restricted": False, "Ap": 250},
+                  "UserItems": [], "UserTowerState": None}
+        runner, _c = self._runner([
+            self._resp(200, suites),
+            self._resp(500, {"Code": 1, "Message": "err"}),
+            self._resp(200, suites),
+        ])
+        runner.masters = SimpleNamespace(table=lambda name: (
+            [{"Floor": 1, "TowerStageId": 1001}]
+            if name == "TowerStageMasters" else []))
+        with self.assertRaises(R.PhaseStop) as cm:
+            runner.phase_tower()
+        self.assertIn("夢幻廻楼の状態を作成できませんでした", str(cm.exception))
+        self.assertIn("HTTP 500", str(cm.exception))
+
+    def test_special_missing_state_is_skipped(self):
+        # UserSpecialQuest の作成APIは実在しないため、None なら例外にせず
+        # 飛ばして後続フェーズを続ける（achievements が None でも落ちない）。
+        suites = {"UserParam": {"Restricted": False, "Ap": 250},
+                  "UserItems": [], "UserSpecialQuest": None,
+                  "UserSpecialQuestAchievements": None}
+        runner, client = self._runner([self._resp(200, suites)])
+        runner.ensure_deck = unittest.mock.Mock()
+        out = runner.phase_special()
+        self.assertEqual(out, {"done": 0, "skipped": True, "cleared": 0})
+        runner.ensure_deck.assert_not_called()
+        self.assertEqual(len(client.transport.requests), 1)   # 推測で叩かない
 
     def test_ap_spend_cap_blocks_currency_recovery(self):
         # 無料・アイテムなし＋廻珠消費が上限を超える場合は回復を実行しない

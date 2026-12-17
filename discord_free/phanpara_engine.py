@@ -243,6 +243,42 @@ def _issue_return(client) -> dict:
     return {"return_transfer_id": transfer_id, "return_password": password}
 
 
+def _api_error_detail(client) -> str:
+    """直近応答の ApiError Code/Message だけを文字列にする（トークンは含めない）。"""
+    payload = getattr(client, "last_payload", None)
+    if isinstance(payload, dict) and ("Code" in payload or "code" in payload):
+        return (f" errCode={payload.get('Code', payload.get('code'))}"
+                f" errMessage={payload.get('Message', payload.get('message'))}")
+    return ""
+
+
+def _resume_session(client, job) -> dict | None:
+    """refresh→login でセッションを再開する。成功なら None、失敗なら結果 dict。
+
+    失敗理由（両方の HTTP ステータスと ApiError）は必ずログと error に残す。
+    2026-12-15〜16、理由を捨てていたため v4.1.0 公開によるバージョン拒否
+    （HTTP 426）に気づけず、20件が無言で再開を繰り返した。
+    426 は code="version_outdated"・pending=True（更新後に再開できるので
+    確定失敗にしない）。生産の一時停止と管理者通知はボット側が担う。"""
+    resp = client.refresh()
+    if resp.status == 200:
+        return None
+    refresh_detail = f"refresh HTTP {resp.status}{_api_error_detail(client)}"
+    resp = client.login()
+    if resp.status == 200:
+        return None
+    login_detail = f"login HTTP {resp.status}{_api_error_detail(client)}"
+    detail = f"{refresh_detail} / {login_detail}"
+    log.warning("phanpara session resume failed (%s): %s", job.ref, detail)
+    if resp.status == 426 or "refresh HTTP 426" in refresh_detail:
+        return {"ok": False, "code": "version_outdated", "pending": True,
+                "error": ("アプリのバージョンが古く、サーバーに拒否されています"
+                          f"（{detail}）。environment_data と鍵の更新が必要です。"
+                          "経過は保存済みで、更新後に再開できます。")}
+    return {"ok": False, "pending": True,
+            "error": f"セッションの再開に失敗しました（{detail}）。管理者確認が必要です。"}
+
+
 def _run_sync(job: _Job, menu: str, transfer_id: str, password: str,
               saved: dict | None, save_cb, loop=None) -> dict:
     """注文1件の実行（同期・スレッドで実行）。結果 dict を返す。
@@ -250,7 +286,8 @@ def _run_sync(job: _Job, menu: str, transfer_id: str, password: str,
     pending=True は「経過保存済み・再開可能」（outcome を確定しない）。
     制限系は code="restriction" で pending=False（自動再開しない）。"""
     from .phanpara_client.masters import MasterCache
-    from .phanpara_client.runner import PHASE_LABELS, PhaseStop, Runner, StopAll
+    from .phanpara_client.runner import (PHASE_LABELS, PhaseStop, Runner,
+                                        StopAll, VersionStop)
 
     progress = dict(saved or {})
     client = None
@@ -293,12 +330,9 @@ def _run_sync(job: _Job, menu: str, transfer_id: str, password: str,
                 took_over = True
                 _progress_save(registered=True)
             else:
-                resp = client.refresh()
-                if resp.status != 200:
-                    resp = client.login()
-                if resp.status != 200:
-                    return {"ok": False, "pending": True,
-                            "error": "セッションの再開に失敗しました（管理者確認が必要です）"}
+                failure = _resume_session(client, job)
+                if failure is not None:
+                    return failure
         else:
             if not progress.get("executed"):
                 resp = client.verify_transfer(transfer_id, password)
@@ -317,12 +351,9 @@ def _run_sync(job: _Job, menu: str, transfer_id: str, password: str,
                     return {"ok": False, "pending": True,
                             "error": f"引き継ぎ後のログインに失敗しました HTTP {resp.status}"}
             else:
-                resp = client.refresh()
-                if resp.status != 200:
-                    resp = client.login()
-                if resp.status != 200:
-                    return {"ok": False, "pending": True,
-                            "error": "セッションの再開に失敗しました（管理者確認が必要です）"}
+                failure = _resume_session(client, job)
+                if failure is not None:
+                    return failure
 
         masters = MasterCache(home() / "masters")
         masters.ensure(client, log=lambda *a: log.info("phanpara %s", " ".join(map(str, a))))
@@ -373,6 +404,14 @@ def _run_sync(job: _Job, menu: str, transfer_id: str, password: str,
         if took_over and client is not None:
             result.update(_issue_return(client))
         return result
+    except VersionStop as exc:
+        spent = runner.currency_spent if runner else int(progress.get("currency_spent") or 0)
+        _progress_save(currency_spent=spent)
+        log.warning("phanpara version outdated (%s): %s", job.ref, exc)
+        return {"ok": False, "code": "version_outdated", "pending": True,
+                "currency_spent": spent,
+                "error": (f"{exc}。environment_data と鍵の更新が必要です。"
+                          "経過は保存済みで、更新後に再開できます。")}
     except PhaseStop as exc:
         spent = runner.currency_spent if runner else int(progress.get("currency_spent") or 0)
         _progress_save(currency_spent=spent)

@@ -296,6 +296,28 @@ class BotWiring(unittest.IsolatedAsyncioTestCase):
             await B.FreeBot.phanpara_run_job(bot, "ORD4", "RF4")
         self.assertIsNone(bot.phanpara_creds.get("RF4")["outcome"])   # 結果を確定しない（再開できる）
 
+    async def test_run_job_pending_same_error_trips_circuit_breaker(self):
+        # 同一理由の pending が3回続いたら自動再開を止める（理由はログにも残る）。
+        # 理由が変われば数え直す。結果は確定させない（手動再実行で再開できる）。
+        from discord_free import phanpara_engine as E
+        B, bot = self._bot()
+        bot.phanpara_creds.put("RF4B", U1, "full", "AbCd1234EfGh56", "pw1234")
+        bot.phanpara_creds.mark_paid("RF4B", "ORD4B")
+        errors = ["壁A", "壁A", "壁B", "壁B", "壁B"]
+        fake = AsyncMock(side_effect=[
+            {"ok": False, "pending": True, "error": e} for e in errors])
+        with patch.object(E, "run_order", fake), \
+                self.assertLogs("discord_free", level="WARNING") as logs:
+            for _ in errors:
+                await B.FreeBot.phanpara_run_job(bot, "ORD4B", "RF4B")
+        self.assertTrue(any("phanpara pending" in line and "壁A" in line
+                            for line in logs.output))
+        self.assertTrue(bot._phanpara_resume_state["RF4B"].get("paused"))
+        self.assertIsNone(bot.phanpara_creds.get("RF4B")["outcome"])
+        trips = [c for c in bot.notify.await_args_list
+                 if "自動再開を止めました" in str(c.args[0])]
+        self.assertEqual(len(trips), 1)   # 理由が変わった分は数え直している
+
     async def test_run_job_restriction_is_final_and_returns_account(self):
         from discord_free import phanpara_engine as E
         B, bot = self._bot()

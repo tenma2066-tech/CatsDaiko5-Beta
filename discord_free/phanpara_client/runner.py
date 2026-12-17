@@ -52,6 +52,15 @@ class PhaseStop(Exception):
     """項目単位の失敗。フェーズを止める（再開可能）。"""
 
 
+class VersionStop(PhaseStop):
+    """HTTP 426（アプリのバージョン拒否）。再試行しても直らない。
+
+    制限系（StopAll）と違い注文を確定失敗にはしない。environment_data と
+    鍵を新バージョンへ更新すれば、経過保存からそのまま再開できる
+    （2026-12-16 の v4.1.0 更新で実証）。橋渡し側は code="version_outdated"
+    として生産を一時停止し、管理者に更新を促す。"""
+
+
 class Runner:
     def __init__(self, client, masters, *, ap_spend_cap: int = 1000,
                  spent_so_far: int = 0, on_event=None, should_stop=None,
@@ -101,6 +110,10 @@ class Runner:
                 return resp.status, payload
             if resp.status == 205:
                 raise StopAll(f"未知の警告 {method} {op} HTTP 205 err={err}")
+            if resp.status == 426:
+                raise VersionStop(
+                    f"バージョン拒否 {method} {op} HTTP 426 err={err}"
+                    "（アプリ更新に追従が必要です）")
             if code in RESTRICTION_CODES or resp.status in (403, 429):
                 raise StopAll(f"制限系応答 {method} {op} HTTP {resp.status} err={err}")
             if code == 11 or "captcha" in low or "recaptcha" in low:
@@ -784,12 +797,21 @@ class Runner:
         return {"done": done}
 
     def phase_special(self):
-        self.fetch_suites()
+        s = self.fetch_suites()
+        cleared = {a["SpecialQuestId"]
+                   for a in s.get("UserSpecialQuestAchievements") or []
+                   if (a.get("ClearedCount") or 0) > 0}
+        if not s.get("UserSpecialQuest"):
+            # 作成APIは実在しない（endpoints/dump.cs に UserSpecialQuestCreate
+            # 相当なし。あるのは {userSpecialQuestId} 付きの play/complete のみ）。
+            # 未作成なら推測で叩かず、外伝と同じく飛ばして後続を続ける
+            # （None参照で例外→pending繰り返しになる形を避ける）。
+            self.log("スペシャルクエストの状態が未作成のため飛ばします"
+                     "（作成APIなし）")
+            self._event("special", done=0, finished=True, skipped=True)
+            return {"done": 0, "skipped": True, "cleared": len(cleared)}
         self.ensure_deck(3)
         s = self.suites
-        cleared = {a["SpecialQuestId"]
-                   for a in s.get("UserSpecialQuestAchievements", [])
-                   if (a.get("ClearedCount") or 0) > 0}
         quests = sorted(self.masters.table("SpecialQuestMasters"),
                         key=lambda x: x["SpecialQuestId"])
         done = 0
@@ -799,7 +821,14 @@ class Runner:
                 qid = q["SpecialQuestId"]
                 if qid in cleared:
                     continue
-                umid = self.suites["UserSpecialQuest"]["UserSpecialQuestId"]
+                state = self.suites.get("UserSpecialQuest")
+                if not state:
+                    self.log("スペシャルクエストの状態が消えたため飛ばします")
+                    self._event("special", done=done, finished=True,
+                                skipped=True)
+                    return {"done": done, "skipped": True,
+                            "cleared": len(cleared)}
+                umid = state["UserSpecialQuestId"]
                 try:
                     self.battle_quest(
                         "special", qid, "UserSpecialQuest",
@@ -851,9 +880,26 @@ class Runner:
 
     def _require_tower_unlocked(self):
         s = self.suites or self.fetch_suites()
+        if s.get("UserTowerState"):
+            return
+        # 新規垢では夢幻廻楼の状態が未作成（None）。外伝と同じく、アプリの
+        # 作成API（POST /users/{playerId}/tower-states・UserTowerCreate・
+        # Request は PlayerId のみ）で用意してから進む。tower／tower_extra／
+        # secret はすべてここを通る。
+        st, payload = self.call(
+            "POST", f"/users/{self.pid}/tower-states",
+            "UserTowerCreate", {"PlayerId": self.pid},
+            allow_fail=True, retries=0)
+        if st == 200 and isinstance(payload, dict) and payload.get("UserTowerState"):
+            s["UserTowerState"] = payload["UserTowerState"]
+            if payload.get("UserTowerStages") is not None:
+                s["UserTowerStages"] = payload["UserTowerStages"]
+        else:
+            s = self.fetch_suites()
         if not s.get("UserTowerState"):
             raise PhaseStop(
-                "夢幻廻楼が未解放です（ストーリー進行が必要です）")
+                "夢幻廻楼の状態を作成できませんでした"
+                f"（作成API HTTP {st}・ストーリー進行が必要です）")
 
     def phase_tower(self):
         stages = sorted(self.masters.table("TowerStageMasters"),
