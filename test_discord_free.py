@@ -4333,10 +4333,10 @@ class Psp(unittest.TestCase):
         from discord_free import admin, psp
         from discord_free import bot as B
         creds = psp.CredStore(None)                            # path None＝暗号化なしの素の保持（テスト用）
-        creds.put("refX", U1, "m10", 10, "ABCD1234", "pw")
+        creds.put("refX", U1, "m20", 20, "ABCD1234", "pw")
 
         def ia(uid=OWNER, dm_ok=True):
-            client = SimpleNamespace(cfg=SimpleNamespace(owners={OWNER}), psp_creds=creds,
+            client = SimpleNamespace(cfg=SimpleNamespace(owners={OWNER}), psp_creds=creds, settings={},
                                      dm=AsyncMock(return_value=dm_ok), refresh_panels=AsyncMock())
             client.optional_review_view = B.FreeBot.optional_review_view.__get__(client)
             return SimpleNamespace(user=SimpleNamespace(id=uid), client=client,
@@ -4358,6 +4358,212 @@ class Psp(unittest.TestCase):
             await admin.psp_start_button("refX").callback(bad)
             bad.client.dm.assert_not_awaited()
         asyncio.run(run())
+
+
+class PspCompletion(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from discord_free import psp, support
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        settings = support.Settings(os.path.join(tmp.name, "settings.json"))
+        creds = psp.CredStore(None)
+        creds.put("result-ref", U1, "m10", 10, "", "")
+        self.bot = SimpleNamespace(cfg=SimpleNamespace(owners={OWNER}), psp_creds=creds, settings=settings,
+                                   dm=AsyncMock(), dm_file=AsyncMock(return_value=True),
+                                   optional_review_view=AsyncMock(return_value=None), refresh_panels=AsyncMock())
+        self.note_item = self.enterContext(patch("discord_free.records.note_item"))
+        self.enterContext(patch("discord_free.console.audit"))
+
+    def interaction(self, uid=OWNER):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        response = SimpleNamespace(send_modal=AsyncMock(), send_message=AsyncMock(), edit_message=AsyncMock())
+        response.is_done = lambda: response.edit_message.await_count > 0
+        return SimpleNamespace(user=SimpleNamespace(id=uid), client=self.bot, response=response,
+                               followup=SimpleNamespace(send=AsyncMock()))
+
+    async def open_modal(self, ref="result-ref"):
+        from discord_free import admin
+
+        ia = self.interaction()
+        await admin.psp_done_button(ref).callback(ia)
+        return ia.response.send_modal.await_args.args[0]
+
+    def attachment(self, size=3):
+        import io
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        import discord
+
+        return SimpleNamespace(size=size, filename="result.txt",
+                               to_file=AsyncMock(return_value=discord.File(io.BytesIO(b"abc"), filename="result.txt")))
+
+    async def test_missing_and_empty_file_stop_at_preview_and_operation(self):
+        from discord_free import console, opsreg
+
+        modal = await self.open_modal()
+        for files, reason in (([], "添付ファイルがありません"), ([self.attachment(size=0)], "空でない")):
+            with self.subTest(reason=reason):
+                modal.upload.component.values[:] = files
+                ia = self.interaction()
+                await modal.on_submit(ia)
+                response = ia.response.send_message.await_args
+                self.assertIn(reason, response.args[0])
+                self.assertIn("自動チェック", response.args[0])
+                self.assertIn("目で確認", response.args[0])
+                self.assertNotIn("view", response.kwargs)
+        args = {"ref": "result-ref", "attachment": "添付の代わりの文字列"}
+        result = await opsreg.call(self.bot, "psp_done", args, who=OWNER)
+        self.assertFalse(result["ok"])
+        self.assertIn("添付ファイルがありません", result["text"])
+        with patch.object(console, "pin_set", return_value=True), patch.object(console, "totp_on", return_value=True), \
+                patch.object(console, "check_auth", return_value=(True, "")):
+            result = await opsreg.call(self.bot, "psp_done", args, via="vps", attachment=self.attachment())
+        self.assertFalse(result["ok"])
+        self.assertIn("添付ファイルがありません", result["text"])
+        self.bot.dm.assert_not_awaited()
+        self.bot.dm_file.assert_not_awaited()
+        self.note_item.assert_not_called()
+        self.assertIsNotNone(self.bot.psp_creds.get("result-ref"))
+
+    async def test_attachment_size_limit_at_preview_and_operation(self):
+        from discord_free import opsreg
+
+        limit = 10 * 1024 * 1024
+        modal = await self.open_modal()
+        oversized = self.attachment(size=limit + 1)
+        modal.upload.component.values[:] = [oversized]
+        ia = self.interaction()
+        await modal.on_submit(ia)
+        response = ia.response.send_message.await_args
+        self.assertIn("10MB 以下", response.args[0])
+        self.assertNotIn("view", response.kwargs)
+
+        result = await opsreg.call(self.bot, "psp_done", {"ref": "result-ref"}, who=OWNER, attachment=oversized)
+        self.assertFalse(result["ok"])
+        self.assertIn("10MB 以下", result["text"])
+        oversized.to_file.assert_not_awaited()
+        self.bot.dm_file.assert_not_awaited()
+        self.assertIsNotNone(self.bot.psp_creds.get("result-ref"))
+
+        at_limit = self.attachment(size=limit)
+        modal.upload.component.values[:] = [at_limit]
+        ia = self.interaction()
+        await modal.on_submit(ia)
+        response = ia.response.send_message.await_args
+        self.assertIn("✅ 添付1件・10MB以下", response.args[0])
+        await response.kwargs["view"].children[0].callback(self.interaction())
+        at_limit.to_file.assert_awaited_once()
+        self.bot.dm_file.assert_awaited_once()
+        self.assertIsNone(self.bot.psp_creds.get("result-ref"))
+
+    async def test_configured_menu_sends_attachment_only_after_owner_confirms(self):
+        import asyncio
+        from copy import copy
+
+        self.bot.settings.set("psp_completion_attachment_products", ["m10", "m20"])
+        self.bot.psp_creds.put("extra-ref", U2, "m20", 20, "", "")
+        modal = await self.open_modal("extra-ref")
+        file = self.attachment()
+        modal.upload.component.values.append(file)
+        ia = self.interaction()
+        await modal.on_submit(ia)
+        response = ia.response.send_message.await_args
+        for text in ("自動チェック", "添付1件", "result.txt", "目で確認", "★M 20周", f"<@{U2}>"):
+            self.assertIn(text, response.args[0])
+        self.assertTrue(response.kwargs["ephemeral"])
+        self.bot.dm_file.assert_not_awaited()
+        file.to_file.assert_not_awaited()
+        confirm = response.kwargs["view"].children[0]
+        await confirm.callback(self.interaction(U1))
+        self.bot.dm_file.assert_not_awaited()
+        other_bot_ia = self.interaction()
+        other_bot_ia.client = copy(self.bot)   # VEGA Pro と同様、預かり情報を共有する別のボット
+        await asyncio.gather(confirm.callback(self.interaction()), confirm.callback(other_bot_ia))
+        self.bot.dm_file.assert_awaited_once()
+        uid, text, sent_file, _view = self.bot.dm_file.await_args.args
+        self.assertEqual((uid, sent_file.filename), (U2, "result.txt"))
+        self.assertIn("完了", text)
+        self.bot.dm.assert_not_awaited()
+        self.assertIsNone(self.bot.psp_creds.get("extra-ref"))
+
+    async def test_unreadable_attachment_and_failed_dm_keep_order_for_retry(self):
+        from types import SimpleNamespace
+
+        import discord
+
+        from discord_free import opsreg
+
+        args = {"ref": "result-ref"}
+        expired = self.attachment()
+        expired.to_file.side_effect = discord.HTTPException(SimpleNamespace(status=404, reason="Not Found"), "")
+        result = await opsreg.call(self.bot, "psp_done", args, who=OWNER, attachment=expired)
+        self.assertFalse(result["ok"])
+        self.assertIn("読み込めません", result["text"])
+        self.bot.dm_file.assert_not_awaited()
+        self.note_item.assert_not_called()
+        self.assertIsNotNone(self.bot.psp_creds.get("result-ref"))
+
+        self.bot.dm_file.return_value = False
+        result = await opsreg.call(self.bot, "psp_done", args, who=OWNER, attachment=self.attachment())
+        self.assertFalse(result["ok"])
+        self.assertIn("送れませんでした", result["text"])
+        self.assertIsNotNone(self.bot.psp_creds.get("result-ref"))
+        self.note_item.assert_not_called()
+
+        async def deliver(uid, text, file, view):
+            self.note_item.assert_not_called()
+            return True
+
+        self.bot.dm_file.side_effect = deliver
+        result = await opsreg.call(self.bot, "psp_done", args, who=OWNER, attachment=self.attachment())
+        self.assertTrue(result["ok"])
+        self.note_item.assert_called_once_with("dc:result-ref", "★M 10周")
+        self.assertIsNone(self.bot.psp_creds.get("result-ref"))
+        self.bot.dm.assert_not_awaited()
+
+    async def test_failed_review_record_does_not_reopen_delivered_order(self):
+        from discord_free import opsreg
+
+        self.note_item.side_effect = OSError
+        args = {"ref": "result-ref"}
+        result = await opsreg.call(self.bot, "psp_done", args, who=OWNER, attachment=self.attachment())
+        self.assertTrue(result["ok"])
+        self.assertIn("感想用の注文内容は記録できませんでした", result["text"])
+        self.assertIsNone(self.bot.psp_creds.get("result-ref"))
+
+        result = await opsreg.call(self.bot, "psp_done", args, who=OWNER, attachment=self.attachment())
+        self.assertFalse(result["ok"])
+        self.bot.dm_file.assert_awaited_once()
+
+    async def test_without_attachment_records_only_when_dm_succeeds(self):
+        from discord_free import opsreg
+
+        self.bot.psp_creds.put("no-file-failed", U1, "m20", 20, "", "")
+        self.bot.dm.return_value = False
+        result = await opsreg.call(self.bot, "psp_done", {"ref": "no-file-failed"}, who=OWNER)
+        self.assertTrue(result["ok"])
+        self.assertIn("完了DMは届いていません", result["text"])
+        self.assertIsNone(self.bot.psp_creds.get("no-file-failed"))
+        self.note_item.assert_not_called()
+
+        async def deliver(uid, text, view):
+            self.note_item.assert_not_called()
+            return True
+
+        self.bot.psp_creds.put("no-file-sent", U1, "m20", 20, "", "")
+        self.bot.dm.side_effect = deliver
+        result = await opsreg.call(self.bot, "psp_done", {"ref": "no-file-sent"}, who=OWNER)
+        self.assertTrue(result["ok"])
+        self.note_item.assert_called_once_with("dc:no-file-sent", "★M 20周")
+        self.assertIsNone(self.bot.psp_creds.get("no-file-sent"))
+        self.bot.dm_file.assert_not_awaited()
 
 
 class ThroughAppPsp(ThroughApp):

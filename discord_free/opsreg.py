@@ -146,7 +146,8 @@ def _fail(title: str, text: str) -> dict:
 
 
 async def call(bot, name: str, raw_args: dict | None = None, *, who: str | int = "", via: str = "discord",
-               pin: str = "", code: str = "", ticket: str = "", refresh_later: bool = False, account: str = "") -> dict:
+               pin: str = "", code: str = "", ticket: str = "", refresh_later: bool = False, account: str = "",
+               attachment=None) -> dict:
     """台帳の操作を実行する。戻り値は {ok, title, text, kind, refresh}。お金・遠隔操作は、ここで二段構えを確かめる。
     refresh_later=True なら、パネルの作り直しはせず refresh に入れて返す（Discord は先に返事をしてから作り直す＝3秒の制限に収める）。"""
     o = REG.get(name)
@@ -173,6 +174,8 @@ async def call(bot, name: str, raw_args: dict | None = None, *, who: str | int =
                 return _fail(o.label, why)
     who_label = f"<@{who}>" if str(who).isdigit() and int(who) > 0 else (str(who) or "管理者")
     run_args = {**args, "_who": who_label + ("（VPS から）" if via == "vps" else ""), "_uid": int(who) if str(who).isdigit() else 0}
+    if name == "psp_done" and via == "discord":
+        run_args["_attachment"] = attachment   # Discord のフォームからだけ受け取る。VPS の引数や監査ログには入れない。
     data: dict = {}
     # 口座の指定があるときは、この操作のあいだだけ、その口座に切りかえる。
     import paypay_gateway as _G
@@ -1225,17 +1228,49 @@ async def _psp_stop(bot, a):
 @op("psp_done", "✅ プロスピ：完了にする（情報を消す）", "orders", "change", args=(Arg("ref", "受付番号", max_len=60),),
     refresh=("admin_psp",))
 async def _psp_done(bot, a):
+    import discord
     from discord_free import psp as P
-    c = await asyncio.to_thread(bot.psp_creds.get, a["ref"])   # 情報を消す前に、お客さんへ完了を知らせる
-    sent = False
-    if c:
-        from discord_free import records
-        key = "dc:" + a["ref"]   # 感想の番号は受付番号（引き継ぎ情報は消すので、何を頼んだかは先に控える）
-        await asyncio.to_thread(records.note_item, key, P.product_label(c.get("product", ""), int(c.get("laps") or 0)))
-        rv = await bot.optional_review_view(int(c["uid"]), key, "psp")
-        sent = await bot.dm(int(c["uid"]), P.done_text(c.get("product", ""), int(c.get("laps") or 0)), rv)
-    await asyncio.to_thread(bot.psp_creds.forget, a["ref"])
-    tail = ("お客さんに完了DMを送りました。" if sent else "（お客さんがDMを閉じているため、完了DMは届いていません。）" if c else "")
+    from discord_free import records
+
+    lock = getattr(bot.psp_creds, "_completion_lock", None)
+    if lock is None:
+        lock = bot.psp_creds._completion_lock = asyncio.Lock()
+    async with lock:   # 入れ物を共有するボットからも、同じ注文を二重に送らない。
+        c = await _psp_cred(bot, a["ref"])
+        product, laps, uid = c.get("product", ""), int(c.get("laps") or 0), int(c["uid"])
+        attachment = a.get("_attachment")
+        if attachment is not None or P.completion_attachment_required(getattr(bot, "settings", {}), product):
+            error = P.completion_attachment_error(attachment)
+            if error:
+                raise Fail(error)
+        file = None
+        if attachment is not None:
+            try:
+                file = await attachment.to_file()
+            except discord.HTTPException:
+                raise Fail("添付ファイルを読み込めませんでした。もう一度付けてください。") from None
+        try:
+            key = "dc:" + a["ref"]
+            text = P.done_text(product, laps)
+            # 感想ボタンは納品 DM に同封し、実績用の注文内容は送信後に記録する。
+            rv = await bot.optional_review_view(uid, key, "psp")
+            if file is None:
+                sent = await bot.dm(uid, text, rv)
+            else:
+                sent = await bot.dm_file(uid, text, file, rv)
+                if not sent:
+                    raise Fail("添付つきの完了DMを送れませんでした。お客さんのDM設定を確認して、もう一度お試しください。")
+        finally:
+            if file is not None:
+                file.close()
+        tail = "お客さんに完了DMを送りました。" if sent else "（お客さんがDMを閉じているため、完了DMは届いていません。）"
+        if sent:
+            try:
+                await asyncio.to_thread(records.note_item, key, P.product_label(product, laps))
+            except Exception as exc:  # noqa: BLE001  送信済みの注文は完了にして、誤って再送しない。
+                log.error("psp completion review item save failed (%s)", type(exc).__name__)
+                tail += "（感想用の注文内容は記録できませんでした。）"
+        await asyncio.to_thread(bot.psp_creds.forget, a["ref"])
     return "✅ 完了にしました。預かっていた引き継ぎ情報を消しました。" + tail
 
 

@@ -32,6 +32,7 @@ PRODUCTS = {
 CUSTOM_PER = 10
 CUSTOM_PRICE_PER = 550
 CUSTOM_MAX_LAPS = 100
+COMPLETION_ATTACHMENT_MAX = 10 * 1024 * 1024
 
 
 def engine_on() -> bool:
@@ -66,6 +67,19 @@ def product_label(product: str, laps: int = 0) -> str:
     if PRODUCTS[product][4]:   # カスタム
         return f"★M {laps_of(product, laps)}周"
     return label
+
+
+def completion_attachment_required(settings, product: str) -> bool:
+    products = settings.get("psp_completion_attachment_products")
+    return product in products if isinstance(products, list) else product == "m10"
+
+
+def completion_attachment_error(attachment) -> str:
+    if attachment is None:
+        return "添付ファイルがありません。Discord の「✅ 完了にする」からファイルを付けてください。"
+    if not 0 < attachment.size <= COMPLETION_ATTACHMENT_MAX:
+        return "空でない、10MB 以下のファイルを付けてください。"
+    return ""
 
 
 def check_order(product: str, trans_cd: str, password: str, laps: int = 0) -> str:

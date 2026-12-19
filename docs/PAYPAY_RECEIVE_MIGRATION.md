@@ -286,6 +286,18 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-12-19（納品前チェックのレビュー修正）
+
+- プロスピの手動完了では、完了DMが届いてから感想用の注文内容を記録する。添付つきDMが失敗して再試行しても、記録は送信成功時にだけ行う。
+- 添付なしの完了DMの成功・失敗と、添付サイズが10MBちょうど・1バイト超過の場合をテストで確認する。
+- 主な変更は `discord_free/opsreg.py`、`test_discord_free.py`。
+
+### 2026-12-19（手作業の納品前チェック）
+
+- 会議の決定2に沿って、作業結果の添付漏れや送り間違いを防ぐ。
+- プロスピ「★M 10周」の手動完了で、添付漏れや空のファイルを止める。添付の確認結果と目で見る項目を出し、オーナーの確認後に完了DMを送る。対象メニューは既存の設定から追加できる。
+- 主な変更は `discord_free/admin.py`、`discord_free/opsreg.py`、`discord_free/psp.py`、`test_discord_free.py`、`docs/DISCORD_FREE.md`。
+
 - **2026-12-17 ファンパレ新規垢の夢幻廻楼状態を作成してから回収する修正＋pending回路遮断（ブランチ fix/phanpara-version-guard・未push）**
   - 依頼・経緯：426ガード反映後の生産20件が夢幻廻楼フェーズで「夢幻廻楼が未解放です」PhaseStop → pending返しを繰り返し、完成在庫0件が続いた（実測1件：ストーリー353/353完了・外伝23件回収済み・残高43,150で tower 開始直後に停止）。進行はサーバー保存済みで、直せば続きから救える。
   - 原因と修正：新規垢では suites の UserTowerState が未作成（None）で、_require_tower_unlocked が作成APIを呼ばず PhaseStop を投げていた。外伝（PR #23）と同じ形で、アプリの作成API（POST /users/{playerId}/tower-states・UserTowerCreate・Request は PlayerId のみ。endpoints.txt／dump.cs で実在確認）で状態を作成してから進み、作成できなければ理由（作成APIの HTTP ステータス）付き PhaseStop にするよう変更。tower／tower_extra／secret はすべてこの経路を通る。

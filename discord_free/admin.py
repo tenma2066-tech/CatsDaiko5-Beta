@@ -368,7 +368,7 @@ def pause_text() -> str:
 
 # ---------------------------------------------------------------- ボタンの動き
 async def _run_op(ia, name: str, args: dict | None = None, *, title: str = "", pin: str = "", code: str = "",
-                  defer: bool | None = None, ticket: str = "", account: str = ""):
+                  defer: bool | None = None, ticket: str = "", account: str = "", attachment: discord.Attachment | None = None):
     """操作の台帳（opsreg）を通して実行し、結果を押した人にだけ見せる。VPS の管理画面も同じ台帳を呼ぶ。
     見るだけの操作は見出しつき（埋め込み）、変える操作はふつうの文で返す。返事をしてから、パネルを作り直す。
     defer：先に「考え中」にするか（既定は見るだけの操作だけ。設定の変更はすぐ終わるので、そのまま返事をする）。"""
@@ -378,7 +378,8 @@ async def _run_op(ia, name: str, args: dict | None = None, *, title: str = "", p
         defer = o is None or o.kind == "view"
     if defer and not ia.response.is_done():
         await _thinking(ia)
-    r = await opsreg.call(ia.client, name, args, who=ia.user.id, via="discord", pin=pin, code=code, ticket=ticket, refresh_later=True, account=account)
+    r = await opsreg.call(ia.client, name, args, who=ia.user.id, via="discord", pin=pin, code=code, ticket=ticket,
+                          refresh_later=True, account=account, attachment=attachment)
     if not r["ok"]:
         await _send(ia, "⚠️ " + r["text"])
         if o is not None and o.needs_auth and console.locked_minutes(ia.client.settings):
@@ -1438,7 +1439,7 @@ async def _psp_wait(ia):
             v.add_item(psp_done_button(ref))
     if not out:
         return await _send(ia, "🎌 作業待ちのプロスピ代行はありません。", title="🎌 プロスピ作業待ち")
-    await _send(ia, "\n".join(out[:15]) + "\n-# 🔑 引き継ぎ情報・▶️ 開始をDM・✅ 完了（お客さんに完了DM＋情報を消す）。",
+    await _send(ia, "\n".join(out[:15]) + "\n-# 🔑 引き継ぎ情報・▶️ 開始をDM・✅ 完了（対象メニューは添付を確認してから完了DM）。",
                 title="🎌 プロスピ作業待ち", view=v)
 
 
@@ -1483,9 +1484,54 @@ def psp_done_button(ref: str) -> discord.ui.Button:
     async def cb(ia):
         if not _guard(ia):
             return await ia.response.send_message(DENIED, ephemeral=True)
+        from discord_free import psp
+        cred = await asyncio.to_thread(ia.client.psp_creds.get, ref)
+        if cred and psp.completion_attachment_required(ia.client.settings, cred.get("product", "")):
+            return await ia.response.send_modal(PspCompletionModal(ref))
         await _run_op(ia, "psp_done", {"ref": ref}, defer=True)
     b.callback = cb
     return b
+
+
+class PspCompletionModal(discord.ui.Modal, title="プロスピの納品前チェック"):
+    upload = discord.ui.Label(text="作業結果のファイル（1つ・10MB以下）",
+                              component=discord.ui.FileUpload(custom_id="psp:done:file", required=False, min_values=0, max_values=1))
+
+    def __init__(self, ref: str):
+        super().__init__()
+        self.ref = ref
+
+    async def on_submit(self, ia: discord.Interaction):
+        if not _guard(ia):
+            return await _send(ia, DENIED)
+        from discord_free import psp
+        files = self.upload.component.values
+        attachment = files[0] if files else None
+        manual = "**目で確認**\n送る相手と注文、ファイルの中身が合っているか、余計な情報が写っていないかを確認してください。"
+        error = psp.completion_attachment_error(attachment)
+        if error:
+            return await _send(ia, f"**自動チェック**\n⚠️ {error}\n\n{manual}")
+        cred = await asyncio.to_thread(ia.client.psp_creds.get, self.ref)
+        if not cred:
+            return await _send(ia, "この受付番号は見つかりません（完了済みかもしれません）。")
+
+        view = discord.ui.View(timeout=300)
+        send = discord.ui.Button(label="✅ 確認して完了DMを送る", style=discord.ButtonStyle.success)
+
+        async def confirm(confirm_ia):
+            if not _guard(confirm_ia):
+                return await _send(confirm_ia, DENIED)
+            view.stop()
+            await confirm_ia.response.edit_message(view=None)
+            await _run_op(confirm_ia, "psp_done", {"ref": self.ref}, defer=False, attachment=attachment)
+
+        send.callback = confirm
+        view.add_item(send)
+        filename = discord.utils.escape_markdown(attachment.filename)
+        label = psp.product_label(cred.get("product", ""), int(cred.get("laps") or 0))
+        await _send(ia, f"**自動チェック**\n✅ 添付1件・10MB以下（{filename}）\n\n"
+                    f"{manual}\n送信先 <@{cred['uid']}>\n注文 {label}（受付番号 `{self.ref}`）",
+                    view=view, allowed_mentions=discord.AllowedMentions.none())
 
 
 def psp2_run_button(ref: str) -> discord.ui.Button:
