@@ -5,7 +5,8 @@ name: Deploy PoketSaifu to VPS
 # お店（/opt/catsdaiko）には caddy-sites/poketsaifu.caddy の 1 ファイルだけ書く。失敗したら PoketSaifu を前の版に戻す。
 # このリポジトリは Public なので、artifact は使わない（PoketSaifu のコードを置かない）・ログは短く。
 # 必要なシークレット：POKETSAIFU_DEPLOY_KEY（poketsaifu を読むだけの鍵）＋ お店と同じ VPS_HOST・VPS_PASSWORD（または VPS_SSH_KEY）
-# 任意：POKETSAIFU_DOMAIN（ホスト名。なければ poketsaifu.<IP>.sslip.io）、PS_GOOGLE_CLIENT_ID/SECRET・PS_MS_CLIENT_ID/SECRET
+# 任意：POKETSAIFU_DOMAIN（ホスト名。なければ poketsaifu.<IP>.sslip.io）、PS_GOOGLE_CLIENT_ID/SECRET・PS_MS_CLIENT_ID/SECRET（ログイン）、
+#       PS_GEMINI_API_KEY・PS_GROQ_API_KEY（まとめの文）・PS_CF_ACCOUNT_ID/PS_CF_API_TOKEN（写真の読み取り）
 on:
   workflow_dispatch:
     inputs:
@@ -109,6 +110,10 @@ jobs:
           PS_GOOGLE_CLIENT_SECRET: ${{ secrets.PS_GOOGLE_CLIENT_SECRET }}
           PS_MS_CLIENT_ID: ${{ secrets.PS_MS_CLIENT_ID }}
           PS_MS_CLIENT_SECRET: ${{ secrets.PS_MS_CLIENT_SECRET }}
+          PS_GEMINI_API_KEY: ${{ secrets.PS_GEMINI_API_KEY }}
+          PS_GROQ_API_KEY: ${{ secrets.PS_GROQ_API_KEY }}
+          PS_CF_ACCOUNT_ID: ${{ secrets.PS_CF_ACCOUNT_ID }}
+          PS_CF_API_TOKEN: ${{ secrets.PS_CF_API_TOKEN }}
         run: |
           set -eu
           # VPS の上に 700 の作業フォルダを作る（名前は予測できない）。remote-setup.sh が終わりに消す
@@ -121,6 +126,10 @@ jobs:
             [ -z "${PS_GOOGLE_CLIENT_SECRET:-}" ] || printf 'GOOGLE_CLIENT_SECRET=%s\n' "$PS_GOOGLE_CLIENT_SECRET"
             [ -z "${PS_MS_CLIENT_ID:-}" ] || printf 'MS_CLIENT_ID=%s\n' "$PS_MS_CLIENT_ID"
             [ -z "${PS_MS_CLIENT_SECRET:-}" ] || printf 'MS_CLIENT_SECRET=%s\n' "$PS_MS_CLIENT_SECRET"
+            [ -z "${PS_GEMINI_API_KEY:-}" ] || printf 'PS_GEMINI_API_KEY=%s\n' "$PS_GEMINI_API_KEY"
+            [ -z "${PS_GROQ_API_KEY:-}" ] || printf 'PS_GROQ_API_KEY=%s\n' "$PS_GROQ_API_KEY"
+            [ -z "${PS_CF_ACCOUNT_ID:-}" ] || printf 'PS_CF_ACCOUNT_ID=%s\n' "$PS_CF_ACCOUNT_ID"
+            [ -z "${PS_CF_API_TOKEN:-}" ] || printf 'PS_CF_API_TOKEN=%s\n' "$PS_CF_API_TOKEN"
             true; } | $SSH_CMD "$TARGET" "umask 077; cat > $W/secrets.env"
           if [ -n "$SUDO" ] && [ -n "${USE_SSHPASS:-}" ]; then
             printf '%s\n' "$SSHPASS" | $SSH_CMD "$TARGET" "sudo -S -p '' bash $W/remote-setup.sh $W $PS_HOST '$PS_ADMIN'"

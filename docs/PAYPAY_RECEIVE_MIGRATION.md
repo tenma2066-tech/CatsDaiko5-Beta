@@ -286,6 +286,11 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-12-20（PoketSaifu のデプロイ：AI のキーを渡せるように）
+- 内容：`poketsaifu-deploy.yml` と `deploy/poketsaifu/remote-setup.sh` で、Secrets の PS_GEMINI_API_KEY・PS_GROQ_API_KEY・PS_CF_ACCOUNT_ID・PS_CF_API_TOKEN を PoketSaifu の app.env（600）に渡せるようにした（あれば入れる・無ければ今のまま）。
+- 理由：ポケサイフの段階3（レシートの読み取り・月のまとめ）。お店には関係しない。
+- 主なファイル：`.github/workflows/poketsaifu-deploy.yml`・`deploy/poketsaifu/remote-setup.sh`。
+
 ### 2026-12-19（PoketSaifu を同じ VPS に置くための、手で起動するワークフロー）
 - 内容：別の非公開リポジトリ（tenma2066-tech/poketsaifu・財布とお小遣いの管理アプリ）を、同じ VPS の `/opt/poketsaifu` で動かすワークフローを足した。手で起動したときだけ動き（push では動かない）、お店のデプロイと同時には動かない（concurrency は同じ `vps-deploy`）。読むだけの鍵（POKETSAIFU_DEPLOY_KEY）で poketsaifu を取り、テストと組み立てをしてから送る。お店の側には `caddy-sites/poketsaifu.caddy` の 1 ファイルだけ書き、Caddy の読み直しに失敗したらその 1 ファイルを元に戻す。お店のコンテナ・データ・`deploy/vps/*` には触れない。ホスト名は既定で `poketsaifu.<IP>.sslip.io`（POKETSAIFU_DOMAIN で変えられる）。
 - 理由：オーナーの指示（「先に VPS に置こう」）。PoketSaifu のコードは非公開にしたいので、このリポジトリ（Public）には入れず、ワークフローだけを置いた。

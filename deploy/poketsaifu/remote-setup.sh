@@ -83,7 +83,7 @@ setkv() { # $1 file $2 key $3 value（値は決まった字だけ）
 setkv "$APP/app.env" PS_PUBLIC_URL "https://$HOST"
 if [ -f "$WORK/secrets.env" ]; then
   while IFS='=' read -r k v; do
-    case "$k" in GOOGLE_CLIENT_ID|GOOGLE_CLIENT_SECRET|MS_CLIENT_ID|MS_CLIENT_SECRET) [ -z "$v" ] || setkv "$APP/app.env" "$k" "$v";; esac
+    case "$k" in GOOGLE_CLIENT_ID|GOOGLE_CLIENT_SECRET|MS_CLIENT_ID|MS_CLIENT_SECRET|PS_GEMINI_API_KEY|PS_GROQ_API_KEY|PS_CF_ACCOUNT_ID|PS_CF_API_TOKEN) [ -z "$v" ] || setkv "$APP/app.env" "$k" "$v";; esac
   done < "$WORK/secrets.env"
 fi
 printf 'PS_IMAGE_TAG=%s\nSHOP_NETWORK=%s\n' "$VER" "$NET" > "$APP/compose.env.tmp" && mv -f "$APP/compose.env.tmp" "$APP/compose.env"
