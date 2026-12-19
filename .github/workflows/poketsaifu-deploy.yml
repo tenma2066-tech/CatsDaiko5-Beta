@@ -34,8 +34,9 @@ jobs:
         run: |
           set -eu
           R="${REF:-main}"
-          printf '%s' "$R" | grep -Eq '^(main|[0-9a-f]{40})$' || { echo "::error::ref は main か 40 桁のコミット番号にしてください"; exit 1; }
-          printf '%s' "${AG:-}" | grep -Eq '^([A-Za-z0-9_-]{1,20})?$' || { echo "::error::admin_grant は英数字と _ - の 20 文字までです"; exit 1; }
+          # 文字列全体を確かめる（改行を通さない＝$GITHUB_ENV に別の行を書かせない）
+          [[ "$R" =~ ^(main|[0-9a-f]{40})$ ]] || { echo "::error::ref は main か 40 桁のコミット番号にしてください"; exit 1; }
+          [[ "${AG:-}" =~ ^([A-Za-z0-9_-]{1,20})?$ ]] || { echo "::error::admin_grant は英数字と _ - の 20 文字までです"; exit 1; }
           echo "PS_REF=$R" >> "$GITHUB_ENV"
           echo "PS_ADMIN=${AG:-}" >> "$GITHUB_ENV"
 
@@ -80,12 +81,12 @@ jobs:
           POKETSAIFU_DOMAIN: ${{ secrets.POKETSAIFU_DOMAIN }}
         run: |
           set -eu
-          printf '%s' "$VPS_HOST" | grep -Eq '^[0-9]{1,3}(\.[0-9]{1,3}){3}$|^[a-z0-9.-]+$' || { echo "::error::VPS_HOST が正しくありません"; exit 1; }
+          [[ "$VPS_HOST" =~ ^[a-z0-9.-]+$ ]] || { echo "::error::VPS_HOST が正しくありません"; exit 1; }
           U="${VPS_USER:-root}"
-          printf '%s' "$U" | grep -Eq '^[a-z_][a-z0-9_-]{0,31}$' || { echo "::error::VPS_USER が正しくありません"; exit 1; }
+          [[ "$U" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || { echo "::error::VPS_USER が正しくありません"; exit 1; }
           if [ -n "$POKETSAIFU_DOMAIN" ]; then H="$POKETSAIFU_DOMAIN"; else H="poketsaifu.$(printf '%s' "$VPS_HOST" | tr '.' '-').sslip.io"; fi
           H="$(printf '%s' "$H" | tr 'A-Z' 'a-z')"
-          printf '%s' "$H" | grep -Eq '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$' || { echo "::error::ホスト名が正しくありません"; exit 1; }
+          [[ "$H" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] || { echo "::error::ホスト名が正しくありません"; exit 1; }
           printf '%s\n' "catsdaiko-vps ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMLnUFRvzEm5QonTRI5scQR80MPT9fzYlXKxAmFEb1N" > "$HOME/.vps_known_hosts"   # deploy/vps/known_hosts と同じ
           mkdir -p ~/.ssh && chmod 700 ~/.ssh
           OPTS="-o StrictHostKeyChecking=yes -o HostKeyAlias=catsdaiko-vps -o UserKnownHostsFile=$HOME/.vps_known_hosts -o ServerAliveInterval=30 -o ConnectTimeout=20"
@@ -112,7 +113,7 @@ jobs:
           set -eu
           # VPS の上に 700 の作業フォルダを作る（名前は予測できない）。remote-setup.sh が終わりに消す
           W="$($SSH_CMD "$TARGET" "mktemp -d /tmp/ps-deploy.XXXXXXXXXX")"
-          printf '%s' "$W" | grep -Eq '^/tmp/ps-deploy\.[A-Za-z0-9]{10}$' || { echo "::error::作業フォルダを作れません"; exit 1; }
+          [[ "$W" =~ ^/tmp/ps-deploy\.[A-Za-z0-9]{10}$ ]] || { echo "::error::作業フォルダを作れません"; exit 1; }
           D=shop/deploy/poketsaifu
           tar czf - -C "$D" remote-setup.sh Dockerfile docker-compose.yml -C /tmp ps-src.tgz \
             | $SSH_CMD "$TARGET" "tar xzf - -C $W && mv $W/ps-src.tgz $W/src.tgz"

@@ -13,15 +13,14 @@ WORK="$1"; HOST="$2"; ADMIN="${3:-}"
 APP=/opt/poketsaifu
 SHOP=/opt/catsdaiko
 SITE="$SHOP/caddy-sites/poketsaifu.caddy"
-cleanup() { rm -rf "$WORK"; }
-trap cleanup EXIT
-
 fail() { echo "::error::$*"; exit 1; }
-# --- 入力の確かめ ---
-printf '%s' "$HOST" | grep -Eq '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$' || fail "ホスト名が正しくありません"
+# --- 入力の確かめ（文字列全体を [[ =~ ]] で。改行は通さない）。作業フォルダを確かめてから、消す処理を付ける ---
+[[ "$WORK" =~ ^/tmp/ps-deploy\.[A-Za-z0-9]{10}$ ]] && [ -d "$WORK" ] && [ ! -L "$WORK" ] || fail "作業フォルダが正しくありません"
+cleanup() { rm -rf -- "$WORK"; }
+trap cleanup EXIT
+[[ "$HOST" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] || fail "ホスト名が正しくありません"
 [ ${#HOST} -le 200 ] || fail "ホスト名が長すぎます"
-if [ -n "$ADMIN" ]; then printf '%s' "$ADMIN" | grep -Eq '^[A-Za-z0-9_-]{1,20}$' || fail "運営の人の指定が正しくありません"; fi
-case "$WORK" in /tmp/ps-deploy.*) ;; *) fail "作業フォルダが正しくありません";; esac
+[[ "$ADMIN" =~ ^([A-Za-z0-9_-]{1,20})?$ ]] || fail "運営の人の指定が正しくありません"
 [ -f "$WORK/src.tgz" ] || fail "ソースがありません"
 [ -d "$SHOP/caddy-sites" ] || fail "お店の Caddy の設定の場所が見つかりません"
 
@@ -54,6 +53,8 @@ OLD_SITE=""; HAD_SITE=""; if [ -f "$SITE" ]; then HAD_SITE=1; OLD_SITE="$(cat "$
 
 rollback() {
   echo "::warning::PoketSaifu を前の版に戻します"
+  # 失敗した版のソースとイメージは残さない（失敗を繰り返してもディスクを使い切らない）
+  rm -rf -- "$REL"; docker rmi "poketsaifu:$VER" >/dev/null 2>&1 || true
   if [ -n "$HAD_SITE" ]; then printf '%s\n' "$OLD_SITE" > "$SITE.tmp" && mv -f "$SITE.tmp" "$SITE"; else rm -f "$SITE"; fi
   docker exec "$CADDY" caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 \
     || echo "::error::Caddy を元に戻す読み直しにも失敗しました。お店を確かめてください"
@@ -68,13 +69,13 @@ rollback() {
 }
 
 # --- 組み立て（お店のイメージには触れない） ---
-docker build -q -t "poketsaifu:$VER" -f "$REL/.ps-Dockerfile" "$REL" >/dev/null || fail "イメージを組み立てられません"
+docker build -q -t "poketsaifu:$VER" -f "$REL/.ps-Dockerfile" "$REL" >/dev/null || { rm -rf -- "$REL"; fail "イメージを組み立てられません"; }
 
 # --- 設定。compose.env（compose が読む）と app.env（アプリだけが読む・600）を分ける ---
 umask 077
 touch "$APP/app.env"
 setkv() { # $1 file $2 key $3 value（値は決まった字だけ）
-  printf '%s' "$3" | grep -Eq '^[A-Za-z0-9._~+/=:@-]{1,512}$' || fail "設定 $2 の値に使えない字があります"
+  [[ "$3" =~ ^[A-Za-z0-9._~+/=:@-]{1,512}$ ]] || fail "設定 $2 の値に使えない字があります"
   grep -v "^$2=" "$1" > "$1.tmp" || true
   printf '%s=%s\n' "$2" "$3" >> "$1.tmp"
   mv -f "$1.tmp" "$1"
