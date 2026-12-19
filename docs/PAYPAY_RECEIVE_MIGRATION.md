@@ -286,6 +286,12 @@ python3 mint_paypay_token.py
 
 新しいものを上に。日付・内容・理由・主なファイルを1件ずつ残す。機密は書かない。
 
+### 2026-12-19（PoketSaifu を同じ VPS に置くための、手で起動するワークフロー）
+- 内容：別の非公開リポジトリ（tenma2066-tech/poketsaifu・財布とお小遣いの管理アプリ）を、同じ VPS の `/opt/poketsaifu` で動かすワークフローを足した。手で起動したときだけ動き（push では動かない）、お店のデプロイと同時には動かない（concurrency は同じ `vps-deploy`）。読むだけの鍵（POKETSAIFU_DEPLOY_KEY）で poketsaifu を取り、テストと組み立てをしてから送る。お店の側には `caddy-sites/poketsaifu.caddy` の 1 ファイルだけ書き、Caddy の読み直しに失敗したらその 1 ファイルを元に戻す。お店のコンテナ・データ・`deploy/vps/*` には触れない。ホスト名は既定で `poketsaifu.<IP>.sslip.io`（POKETSAIFU_DOMAIN で変えられる）。
+- 理由：オーナーの指示（「先に VPS に置こう」）。PoketSaifu のコードは非公開にしたいので、このリポジトリ（Public）には入れず、ワークフローだけを置いた。
+- 守り：お店の Caddy はお店の compose の caddy だけを選び、ネットワークは `<お店の project>_default` と一致を確かめる。PoketSaifu のサービス名とエイリアスは `poketsaifu-app`・`poketsaifu-upstream`（お店の `app` とぶつけない）。VPS の上でもロック（flock）。イメージは版ごとのタグで、失敗したら前の版・前の設定・前の Caddy のファイルに戻す。VPS 全体の `docker image prune` はしない（PoketSaifu のイメージだけ片づける）。秘密は予測できない 700 の作業フォルダで渡し、終わりに消す。ログにはアプリのログを出さない。artifact は使わない（このリポジトリは Public）。
+- 主なファイル：`.github/workflows/poketsaifu-deploy.yml`・`deploy/poketsaifu/{remote-setup.sh,Dockerfile,docker-compose.yml}`（どれも新規）。
+
 ### 2026-12-15（タイピングゲーム：リキッドグラス感を足す・「洗練／軽量」を最初に選ぶ）
 - 内容：①ふちだけの本物の屈折：要素の大きさと角丸に合わせた変位マップつきの SVG フィルターを JS が作り、上のバー・タブ・ダイアログ・出題の面・ホームの大きな面のふちで、後ろの内容が曲がって見える（色もわずかに分かれる。Chromium のみ・洗練のときだけ。対象は CSS の `--lens-targets` で決める）。面をより透けさせ、ふちに二重の光と内側の影、背景にうすい光の帯。②とろっとした動き：タブの粒が動く間すこし伸びる、切り替え（.seg）にも滑る粒、押すとぷるっと戻る。③「洗練（full）／軽量（lite）」をこの端末で最初に選ぶ：はじめの画面のいちばん上、前からの人にはホームで 1 回だけダイアログ、あとから設定の「ひょうじ」で変更。選んだ結果は端末ごと（`localStorage` の `tg.glass.mode`。セーブには入れない＝学校と家で別にできる）。おすすめ表示は端末の速さから。前の版の「かるい ひょうじ」（`settings.glassLite`）は軽量として引き継ぐ。「くっきり みやすく」「うごきを へらす」のときは選択に関係なく軽量。
 - 理由：オーナーの指示（もう少しリキッドグラス感を・軽量か洗練かは最初に選ぶ）。分担は同じ（CSS＝Codex、JS・測定・テスト・公開＝Claude）。
