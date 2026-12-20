@@ -1,0 +1,44 @@
+name: VPS Sala key
+# Mac の Sala（司令室の AI）専用の SSH の鍵を、VPS の root に入れる／外す。オーナーの指示（2026-12-20）。
+# 入れるのは「sala-mac」という名前の ed25519 の公開鍵だけ。転送の類は使えない形で入れる。
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "add（入れる）/ remove（外す）/ check（入っているか見る）"
+        required: true
+        default: "check"
+      pubkey:
+        description: "Sala の公開鍵（ssh-ed25519 ... sala-mac）"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  key:
+    runs-on: ubuntu-latest
+    env:
+      VPS_HOST: ${{ secrets.VPS_HOST }}
+      SSHPASS: ${{ secrets.VPS_PASSWORD }}
+      ACTION: ${{ inputs.action }}
+      PUBKEY: ${{ inputs.pubkey }}
+    steps:
+      - name: Add / remove / check the Sala key
+        run: |
+          set -eu
+          case "$ACTION" in add|remove|check) ;; *) echo "action は add / remove / check のどれか"; exit 1 ;; esac
+          if [ "$ACTION" = add ]; then
+            printf '%s' "$PUBKEY" | grep -Eq '^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5[A-Za-z0-9+/]{48}[A-Za-z0-9+/=]{0,4} sala-mac$' || { echo "公開鍵の形が違います（ssh-ed25519 ... sala-mac の 1 行だけ）"; exit 1; }
+          fi
+          printf '%s\n' "catsdaiko-vps ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMLnUFRvzEm5QonTRI5scQR80MPT9fzYlXKxAmFEb1N" > "$HOME/.vps_known_hosts"   # つなぐ相手が本物の VPS か確かめる
+          sudo apt-get install -y sshpass >/dev/null
+          LINE="no-port-forwarding,no-agent-forwarding,no-X11-forwarding $PUBKEY"
+          printf '%s\n%s\n' "$ACTION" "$LINE" | sshpass -e ssh -o StrictHostKeyChecking=yes -o HostKeyAlias=catsdaiko-vps -o UserKnownHostsFile=$HOME/.vps_known_hosts -o PreferredAuthentications=password -o PubkeyAuthentication=no "root@$VPS_HOST" '
+            set -eu; read -r act; read -r line
+            mkdir -p /root/.ssh; chmod 700 /root/.ssh; touch /root/.ssh/authorized_keys; chmod 600 /root/.ssh/authorized_keys
+            if [ "$act" = add ]; then grep -v " sala-mac$" /root/.ssh/authorized_keys > /root/.ssh/ak.tmp || true; printf "%s\n" "$line" >> /root/.ssh/ak.tmp; mv /root/.ssh/ak.tmp /root/.ssh/authorized_keys; chmod 600 /root/.ssh/authorized_keys; echo "入れました"; fi
+            if [ "$act" = remove ]; then grep -v " sala-mac$" /root/.ssh/authorized_keys > /root/.ssh/ak.tmp || true; mv /root/.ssh/ak.tmp /root/.ssh/authorized_keys; chmod 600 /root/.ssh/authorized_keys; echo "外しました"; fi
+            echo "sala-mac の鍵の数: $(grep -c " sala-mac$" /root/.ssh/authorized_keys || true)"
+            echo "鍵での入り口: $(sshd -T 2>/dev/null | grep -Ei "^(pubkeyauthentication|permitrootlogin) " | tr "\n" " ")"'
