@@ -178,3 +178,14 @@ def swap_invite(text, override, now):
     if not INVITE_RE.fullmatch(url) or now >= until:
         return text
     return INVITE_RE.sub(url, text)
+
+
+def invite_code(text) -> str:
+    """文の中の最初の Discord 招待の番号（無ければ空）。プロフィールの表示のように https:// が無くてもよい。"""
+    m = re.search(r"(?:discord\.gg|discord(?:app)?\.com/invite)/([A-Za-z0-9-]+)", str(text or ""))
+    return m.group(1) if m else ""
+
+
+# ---- 投稿の番号（snowflake）から時刻（2026-12-23・新しい画面には時刻が出ないため）
+def tweet_time(tweet_id) -> float:
+    return ((int(tweet_id) >> 22) + 1288834974657) / 1000

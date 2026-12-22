@@ -8,8 +8,8 @@ import subprocess
 import time
 import traceback
 
-from . import ai, logic, store
-from .browser import Browser, ChatLocked, DMBrowser, NotLoggedIn
+from . import ai, invite, logic, store
+from .browser import Blocked, Browser, ChatLocked, DMBrowser, LayoutChanged, NotLoggedIn
 from . import xlogin
 
 TICK = 20                 # 何秒ごとに見るか
@@ -27,9 +27,56 @@ def _sig(*_):
 
 
 # ---------------------------------------------------------------------- 予約投稿
+LATE_SEC = 3600          # これより遅れた予約は「たまっていた分」：くり返しは次の回へ、1回だけの予約は間をあけて出す
+LATE_GAP_SEC = 30 * 60
+
+
 def due_post():
+    """いま出す予約（無ければ None）。止まっていたあとに、たまった分を続けて出さない（2026-12-23）。"""
+    now = time.time()
     with store.db() as d:
-        return d.execute("SELECT * FROM posts WHERE state='scheduled' AND at<=? ORDER BY at, id LIMIT 1", (time.time(),)).fetchone()
+        rows = d.execute("SELECT * FROM posts WHERE state='scheduled' AND at<=? ORDER BY at, id", (now,)).fetchall()
+        last = d.execute("SELECT MAX(done_at) AS t FROM posts WHERE state='posted'").fetchone()["t"] or 0
+    for row in rows:
+        if row["repeat"] or now - row["at"] <= LATE_SEC or now - last >= LATE_GAP_SEC:
+            return row
+    return None
+
+
+def skip_late(row) -> bool:
+    """くり返しの予約が大きく遅れていたら、その回は休んで次の時刻へ進める（たまった分を一度に投稿しない）。"""
+    if not row["repeat"] or time.time() - row["at"] <= LATE_SEC:
+        return False
+    nxt = logic.next_time(json.loads(row["repeat"]), time.time())
+    if not nxt:
+        return False
+    with store.db() as d:
+        d.execute("UPDATE posts SET at=?, tries=0, error=NULL WHERE id=?", (nxt, row["id"]))
+    store.log("info", "post", f"#{row['id']}（定期）{logic.fmt_jst(row['at'])} の回は時刻を大きく過ぎていたので休みました。次は {logic.fmt_jst(nxt)}")
+    return True
+
+
+# ---- 投稿できない状態（ログアウト・画面の作りが変わった・403）が続くとき：間をあけて確かめる
+# 2026-12-20〜23：約70秒おきにブラウザを開き続け、X に断られ（403）、Mac も重くしていた
+HOLD_SEC = 30 * 60
+ALERT_SEC = 6 * 3600
+_hold = {"until": 0.0, "alert": 0.0, "why": ""}
+
+
+def hold_posts(e) -> None:
+    """投稿をしばらく休む。知らせ（error）は、同じ理由なら6時間に1回だけ。"""
+    now, why = time.time(), type(e).__name__
+    loud = why != _hold["why"] or now - _hold["alert"] >= ALERT_SEC
+    _hold.update(until=now + HOLD_SEC, why=why, alert=now if loud else _hold["alert"])
+    store.log("error" if loud else "info", "login" if isinstance(e, NotLoggedIn) else "post", f"{e}。予約は消さずに、{HOLD_SEC // 60}分おきに確かめます")
+
+
+def clear_hold() -> None:
+    _hold.update(until=0.0, alert=0.0, why="")
+
+
+def posts_held() -> bool:
+    return time.time() < _hold["until"]
 
 
 def posted_times():
@@ -73,6 +120,7 @@ def run_post(s, row):
             raise RuntimeError("画像ファイルが見つかりません")
         with Browser() as b:
             shot = b.post(text, images, dry)
+        clear_hold()
         state = "dry" if dry else "posted"
         store.update_status(logged_in=True, login_checked=time.time())   # 投稿できた＝ログインできている（2026-12-09 表示が古いままだった）
         if rep:
@@ -82,11 +130,12 @@ def run_post(s, row):
         with store.db() as d:
             d.execute("UPDATE posts SET state=?, done_at=?, shot=?, error=NULL WHERE id=?", (state, time.time(), shot, row["id"]))
         store.log("info", "post", f"#{row['id']} を{'下書きモードで確認しました（投稿していません）' if dry else '投稿しました'}")
-    except NotLoggedIn as e:
+    except (NotLoggedIn, Blocked) as e:   # 投稿の前に分かること：予約はそのまま残す（回数も数えない）
         with store.db() as d:
-            d.execute("UPDATE posts SET state='scheduled' WHERE id=?", (row["id"],))
-        store.update_status(logged_in=False)
-        store.log("error", "login", str(e))
+            d.execute("UPDATE posts SET state='scheduled', tries=? WHERE id=?", (row["tries"], row["id"]))
+        if isinstance(e, NotLoggedIn):
+            store.update_status(logged_in=isinstance(e, LayoutChanged))
+        hold_posts(e)
     except Exception as e:  # noqa: BLE001
         retry = row["tries"] + 1 < 3
         if not retry and rep:
@@ -266,9 +315,10 @@ def _run_dms(s, manual, yield_to_post, started):
             store.log("info", "dm", "予約投稿の時刻になったので、DMの確認をいったん切り上げました（投稿のあとで続けます）")
         else:
             store.log("warn", "dm", f"DMの確認が{DM_RUN_MAX_SEC // 60}分を超えたので、今回はここまでにしました")
-    store.update_status(last_dm_check=time.time(), dm_checked=counts["chats"], dm_replied=counts["replied"],
-                        dm_requests=counts["requests"], dm_accepted=counts["accepted"], dm_handoff=counts["handoff"],
-                        logged_in=True, login_checked=time.time())   # DM を見られた＝ログインできている
+    if counts.get("opened"):   # 何も見ないうちに切り上げたときは「確認した・ログイン中」にしない（2026-12-20〜23 に、止まっているのに「ログイン中」と出ていた）
+        store.update_status(last_dm_check=time.time(), dm_checked=counts["chats"], dm_replied=counts["replied"],
+                            dm_requests=counts["requests"], dm_accepted=counts["accepted"], dm_handoff=counts["handoff"],
+                            logged_in=True, login_checked=time.time())   # DM を見られた＝ログインできている
     if manual or counts["replied"] or counts["accepted"]:
         req = (f"リクエスト {counts['requests']}件" + (f"（許可 {counts['accepted']}件）" if not dry else "（下書きモードなので許可していません）")) if s.get("dm_accept_requests", True) else "リクエストは自動許可オフ"
         store.log("info", "dm", f"DMを確認しました：会話 {counts['chats']}件、{req}、{'下書き' if dry else '返信'} {counts['replied']}件"
@@ -319,6 +369,7 @@ def _dm_requests_main(b, s, rs, dry, counts, started, yield_to_post):
     scope = "リクエスト"
     try:
         b.dm_open_inbox(requests=True)
+        counts["opened"] = True
         keys = b.dm_request_keys()
         counts["requests"] += len(keys)
         seen = set()
@@ -331,7 +382,7 @@ def _dm_requests_main(b, s, rs, dry, counts, started, yield_to_post):
             seen.add(cur[0])
             _accept_one(b, s, rs, cur[0], dry, counts, scope)
             time.sleep(random.uniform(5, 15))
-    except (ChatLocked, _Stop):
+    except (ChatLocked, Blocked, _Stop):
         raise
     except Exception as e:  # noqa: BLE001
         b.shot("dm-request-fail")
@@ -359,6 +410,7 @@ def _dm_requests_other(s, rs, dry, counts, started, yield_to_post):
 def _dm_chats(b, s, rs, dry, counts, started, yield_to_post):
     """ふつうの会話：一覧を読み、1件ずつ開いて、最後が相手のメッセージならルールで返信。"""
     b.dm_open_inbox()
+    counts["opened"] = True
     keys = b.dm_chat_keys(int(s["dm_scan_limit"]))
     counts["chats"] = len(keys)
     fails = 0
@@ -383,7 +435,10 @@ def _dm_chats(b, s, rs, dry, counts, started, yield_to_post):
 
 
 def _post_due_now():
-    return due_post() is not None and not store.get_all()["paused"]
+    if posts_held():       # 投稿を休んでいる間は、DM の確認を止めない
+        return False
+    s = store.get_all()
+    return not s["paused"] and not s.get("post_hold") and due_post() is not None
 
 
 def _auto_dm(s):
@@ -400,8 +455,11 @@ def _auto_dm(s):
         failed = bool(counts.get("open_fail"))
     except NotLoggedIn as e:
         failed = True
-        store.update_status(logged_in=False)
-        store.log("error", "login", str(e))
+        store.update_status(logged_in=isinstance(e, LayoutChanged))
+        store.log("error" if streak % 8 == 0 else "info", "login", str(e))
+    except Blocked as e:           # 断られている：間を倍々にあけて（最大3時間）確かめるだけ。知らせは最初と、8回に1回
+        failed = True
+        store.log("error" if streak % 8 == 0 else "info", "dm", f"DM の確認：{e}")
     except ChatLocked as e:
         failed = True
         store.update_status(chat_unlocked=False)
@@ -506,6 +564,39 @@ def _due(st, key, every_sec):
     return time.time() - float((st or {}).get(key) or 0) >= every_sec
 
 
+PROFILE_EVERY = 6 * 3600
+
+
+def check_profile(s, manual=False):
+    """プロフィールのリンクが切れた Discord 招待なら、いまの招待に直す（2026-12-23・オーナーの依頼「自動で更新」）。
+    ほかのサイトのリンクや、まだ生きている招待には触らない。生きているか分からないとき（通信の失敗）も触らない。"""
+    want = invite.current(s, time.time())
+    if not want:
+        return None
+    with Browser() as b:
+        b.require_login()
+        me = b.my_handle()
+        code = logic.invite_code(b.profile_link(me)) if me else ""
+        if not code or code == logic.invite_code(want) or invite.alive(code) is not False:
+            store.put("profile_invite", {"at": time.time(), "code": code, "ok": bool(code)})
+            if manual:
+                store.log("info", "profile", "プロフィールのリンクは、いまの招待のままで大丈夫です" if code else "プロフィールに Discord の招待は出ていません（触っていません）")
+            return False
+        if invite.alive(logic.invite_code(want)) is not True:      # 直す先が生きていると分かってから
+            return None
+        if bool(s["dry_run"]):
+            store.log("info", "profile", "プロフィールの招待リンクが切れています（下書きモードなので直していません）")
+            return False
+        b.set_profile_link(want.split("://", 1)[1])
+        now_code = logic.invite_code(b.profile_link(me))
+    ok = now_code == logic.invite_code(want)
+    store.put("profile_invite", {"at": time.time(), "code": now_code, "ok": ok})
+    if not ok:
+        raise RuntimeError("プロフィールを保存しましたが、リンクが変わったことを確かめられませんでした")
+    store.log("warn", "login", "🔗 X のプロフィールの招待リンクが切れていたので、いまの招待に直しました")
+    return True
+
+
 def routines(s):
     """一定の間隔でやること（どれかが失敗しても、ほかと予約投稿は止めない）。"""
     st = store.get("status") or {}
@@ -518,11 +609,13 @@ def routines(s):
         jobs.append(("learn_at", learn))
     if _due(st, "shadow_at", max(1, int(s.get("shadow_every_h") or 6)) * 3600):
         jobs.append(("shadow_at", shadow_check))
+    if _due(st, "profile_at", PROFILE_EVERY):
+        jobs.insert(0, ("profile_at", check_profile))
     for key, fn in jobs:
         store.update_status(**{key: time.time()})   # 先に時刻を進める（失敗してもすぐ繰り返さない）
         try:
             fn(store.get_all())
-        except (NotLoggedIn, ChatLocked) as e:
+        except (NotLoggedIn, ChatLocked, Blocked) as e:
             store.log("warn", "check", str(e)[:200])
         except Exception as e:  # noqa: BLE001
             store.log("warn", "check", f"{fn.__name__} でつまずきました（{type(e).__name__}: {str(e).splitlines()[0][:160] if str(e) else ''}）")
@@ -607,6 +700,9 @@ def run_mentions(s, manual=False):
     return counts
 
 
+VIEWS_MAX = 12   # 1回に開いて読む投稿の数
+
+
 def collect_stats(s):
     """自分の投稿の数字（表示・いいね・返信・リポスト・ブックマーク）を集めて残す。"""
     with Browser() as b:
@@ -614,6 +710,17 @@ def collect_stats(s):
         if not me:
             raise RuntimeError("自分のユーザー名が分かりません")
         rows = b.my_posts(me, 40)
+        opened = 0
+        for r in rows:                       # 一覧に表示の数が出ない画面（2026-12-20〜）：新しいものから、開いて読む
+            if r.get("has_views", True):
+                continue
+            if opened >= VIEWS_MAX or r["pinned"] or _post_due_now():
+                break
+            opened += 1
+            got = b.post_views(me, r["id"])
+            if got:
+                r.update(got, has_views=True)
+    rows = [r for r in rows if r.get("has_views", True)]   # 表示の数が分からないものは書かない（0 と書くと「急に減った」とまちがえる）
     now = time.time()
     with store.db() as d:
         for r in rows:
@@ -771,6 +878,8 @@ def check_login():
             exit_ = b.exit_info()
         store.log("info", "login", f"ログイン確認：auth_token={'あり' if 'auth_token' in names else 'なし'} 項目={len(names)}件 画面={url} {exit_}")
         store.update_status(logged_in=ok, login_checked=time.time(), login_shot=shot)
+        if ok:
+            clear_hold()
         store.log("info" if ok else "warn", "login", "Xにログインしています" if ok else "Xにログインしていません")
     except Exception as e:  # noqa: BLE001
         store.log("error", "login", f"ログイン状態を確認できませんでした: {e}")
@@ -828,6 +937,7 @@ def main():
             s = store.get_all()
             store.update_status(heartbeat=time.time())
             if xlogin.MANAGER.active():      # ログイン中はブラウザ（プロフィール）を使わない
+                clear_hold()                 # ログインし直したら、すぐ投稿を試す
                 time.sleep(2)
                 continue
             req = s.get("request") or ""
@@ -871,19 +981,20 @@ def main():
                     store.log("info", "check", "DM画面を調べました（何も送っていません）")
                 except Exception as e:  # noqa: BLE001
                     store.log("error", "check", f"DM画面を調べられませんでした: {type(e).__name__}")
-            elif req in ("check_mentions", "shadow_check", "collect_stats", "learn"):   # Discord の「今すぐ」（2026-12-07）
+            elif req in ("check_mentions", "shadow_check", "collect_stats", "learn", "check_profile"):   # Discord の「今すぐ」（2026-12-07）
                 try:
                     {"check_mentions": lambda: run_mentions(s, manual=True), "shadow_check": lambda: shadow_check(s, manual=True),
-                     "collect_stats": lambda: collect_stats(s), "learn": lambda: learn(s, manual=True)}[req]()
+                     "collect_stats": lambda: collect_stats(s), "learn": lambda: learn(s, manual=True),
+                     "check_profile": lambda: check_profile(s, manual=True)}[req]()
                 except Exception as e:  # noqa: BLE001
                     store.log("error", "check", f"{req} に失敗しました: {type(e).__name__}: {str(e)[:150]}")
                 store.update_status(**{{"check_mentions": "mention_checked", "shadow_check": "shadow_at", "collect_stats": "stats_checked",
-                                        "learn": "learn_at"}[req]: time.time()})   # Discord の表示が「終わった」と分かるように
+                                        "learn": "learn_at", "check_profile": "profile_at"}[req]: time.time()})   # Discord の表示が「終わった」と分かるように
             elif req == "check_dm":            # 管理サイトの「今すぐDMを確認」
                 try:
                     run_dms(s, manual=True)
                 except NotLoggedIn as e:
-                    store.update_status(logged_in=False)
+                    store.update_status(logged_in=isinstance(e, LayoutChanged))
                     store.log("error", "login", str(e))
                 except ChatLocked as e:
                     store.update_status(chat_unlocked=False)
@@ -898,8 +1009,8 @@ def main():
                 ai_tick(s)
             except Exception as e:  # noqa: BLE001  AI がだめでも予約投稿は止めない
                 store.log("error", "ai", f"AI の投稿の準備でつまずきました: {type(e).__name__}")
-            row = None if s.get("post_hold") else due_post()   # 投稿だけ止めている（シャドウバンの疑いなど）ときは、予約を待たせる
-            if row:
+            row = None if s.get("post_hold") or posts_held() else due_post()   # 投稿だけ止めている（シャドウバンの疑いなど）ときは、予約を待たせる
+            if row and not skip_late(row):
                 run_post(s, row)
             if s["dm_enabled"] and time.time() >= next_dm:
                 next_dm = _auto_dm(s)

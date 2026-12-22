@@ -41,7 +41,7 @@ TOGGLES = {   # 管理パネルで切り替えられるもの（store の設定�
     "mention_reply": ("💬 リプライ・メンションに返事 オン", "💬 リプライ・メンションに返事 オフ"),
     "shadow_autopause": ("🕵️ シャドウバンの疑いで投稿を自動停止 オン", "🕵️ シャドウバンの疑いでも止めない（知らせるだけ）"),
 }
-REQUESTS = ("check_dm", "check_login", "snapshot", "check_mentions", "shadow_check", "collect_stats", "learn")
+REQUESTS = ("check_dm", "check_login", "snapshot", "check_mentions", "shadow_check", "collect_stats", "learn", "check_profile")
 IMG_EXT = (".jpg", ".jpeg", ".png", ".gif", ".webp")
 MAX_IMAGES = 4
 IMG_MAX = 5 * 1024 * 1024
@@ -406,6 +406,10 @@ def watch_line(s: dict, st: dict) -> str:
     out = [f"🕵️ シャドウバン：{SHADOW_JA.get(sh.get('level'), '未確認')}" + (f"（{_ago(sh.get('at'))}）" if sh.get("at") else "")]
     if s.get("post_hold"):
         out.append(f"⛔ **投稿を止めています**：{one_line(s['post_hold'], 80)}（「⚙️ 設定」→「▶️ 投稿を再開」）")
+    ck, pf = s.get("invite_check") or {}, s.get("profile_invite") or {}
+    if ck:
+        out.append(f"🔗 招待リンク：{'✅ 使えます' if ck.get('ok') else '⚠️ **切れています**'}（{_ago(ck.get('at'))}に確認・切れたら自動で更新）"
+                   + (f"　プロフィール：{'✅' if pf.get('ok') else '⚠️ 未確認'}" if pf else ""))
     on = [k for k, v in (s.get("auto_shop") or {}).items() if v]
     out.append("🏪 お店の自動投稿：" + ("・".join(SHOP_JA.get(k, k) for k in on) if on else "オフ")
                + f"　💬 リプライ返事：{'オン' if s.get('mention_reply') else 'オフ'}　✍️ 言い換え：{'オン' if s.get('ai_rewrite') else 'オフ'}")

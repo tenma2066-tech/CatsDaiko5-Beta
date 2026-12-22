@@ -49,6 +49,9 @@ DEFAULTS = {
     "shadow_autopause": True,   # シャドウバンの疑いが強いとき、投稿（予約・お店の自動投稿）を自動で止める
     "post_hold": "",            # 投稿だけを止めている理由（空＝止めていない。DM・メンションの返事は続ける）
     "my_handle": "",            # 自分のユーザー名（@ なし）
+    "invite_override": {},      # いまの招待 {"url", "until"}：送る直前に、文の中の Discord 招待をこれに差しかえる（お店のボットが切れていないか10分ごとに見て直す）
+    "invite_check": {},         # いまの招待が使えるかを最後に見た結果 {"at", "ok"}
+    "profile_invite": {},       # プロフィールのリンクを最後に見た結果 {"at", "code", "ok"}
     "ai_insights": "",          # いちばん新しい「学び」（言い換え・返事の参考にする）
     "shadow": {},               # シャドウバンの見張りの結果
     "auto_shop": {"news": True, "stock": True, "review": True, "pause": True, "coupon": True},   # お店の出来事を X にも投稿する（discord_free/xpromo.py）

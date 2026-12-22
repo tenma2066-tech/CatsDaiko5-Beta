@@ -2947,9 +2947,13 @@ class FreeBot(discord.Client):
                 more = len(lines) - self.XBOT_NOTIFY_MAX
                 await self.notify("🐦 **X自動化**\n" + "\n".join(lines[:self.XBOT_NOTIFY_MAX])
                                   + (f"\n…ほか {more}件（管理パネル「🐦 X自動化」→「🧾 記録」）" if more > 0 else ""))
+        try:
+            await self.x_invite_keep()
+        except Exception:  # noqa: BLE001  招待の見張りが落ちても、X の見張りは続ける
+            log.exception("free: x_invite_keep failed")
         sm = await asyncio.to_thread(xbotmac.summary)
         st, s = sm["status"], sm["settings"]
-        sig = (bool(sm["pid"]), on, s.get("paused"), s.get("dry_run"), s.get("dm_enabled"), st.get("logged_in"),
+        sig = ((s.get("invite_check") or {}).get("ok"), (s.get("profile_invite") or {}).get("ok"), bool(sm["pid"]), on, s.get("paused"), s.get("dry_run"), s.get("dm_enabled"), st.get("logged_in"),
                sm["scheduled"], sm["handoffs"], sm["rules_on"], tuple(p["id"] for p in sm["upcoming"]),
                tuple(p["at"] for p in sm["upcoming"]))
         if sig != getattr(self, "_xbot_sig", None):
@@ -3339,6 +3343,46 @@ class FreeBot(discord.Client):
         cur = {"code": inv.code, "url": inv.url, "channel": ch.id, "at": time.time()}
         self.settings.set("x_invite", cur)
         return cur
+
+    X_INVITE_EVERY = 10 * 60
+    X_INVITE_FAR = 1893423600.0   # 2030-01-01（「期限なし」のかわり）
+
+    async def x_invite_keep(self) -> bool | None:
+        """X に出す招待リンクを、いつも使えるものにしておく（10分ごと・2026-12-23 オーナーの依頼「リンク切れを自動で更新」）。
+        切れていたら（あと1日で切れるものも）本店の期限なしの招待に替えて、xbot の「いまの招待」（設定 invite_override）を書きかえる。
+        これから出る投稿・返信は送る直前に、プロフィールのリンクは常駐（check_profile）が、この招待に直す。
+        Discord に聞けなかったときは何も変えない。戻り値：True＝替えた・False＝そのままでよい・None＝分からない／できなかった。"""
+        from discord_free import xbotmac
+        now = time.time()
+        if now - getattr(self, "_x_invite_at", 0.0) < self.X_INVITE_EVERY:
+            return False
+        self._x_invite_at = now
+        store, inv, logic = xbotmac.load("store"), xbotmac.load("invite"), xbotmac.load("logic")
+        url = inv.current(await asyncio.to_thread(store.get_all), now)
+        code = logic.invite_code(url)
+        ok = await asyncio.to_thread(inv.alive, code) if code else False
+        if ok is None:
+            return None
+        if ok:
+            await asyncio.to_thread(store.put, "invite_check", {"at": now, "ok": True})
+            return False
+        new = {}
+        try:
+            new = await self.x_invite_make(self._guild())
+        except (ValueError, discord.HTTPException) as e:
+            log.warning("free: X の招待リンクを作り直せませんでした（%s）", type(e).__name__)
+        good = bool(new.get("code")) and new["code"] != code and await asyncio.to_thread(inv.alive, new["code"]) is True
+        await asyncio.to_thread(store.put, "invite_check", {"at": now, "ok": good})
+        if not good:
+            await self.alert("x_invite", "⚠️ **X に出している Discord の招待リンクが切れています**。新しい招待を自動で作れませんでした"
+                                         "（本店のボットに「招待を作成」「サーバー管理」の権限があるか見てください）。")
+            return None
+        await asyncio.to_thread(store.put, "invite_override", {"url": new["url"], "until": self.X_INVITE_FAR, "why": "自動で更新（前の招待が切れたため）", "at": now})
+        if not await asyncio.to_thread(store.get, "request"):
+            await asyncio.to_thread(xbotmac.request, "check_profile")
+        log.warning("free: X に出す招待リンクを新しくしました")
+        await self.notify("🔗 **X に出す Discord の招待リンクが切れていたので、新しいものに替えました**。これからの投稿・返信はこのリンクになります。プロフィールのリンクも自動で直します。")
+        return True
 
     async def x_invite_uses(self, guild) -> int | None:
         code = (self.settings.get("x_invite") or {}).get("code")

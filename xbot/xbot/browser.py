@@ -1,15 +1,20 @@
-"""Playwright で X の画面を操作する部分。X の画面の作りが変わったら、ここの SEL を直す。"""
+"""Playwright で X の画面を操作する部分。X の画面の作りが変わったら、ここの SEL を直す。
+
+2026-12-20 に X のスマホ版の画面が新しくなり、部品の名前（data-testid）がほぼ全部なくなった。前の名前も残し、
+新しい画面は 行き先（href）・入力欄・ボタンの文字（日本語と英語）で見分ける（どちらの画面が出ても動く）。"""
 import os
 import random
 import re
 import threading
 import time
+from datetime import datetime, timezone
 
 from . import logic, store
 
 SEL = {
-    "logged_in": '[data-testid="SideNav_NewTweet_Button"], [data-testid="AppTabBar_Home_Link"], [data-testid="SideNav_AccountSwitcher_Button"]',
-    "compose_text": '[data-testid="tweetTextarea_0"]',
+    "logged_in": '[data-testid="SideNav_NewTweet_Button"], [data-testid="AppTabBar_Home_Link"], [data-testid="SideNav_AccountSwitcher_Button"], '
+                 'a[href="/notifications"]',      # 通知の入口は、ログインしているときだけ出る
+    "compose_text": '[data-testid="tweetTextarea_0"], [role="dialog"] textarea[placeholder]',
     "file_input": 'input[data-testid="fileInput"]',
     "attachments": '[data-testid="attachments"]',
     "post_button": '[data-testid="tweetButton"]',
@@ -19,6 +24,8 @@ SEL = {
     "dm_send": '[data-testid="dmComposerSendButton"]',
     "dm_message": '[data-testid="messageEntry"]',
 }
+SEND_WORDS = re.compile(r"^\s*(Post|Post all|Reply|ポストする|ポスト|投稿|投稿する|すべてポスト|返信|返信する)\s*$")
+SAVE_WORDS = re.compile(r"^\s*(Save|保存|保存する)\s*$")
 HOME = "https://x.com/home"
 COMPOSE = "https://x.com/compose/post"
 MESSAGES = "https://x.com/messages"
@@ -57,16 +64,32 @@ PROFILE_LOCK = threading.Lock()   # 同じプロフィールを2つのブラウ�
 
 CHAT = "https://x.com/i/chat"
 
-# 投稿（article）を読むための小さな JS：番号・書いた人・本文・時刻・固定か・数字の文（aria-label）
+# 投稿（article）を読むための小さな JS：番号・書いた人・本文・時刻・固定か・数字の文（aria-label）。
+# 新しい画面には時刻（time）が無いので、行き先（/名前/status/番号）だけで見分け、時刻は番号から計算する（fill_time）。引用された投稿の中は見ない
 ARTICLE_JS = """() => [...document.querySelectorAll('article')].map(a => {
-  const t = a.querySelector('a[href*="/status/"] time');
-  const href = t ? (t.parentElement.getAttribute('href') || '') : '';
-  const m = href.match(/^\\/([A-Za-z0-9_]{1,15})\\/status\\/([0-9]+)/);
-  const txt = a.querySelector('[data-testid=tweetText]');
-  const g = a.querySelector('[role=group]');
-  return {id: m ? m[2] : null, author: m ? m[1] : '', text: txt ? txt.innerText : '', time: t ? t.getAttribute('datetime') : '',
-          pinned: /固定|Pinned/.test((a.innerText || '').slice(0, 40)), label: g ? (g.getAttribute('aria-label') || '') : ''};
+  const own = e => e.closest('article') === a;
+  let m = null, when = '';
+  for (const l of [...a.querySelectorAll('a[href*="/status/"]')].filter(own)) {
+    const k = (l.getAttribute('href') || '').split('?')[0].match(/^\\/([A-Za-z0-9_]{1,15})\\/status\\/([0-9]+)$/);
+    if (!k) continue;
+    const t = l.querySelector('time');
+    if (!m || t) { m = k; when = t ? (t.getAttribute('datetime') || '') : ''; }
+    if (t) break;
+  }
+  const txt = a.querySelector('[data-testid=tweetText]') || [...a.querySelectorAll('[lang]')].find(own);
+  const g = [...a.querySelectorAll('[role=group]')].find(own);
+  const nums = [...a.querySelectorAll('button[aria-label]')].filter(own).map(b => b.getAttribute('aria-label')).filter(t => /^[0-9]/.test(t));
+  return {id: m ? m[2] : null, author: m ? m[1] : '', text: txt ? txt.innerText : '', time: when,
+          pinned: /固定|Pinned/.test((a.innerText || '').slice(0, 40)), label: [(g && g.getAttribute('aria-label')) || '', ...nums].filter(Boolean).join(', ')};
 })"""
+
+
+def fill_time(rows: list) -> list:
+    """時刻の無い投稿に、番号（snowflake）から計算した時刻を入れる。"""
+    for r in rows:
+        if r.get("id") and not r.get("time"):
+            r["time"] = datetime.fromtimestamp(logic.tweet_time(r["id"]), timezone.utc).isoformat()
+    return rows
 
 _METRIC_WORDS = {"views": ("view", "表示"), "likes": ("like", "いいね"), "replies": ("repl", "返信"),
                  "reposts": ("repost", "リポスト"), "bookmarks": ("bookmark", "ブックマーク")}
@@ -88,6 +111,11 @@ def parse_metrics(label: str) -> dict:
                 break
     return out
 
+
+
+def has_views(label: str) -> bool:
+    """表示の数が出ているか（新しい画面の一覧には、表示の数が出ない）。"""
+    return bool(re.search(r"view|表示", label or "", re.I))
 
 
 def _swap(text):
@@ -132,6 +160,14 @@ class NotLoggedIn(Exception):
     pass
 
 
+class LayoutChanged(NotLoggedIn):
+    """ログインは残っているのに、いつもの部品が見つからない（X が画面の作りを変えた）。ログインし直しても直らない。"""
+
+
+class Blocked(Exception):
+    """X の入口で断られた（403）。続けて開くと長引くので、間をあける（すり抜ける細工はしない）。"""
+
+
 def human_pause(a=0.6, b=1.8):
     time.sleep(random.uniform(a, b))
 
@@ -143,6 +179,7 @@ class Browser:
         self.headless = headless
         self.display = display
         self.engine = engine
+        self.status = 0        # 最後に開いたページの応答（403＝断られた）
 
     def __enter__(self):
         from playwright.sync_api import sync_playwright
@@ -236,8 +273,58 @@ class Browser:
             return False
 
     def require_login(self):
-        if not self.logged_in():
-            raise NotLoggedIn("Xにログインしていません（管理サイトの「ログイン」から入ってください）")
+        if self.logged_in():
+            return
+        if self.status == 403:
+            raise Blocked("X にアクセスを断られました（403）")
+        if self.signed_in_cookie() and self.page.url.split("?")[0].rstrip("/") == HOME:   # ログインしていなければ /home には居られない
+            self.shot("layout")
+            raise LayoutChanged("X の画面の作りが変わったようです（ログインは残っています）。ボットの直しが要ります")
+        raise NotLoggedIn("Xにログインしていません（Discord の「🔑 ログイン」から入ってください）")
+
+    def signed_in_cookie(self) -> bool:
+        try:
+            return any(c["name"] == "auth_token" and c.get("value") for c in self.ctx.cookies("https://x.com"))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _send_button(self):
+        """投稿・返信を送るボタン。"""
+        old = self.page.locator(SEL["post_button"])
+        return old.first if old.count() else self.page.locator('[role="dialog"] button').filter(has_text=SEND_WORDS).last
+
+    def _wait_media(self, n: int, timeout=120):
+        """画像を n 枚付け終わり、アップロードが済むまで待つ（新しい画面では、途中でも投稿ボタンが押せてしまう）。"""
+        end = time.time() + timeout
+        while time.time() < end:
+            got = self.page.evaluate("""() => { const d = [...document.querySelectorAll('[role=dialog]')].pop() || document;
+                const seen = e => { const r = e.getBoundingClientRect(), c = getComputedStyle(e); return r.width > 0 && c.visibility !== 'hidden' && c.opacity !== '0'; };
+                return {old: !!document.querySelector('[data-testid=attachments]'), imgs: d.querySelectorAll('img[src^="blob:"]').length,
+                        busy: d.querySelectorAll('[role=progressbar], progress').length,
+                        failed: [...d.querySelectorAll('button[aria-label^="Retry"], button[aria-label^="再試行"]')].filter(seen).length}; }""")
+            if got["failed"]:
+                raise RuntimeError("画像をアップロードできませんでした")
+            if (got["old"] or got["imgs"] >= n) and not got["busy"]:
+                return
+            time.sleep(0.5)
+        raise RuntimeError("画像のアップロードが終わりませんでした")
+
+    def _send(self, what: str):
+        """送るボタンを押し、入力のまどが閉じるまで待つ（残ったまま＝送れていない）。"""
+        p, btn = self.page, self._send_button()
+        end = time.time() + 30
+        while not btn.is_enabled() and time.time() < end:
+            time.sleep(0.5)
+        btn.click()
+        end = time.time() + 25
+        while time.time() < end:
+            if p.query_selector(SEL["toast"]) or not p.query_selector(SEL["compose_text"]):
+                break
+            time.sleep(0.5)
+        human_pause(2, 3)
+        if p.query_selector(SEL["compose_text"]) and p.url.startswith(COMPOSE):
+            self.shot("send-fail")
+            raise RuntimeError(f"{what}ボタンを押しましたが、{what}できたことを確認できませんでした（画面の記録を確認してください）")
 
     # ------------------------------------------------------------------ 投稿
     def post(self, text, image_paths, dry):
@@ -252,25 +339,14 @@ class Browser:
         if text:
             p.keyboard.insert_text(text)
         if image_paths:
-            p.set_input_files(SEL["file_input"], image_paths)
-            p.wait_for_selector(SEL["attachments"], timeout=60000)
-            # 画像のアップロードが終わり、投稿ボタンが押せるようになるまで待つ
-            p.wait_for_function("s => { const b=document.querySelector(s); return b && !b.disabled && b.getAttribute('aria-disabled')!=='true'; }",
-                                arg=SEL["post_button"], timeout=120000)
+            files = p.locator(SEL["file_input"])
+            (files.first if files.count() else p.locator('[role="dialog"] input[type="file"]').last).set_input_files(image_paths)
+            self._wait_media(len(image_paths))
         human_pause()
         if dry:
             return self.shot("post-dry")
-        p.click(SEL["post_button"])
-        try:
-            p.wait_for_selector(SEL["toast"], timeout=20000)
-        except Exception:
-            pass
-        human_pause(2, 3)
-        shot = self.shot("post")
-        # 入力欄が残ったまま＝投稿できていない
-        if p.query_selector(SEL["compose_text"]) and p.url.startswith(COMPOSE):
-            raise RuntimeError("投稿ボタンを押しましたが、投稿できたことを確認できませんでした（画面の記録を確認してください）")
-        return shot
+        self._send("投稿")
+        return self.shot("post")
 
     # ------------------------------------------------------------------ DM
     def list_conversations(self, limit):
@@ -411,7 +487,8 @@ class Browser:
         last = None
         for i in range(tries):
             try:
-                self.page.goto(url, wait_until="domcontentloaded")
+                res = self.page.goto(url, wait_until="domcontentloaded")
+                self.status = res.status if res is not None else 0
                 return
             except Exception as e:  # noqa: BLE001
                 last = e
@@ -432,6 +509,8 @@ class Browser:
         """会話の一覧（requests=True ならメッセージリクエスト、other=True ならその中の「その他」）を開く。"""
         p = self.page
         self.goto(CHAT + ("/requests" if requests else ""))
+        if self.status == 403:
+            raise Blocked("X にチャットの画面を断られました（403）。時間をあけて、また確かめます")
         if requests and other:      # 隠れているリクエスト：「その他」ボタンを押して開く（出ていなければ、隠れたリクエストはない）
             btn = p.locator('[data-testid="dm-message-requests-other-button"]').first
             try:
@@ -590,7 +669,7 @@ class Browser:
         self.goto(f"https://x.com/i/user/{uid}")
         for _ in range(15):
             h = self.page.evaluate("""() => { const e=document.querySelector('[data-testid=UserName]');
-                const m=e && e.innerText.match(/@([A-Za-z0-9_]{1,15})/); return m ? m[1] : null }""")
+                const m=(e && e.innerText.match(/@([A-Za-z0-9_]{1,15})/)) || location.pathname.match(/^\\/(?!i$|home$)([A-Za-z0-9_]{1,15})$/); return m ? m[1] : null }""")
             if h:
                 store.put("my_handle", h)
                 return h
@@ -607,11 +686,13 @@ class Browser:
         time.sleep(2)
         seen, out = set(), []
         for i in range(scrolls + 1):
-            rows = self.page.evaluate(ARTICLE_JS)
+            rows = fill_time(self.page.evaluate(ARTICLE_JS))
             for r in rows:
                 if r["id"] and r["id"] not in seen:
                     seen.add(r["id"])
-                    r.update(parse_metrics(r.pop("label") or ""))
+                    label = r.pop("label") or ""
+                    r["has_views"] = has_views(label)
+                    r.update(parse_metrics(label))
                     out.append(r)
             if len(out) >= limit or i == scrolls:
                 break
@@ -625,6 +706,62 @@ class Browser:
     def my_posts(self, handle, limit=40):
         return [r for r in self.read_articles(f"https://x.com/{handle}", limit, scrolls=8) if r["author"].lower() == handle.lower()]
 
+    def post_views(self, handle, tweet_id):
+        """1 つの投稿を開いて、数字を読む（一覧に表示の数が出ない画面のとき）。読めなければ None。"""
+        self.goto(f"https://x.com/{handle}/status/{tweet_id}")
+        for _ in range(12):
+            for r in self.page.evaluate(ARTICLE_JS):
+                if r["id"] == str(tweet_id) and has_views(r["label"]):
+                    return parse_metrics(r["label"])
+            time.sleep(1)
+        return None
+
+    # ------------------------------------------------------------------ プロフィールのリンク
+    def profile_link(self, handle) -> str:
+        """プロフィールに出ているリンク（表示の文字。無ければ空）。投稿の中のリンクは見ない。"""
+        self.goto(f"https://x.com/{handle}")
+        for _ in range(12):
+            got = self.page.evaluate("""() => { const e = document.querySelector('[data-testid=UserUrl]')
+                  || [...document.querySelectorAll('a[href^="https://t.co/"]')].find(a => !a.closest('article'));
+                return {link: e ? (e.innerText || '').trim() : '', ready: !!document.querySelector('article, [data-testid=UserName], a[href="/settings/profile"]')}; }""")
+            if got["link"]:
+                return got["link"]
+            if got["ready"]:
+                time.sleep(2)
+                got["ready"] = False
+            time.sleep(1)
+        return ""
+
+    def set_profile_link(self, url, dry=False) -> str:
+        """プロフィール編集のリンクの欄だけを書きかえて保存する。名前・自己紹介などは触らない（変わっていたら保存しない）。前のリンクを返す。"""
+        p = self.page
+        self.goto("https://x.com/settings/profile")
+        box = p.wait_for_selector('[role="dialog"] input[name="url"]', timeout=25000)
+        human_pause(1, 2)
+        read = """() => { const d = document.querySelector('[role=dialog]'); return ['name', 'description', 'location'].map(n => (d.querySelector(`[name=${n}]`) || {}).value ?? null); }"""
+        old, before = box.input_value(), p.evaluate(read)
+        if not (before[0] or "").strip():
+            raise RuntimeError("プロフィール編集の画面を読めませんでした（名前が空）")
+        box.fill(url)
+        human_pause()
+        save = p.locator('[data-testid="Profile_Save_Button"]')
+        save = save.first if save.count() else p.locator('[role="dialog"] button').filter(has_text=SAVE_WORDS).last
+        if p.evaluate(read) != before or box.input_value() != url or not save.is_enabled():
+            raise RuntimeError("プロフィールのリンクを書きかえられませんでした（保存していません）")
+        if dry:
+            box.fill(old)
+            return old
+        save.click()
+        for _ in range(20):
+            if not p.query_selector('[role="dialog"] input[name="url"]'):
+                break
+            time.sleep(1)
+        else:
+            self.shot("profile-fail")
+            raise RuntimeError("プロフィールの保存が終わりませんでした")
+        human_pause(1, 2)
+        return old
+
     def search_from_ids(self, handle):
         return [r["id"] for r in self.read_articles(f"https://x.com/search?q=from%3A{handle}&f=live", 30, scrolls=1)]
 
@@ -636,11 +773,11 @@ class Browser:
         for attempt in range(2):   # 読み込みが遅いだけで「出ない」としないよう、1回やり直す
             self.goto(f"https://x.com/search?q=%40{handle}&f=user")
             for _ in range(12):
-                if self.page.locator('[data-testid=UserCell]').count():
+                if self.page.locator('[data-testid=UserCell], button[aria-label^="Follow @"], button[aria-label*="さんをフォロー"]').count():
                     break
                 time.sleep(1)
             time.sleep(1)
-            if self.page.evaluate("""h => [...document.querySelectorAll('[data-testid=UserCell] a[href^="/"]')]
+            if self.page.evaluate("""h => [...document.querySelectorAll('a[href^="/"]')].filter(a => !a.closest('nav, header[role=banner]'))
                     .some(a => a.getAttribute('href').toLowerCase() === '/' + h.toLowerCase())""", handle):
                 return True
         return False
@@ -666,7 +803,7 @@ class Browser:
         self.goto(f"https://x.com/{author}/status/{tweet_id}")
         info = []
         for _ in range(15):
-            info = p.evaluate(ARTICLE_JS)
+            info = fill_time(p.evaluate(ARTICLE_JS))
             if any(a["id"] == str(tweet_id) for a in info):
                 break
             time.sleep(1)
@@ -700,7 +837,7 @@ class Browser:
         if p.locator('[data-testid=sheetDialog]').count():
             p.keyboard.press("Escape")
             time.sleep(1)
-        art.locator('[data-testid=reply]').first.click(timeout=15000)
+        art.locator('[data-testid=reply], button[aria-label$="Reply"], button[aria-label$="返信"], button[aria-label$="返信する"]').first.click(timeout=15000)
         box = p.wait_for_selector(SEL["compose_text"], timeout=20000)
         box.click()
         human_pause()
@@ -710,14 +847,7 @@ class Browser:
             shot = self.shot("reply-dry")
             p.keyboard.press("Escape")
             return shot
-        p.click(SEL["post_button"])
-        try:
-            p.wait_for_selector(SEL["toast"], timeout=20000)
-        except Exception:  # noqa: BLE001
-            pass
-        human_pause(2, 3)
-        if p.query_selector(SEL["compose_text"]) and p.url.startswith(COMPOSE):
-            raise RuntimeError("返信ボタンを押しましたが、返信できたことを確認できませんでした")
+        self._send("返信")
         return self.shot("reply")
 
     def snapshot(self):
