@@ -16,10 +16,12 @@ LIVE, DEAD = f"https://{DG}LiveCode1", f"https://{DG}DeadCode9"
 
 HOME_HTML = '<nav><a href="/home">Home</a><a href="/notifications" aria-label="Notifications">N</a></nav>'
 COMPOSE_HTML = HOME_HTML + '''<div role="dialog"><h2>Create post</h2><button aria-label="Close">x</button><button><span>Drafts</span></button>
-<textarea placeholder="What's happening?" oninput="p.disabled=!this.value;ring(this.value.length)"></textarea><input type="file" multiple onchange="add(this.files)">
+<textarea placeholder="What's happening?" oninput="p.disabled=!this.value;ring(this.value.length);sug()"></textarea><input type="file" multiple onchange="add(this.files)">
 <div id="m"></div><button aria-label="Add another post">+</button><button id="p" disabled onclick="send()"><span>Post</span></button></div>
 <script>const p=document.getElementById('p'),m=document.getElementById('m');window.sent=null;
 function add(fs){for(const f of fs){const i=document.createElement('img');i.src=URL.createObjectURL(f);m.append(i);const b=document.createElement('div');b.setAttribute('role','progressbar');b.textContent='…';m.append(b);setTimeout(()=>b.remove(),1200);}}
+const ta=document.querySelector('textarea');document.addEventListener('selectionchange',()=>sug());ta.addEventListener('keyup',()=>sug());
+function sug(){let l=document.getElementById('sug');const on=/#\S+$/.test(ta.value.slice(0,ta.selectionStart));if(!on){l&&l.remove();return;}if(l)return;l=document.createElement('div');l.id='sug';l.setAttribute('role','listbox');l.style.cssText='position:fixed;inset:0;z-index:9;background:#eee';l.innerHTML='<div role="option">#候補</div>';l.onclick=()=>{ta.value+='候補';};document.body.append(l);}
 function ring(n){let r=document.getElementById('ring');if(n<=140){r&&r.remove();return;}if(!r){r=document.createElement('div');r.id='ring';r.setAttribute('role','progressbar');document.querySelector('[role=dialog]').append(r);}r.setAttribute('aria-label',(n*2)+' of 25,000 characters');}
 function send(){window.sent={text:document.querySelector('textarea').value,busy:m.querySelectorAll('[role=progressbar]').length,imgs:m.querySelectorAll('img').length};if(!window.stuck)document.querySelector('[role=dialog]').remove();}</script>'''
 
@@ -108,6 +110,13 @@ class NewLayout(Base):
         self.assertLess(time.time() - started, 15)
         sent = self.b.page.evaluate("window.sent")
         self.assertEqual(("".join(sent["text"].split()), sent["busy"], sent["imgs"]), ("".join(text.split()), 0, 1))
+
+    def test_hashtag_suggestions_do_not_cover_the_button(self):
+        """文の最後がハッシュタグだと候補の一覧がボタンにかぶさる（2026-12-23 08:55 の #431）。文を変えずに閉じて送る。"""
+        self.pages.update({self.m.HOME: HOME_HTML, self.m.COMPOSE: COMPOSE_HTML})
+        self.assertIn("post-dry", self.b.post("宣伝\n#代行 #モンスト", [], True))
+        self.b.post("宣伝\n#代行 #モンスト", [], False)
+        self.assertEqual("".join(self.b.page.evaluate("window.sent")["text"].split()), "宣伝#代行#モンスト")
 
     def test_leftover_draft_is_cleared_and_wrong_text_is_not_sent(self):
         self.pages.update({self.m.HOME: HOME_HTML, self.m.COMPOSE: COMPOSE_HTML.replace("</textarea>", "前の下書き</textarea>")})

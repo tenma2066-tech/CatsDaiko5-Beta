@@ -326,6 +326,20 @@ class Browser:
             p.keyboard.insert_text(text)
             if box.evaluate("e => e.tagName") == "TEXTAREA" and "".join(now().split()) != "".join(text.split()):
                 raise RuntimeError("投稿の文が、そのまま入りませんでした")
+        self._close_suggest(box)
+
+    def _close_suggest(self, box=None):
+        """文の最後がハッシュタグだと、候補の一覧が開いて投稿ボタンにかぶさる（押せない）。カーソルを文の先頭へ移して閉じる（文は変えない。欄を離れるだけでは閉じない）。"""
+        p = self.page
+        box = box or p.query_selector(SEL["compose_text"])
+        if not box or box.evaluate("e => e.tagName") != "TEXTAREA":
+            return
+        for _ in range(3):
+            box.evaluate("e => e.focus()")
+            p.keyboard.press("ControlOrMeta+ArrowUp")
+            time.sleep(0.6)
+            if not p.evaluate("() => [...document.querySelectorAll('[role=listbox]')].some(e => e.getBoundingClientRect().width > 0)"):
+                return
 
     def _send(self, what: str):
         """送るボタンを押し、入力のまどが閉じるまで待つ（残ったまま＝送れていない）。"""
@@ -333,6 +347,7 @@ class Browser:
         end = time.time() + 30
         while not btn.is_enabled() and time.time() < end:
             time.sleep(0.5)
+        self._close_suggest()
         btn.click()
         end = time.time() + 25
         while time.time() < end:
@@ -361,6 +376,7 @@ class Browser:
             self._wait_media(len(image_paths))
         human_pause()
         if dry:
+            self._send_button().click(trial=True, timeout=10000)      # 押さずに、押せる所にあるかだけ見る（かぶさっている物・押せないままを見つける）
             return self.shot("post-dry")
         self._send("投稿")
         return self.shot("post")
