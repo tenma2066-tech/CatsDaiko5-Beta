@@ -16,11 +16,12 @@ LIVE, DEAD = f"https://{DG}LiveCode1", f"https://{DG}DeadCode9"
 
 HOME_HTML = '<nav><a href="/home">Home</a><a href="/notifications" aria-label="Notifications">N</a></nav>'
 COMPOSE_HTML = HOME_HTML + '''<div role="dialog"><h2>Create post</h2><button aria-label="Close">x</button><button><span>Drafts</span></button>
-<textarea placeholder="What's happening?" oninput="p.disabled=!this.value"></textarea><input type="file" multiple onchange="add(this.files)">
+<textarea placeholder="What's happening?" oninput="p.disabled=!this.value;ring(this.value.length)"></textarea><input type="file" multiple onchange="add(this.files)">
 <div id="m"></div><button aria-label="Add another post">+</button><button id="p" disabled onclick="send()"><span>Post</span></button></div>
 <script>const p=document.getElementById('p'),m=document.getElementById('m');window.sent=null;
 function add(fs){for(const f of fs){const i=document.createElement('img');i.src=URL.createObjectURL(f);m.append(i);const b=document.createElement('div');b.setAttribute('role','progressbar');b.textContent='…';m.append(b);setTimeout(()=>b.remove(),1200);}}
-function send(){window.sent={text:document.querySelector('textarea').value,busy:document.querySelectorAll('[role=progressbar]').length,imgs:m.querySelectorAll('img').length};if(!window.stuck)document.querySelector('[role=dialog]').remove();}</script>'''
+function ring(n){let r=document.getElementById('ring');if(n<=140){r&&r.remove();return;}if(!r){r=document.createElement('div');r.id='ring';r.setAttribute('role','progressbar');document.querySelector('[role=dialog]').append(r);}r.setAttribute('aria-label',(n*2)+' of 25,000 characters');}
+function send(){window.sent={text:document.querySelector('textarea').value,busy:m.querySelectorAll('[role=progressbar]').length,imgs:m.querySelectorAll('img').length};if(!window.stuck)document.querySelector('[role=dialog]').remove();}</script>'''
 
 
 def art(i, who, text, label="", pinned=False, extra=""):
@@ -94,6 +95,28 @@ class NewLayout(Base):
         shot = self.b.post("下書き", [], True)
         self.assertIn("post-dry", shot)
         self.assertIsNone(self.b.page.evaluate("window.sent"))          # 下書きモードは押さない
+
+    def test_long_text_ring_is_not_an_upload(self):
+        """280 字分をこえると出る文字数の輪を、画像の途中と見まちがえない（2026-12-23 08:02〜08:44、長い文の画像つきが全部失敗した）。"""
+        self.pages.update({self.m.HOME: HOME_HTML, self.m.COMPOSE: COMPOSE_HTML})
+        img = os.path.join(self.tmp.name, "76a6 e.png")
+        with open(img, "wb") as f:
+            f.write(b"\x89PNG")
+        text = "💎 大量入荷中！\r\n\r\n" + "ゲームの名前　330円〜\r\n" * 14 + "#宣伝"
+        started = time.time()
+        self.b.post(text, [img], False)
+        self.assertLess(time.time() - started, 15)
+        sent = self.b.page.evaluate("window.sent")
+        self.assertEqual(("".join(sent["text"].split()), sent["busy"], sent["imgs"]), ("".join(text.split()), 0, 1))
+
+    def test_leftover_draft_is_cleared_and_wrong_text_is_not_sent(self):
+        self.pages.update({self.m.HOME: HOME_HTML, self.m.COMPOSE: COMPOSE_HTML.replace("</textarea>", "前の下書き</textarea>")})
+        self.b.post("こんどの文", [], False)
+        self.assertEqual(self.b.page.evaluate("window.sent")["text"], "こんどの文")
+        self.pages[self.m.COMPOSE] = COMPOSE_HTML.replace('oninput="', 'oninput="this.value=this.value.slice(0,2);')
+        with self.assertRaises(RuntimeError):
+            self.b.post("こんどの文", [], False)
+        self.assertIsNone(self.b.page.evaluate("window.sent"))
 
     def test_post_not_confirmed_is_an_error(self):
         self.pages.update({self.m.HOME: HOME_HTML, self.m.COMPOSE: COMPOSE_HTML.replace("window.sent=null;", "window.sent=null;window.stuck=1;")})

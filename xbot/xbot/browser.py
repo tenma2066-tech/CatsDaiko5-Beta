@@ -298,16 +298,34 @@ class Browser:
         end = time.time() + timeout
         while time.time() < end:
             got = self.page.evaluate("""() => { const d = [...document.querySelectorAll('[role=dialog]')].pop() || document;
+                // 280 字分をこえると出る、文字数の輪（"346 of 25,000 characters"）も progressbar。画像の途中と見まちがえない
+                const count = e => { const l = (e.getAttribute('aria-label') || '').trim(); return /characters|文字/i.test(l) || /^[\\d,]+\\s/.test(l); };
                 const seen = e => { const r = e.getBoundingClientRect(), c = getComputedStyle(e); return r.width > 0 && c.visibility !== 'hidden' && c.opacity !== '0'; };
                 return {old: !!document.querySelector('[data-testid=attachments]'), imgs: d.querySelectorAll('img[src^="blob:"]').length,
-                        busy: d.querySelectorAll('[role=progressbar], progress').length,
+                        busy: [...d.querySelectorAll('[role=progressbar], progress')].filter(e => !count(e)).map(e => (e.getAttribute('aria-label') || '?').slice(-40)),
                         failed: [...d.querySelectorAll('button[aria-label^="Retry"], button[aria-label^="再試行"]')].filter(seen).length}; }""")
             if got["failed"]:
                 raise RuntimeError("画像をアップロードできませんでした")
             if (got["old"] or got["imgs"] >= n) and not got["busy"]:
                 return
             time.sleep(0.5)
-        raise RuntimeError("画像のアップロードが終わりませんでした")
+        self.shot("media-fail")
+        raise RuntimeError(f"画像のアップロードが終わりませんでした（付いた画像 {got['imgs']}/{n}・途中 {'、'.join(got['busy']) or 'なし'}）")
+
+    def _fill_post(self, box, text):
+        """投稿の文を入れる。前の下書きの文が残っていれば消してから（新しい画面は、開き直しても残ることがある）。違う文が入ったら送らない。"""
+        now = lambda: box.evaluate("e => 'value' in e ? e.value : e.innerText")      # noqa: E731
+        p = self.page
+        if now().strip():
+            box.click()
+            p.keyboard.press("ControlOrMeta+a")
+            p.keyboard.press("Backspace")
+            if now().strip():
+                raise RuntimeError("前の下書きの文を消せませんでした")
+        if text:
+            p.keyboard.insert_text(text)
+            if box.evaluate("e => e.tagName") == "TEXTAREA" and "".join(now().split()) != "".join(text.split()):
+                raise RuntimeError("投稿の文が、そのまま入りませんでした")
 
     def _send(self, what: str):
         """送るボタンを押し、入力のまどが閉じるまで待つ（残ったまま＝送れていない）。"""
@@ -336,8 +354,7 @@ class Browser:
         box = p.wait_for_selector(SEL["compose_text"])
         box.click()
         human_pause()
-        if text:
-            p.keyboard.insert_text(text)
+        self._fill_post(box, text)
         if image_paths:
             files = p.locator(SEL["file_input"])
             (files.first if files.count() else p.locator('[role="dialog"] input[type="file"]').last).set_input_files(image_paths)
