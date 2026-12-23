@@ -38,22 +38,29 @@ logs() {
   else tail -"$lines" "$LOG" | grep -v "rate limited"; fi
 }
 
+log_lines() { wc -l < "$LOG" 2>/dev/null | tr -d ' '; }
+
 wait_restart() {
+  base=${1:-0}   # 再起動を頼む前のログの行数。これより後の行だけを見る（古い "ready as" を拾わない）
   i=0
   while [ -e "$REQ" ] && [ $i -lt 150 ]; do sleep 4; i=$((i+1)); done
   [ -e "$REQ" ] && { echo "⏳ まだ再起動していません（実行中の注文を待っています）"; return 0; }
   i=0
   while [ $i -lt 30 ]; do
-    tail -60 "$LOG" | grep -q "ready as" && break
+    tail -n +"$((base+1))" "$LOG" | grep -q "ready as" && break
     sleep 3; i=$((i+1))
   done
-  tail -60 "$LOG" | grep -E "ready as|Traceback" | tail -3
+  tail -n +"$((base+1))" "$LOG" | grep -E "ready as|Traceback" | tail -3
+  tail -n +"$((base+1))" "$LOG" | grep -q "ready as" || { echo "⚠️ 再起動後の起動を確認できませんでした"; return 1; }
 }
 
 case "${1:-status}" in
   status) status ;;
   logs) shift; logs "$@" ;;
-  test) shift; tools/run_tests.sh "$@" 2>&1 | grep -v "^OK " | tail -40 ;;
+  test) shift
+    out=$(tools/run_tests.sh "$@" 2>&1); rc=$?   # パイプの末尾の終了コードにならないよう、先に受ける
+    echo "$out" | grep -v "^OK " | tail -40
+    exit $rc ;;
   deploy)
     [ "$(git branch --show-current)" = "discord-free" ] || { echo "⚠️ ブランチが discord-free ではありません。止めました。"; exit 1; }
     before=$(git rev-parse --short HEAD)
@@ -61,10 +68,10 @@ case "${1:-status}" in
     after=$(git rev-parse --short HEAD)
     [ "$before" = "$after" ] && { echo "新しいコミットはありません（$after）。"; exit 0; }
     git log --oneline "$before..$after"
-    out=$(tools/run_tests.sh 2>&1); echo "$out" | grep -v "^OK " | tail -20
-    echo "$out" | grep -q "すべて成功" || { echo "⚠️ テストが通らなかったので再起動していません。"; exit 1; }
-    touch "$REQ"; wait_restart ;;
-  restart) touch "$REQ"; wait_restart ;;
+    out=$(tools/run_tests.sh 2>&1); trc=$?; echo "$out" | grep -v "^OK " | tail -20
+    [ $trc -eq 0 ] && echo "$out" | grep -q "すべて成功" || { echo "⚠️ テストが通らなかったので再起動していません。"; exit 1; }
+    b=$(log_lines); touch "$REQ"; wait_restart "$b" ;;
+  restart) b=$(log_lines); touch "$REQ"; wait_restart "$b" ;;
   all) status; echo; echo "## ログ（最後の40行）"; logs 40 ;;
   *) sed -n '2,12p' "$0" ;;
 esac
