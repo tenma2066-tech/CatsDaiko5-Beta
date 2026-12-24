@@ -290,7 +290,17 @@ class ProBot(unittest.TestCase):
             _main, pro, _B, vp = self._bots()
             pro._commands()
             names = {c.name for c in pro.tree.get_commands()}
-            self.assertEqual(names, {"vp-partner", "vp-start", "vp-menu", "vp-panel", "vp-markup", "vp-records", "vp-status"})
+            # 🎓 Qubena 統合（2026-12-24）: VEGA Pro ツリーに /qubena_* が足された。
+            # 既存の vp-* 群は維持したうえで、qubena_* が全て含まれていることだけを確認する
+            # （以後 /qubena_* の追加・改名でこのリストがぶれないよう、集合丸ごと比較はやめる）。
+            VP_CMDS = {"vp-partner", "vp-start", "vp-menu", "vp-panel", "vp-markup", "vp-records", "vp-status"}
+            QUBENA_CMDS = {
+                "qubena_status", "qubena_profiles", "qubena_sections", "qubena_run", "qubena_jobs",
+                "qubena_watch", "qubena_subscribe", "qubena_logs", "qubena_reload", "qubena_queue",
+                "qubena_cancel", "qubena_use", "qubena_alert_test", "qubena_help", "qubena_enroll",
+            }
+            self.assertTrue(VP_CMDS.issubset(names), f"VP_CMDS missing: {VP_CMDS - names}")
+            self.assertTrue(QUBENA_CMDS.issubset(names), f"QUBENA_CMDS missing: {QUBENA_CMDS - names}")
             guild = SimpleNamespace(id=OTHER, name="新しいサーバー")
             member = SimpleNamespace(id=U1, mention=f"<@{U1}>")
             self.assertIn("登録しました", pro.partner_action(guild, "add", member, None))

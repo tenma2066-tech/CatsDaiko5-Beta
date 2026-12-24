@@ -28,7 +28,7 @@ from discord import app_commands
 
 import vegapro_store
 from discord_free import bot as B
-from discord_free import core, qa, records, watch
+from discord_free import core, qa, qubena, records, watch
 
 log = logging.getLogger("discord_free.vegapro")
 
@@ -1153,6 +1153,11 @@ class VegaProBot(B.FreeBot):
             self._watch_task = asyncio.create_task(self.watch_loop())
             asyncio.create_task(self.announce_invites())
             asyncio.create_task(self.ensure_join_logs())
+            # 🎓 Qubena 統合（2026-12-24）: 保存済み /qubena_subscribe を再開
+            try:
+                qubena.resume_subscriptions(self)
+            except Exception:  # noqa: BLE001
+                log.exception("vegapro: qubena resume failed")
 
     async def announce_invites(self) -> int:
         """起動時：まだ招待リンクを渡していない、導入されたサーバー（本店・サブ店舗以外）のリンクをまとめてオーナーに送る。"""
@@ -2528,6 +2533,9 @@ class VegaProBot(B.FreeBot):
                 return await ia.response.send_message(NOT_PARTNER, ephemeral=True)
             earn = await asyncio.to_thread(vegapro_store.earnings, self.free.A.paypay_gateway, ia.guild_id)
             await ia.response.send_message(status_text(p, earn), ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+        # 🎓 Qubena 統合（2026-12-24）: autoqb の HTTP API を呼ぶ 14 コマンドをこのツリーに足す。
+        qubena.register(self)
 
     def partner_action(self, guild, action: str, member, yen, days=None) -> str:
         if action == "list":
