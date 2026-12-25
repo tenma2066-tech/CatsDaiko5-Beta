@@ -654,6 +654,8 @@ class FullAuto(Run):
         self.answer = ai.AIError("もとに無い言葉（値下げ）が入っていました")
         out = self.one(m("1", "あと1円足りない😭"), m("2", "値下げとかできませんか？"))
         self.assertTrue("お約束できません" in out[0] and self.LINK in out[0])
+        self.answer = {"action": "handoff", "text": "", "reason": ""}
+        self.assertIn("お約束できません", self.one(m("3", "割引ありますか"))[0])
         self.assertEqual(self.left(), (0, 0))
 
     def test_ads_get_nothing(self):

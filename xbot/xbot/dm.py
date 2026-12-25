@@ -317,14 +317,15 @@ def _handle_auto(b, s, rs, key, th, counts, *, manual, fresh_since) -> bool:
         counts["items"] += _item(key, {**last, "key": "auto:" + last["key"]}, who, why)
         return False
     if act == "write":
+        price = "price" if any(PRICE_RE.search(logic.norm(t)) for t in texts) else ""
         act, text, why = _write(s, th, rule, who, solo=True)
         if act == "item" and why.startswith("AI は"):      # 宣伝・あいさつだけ
             settled()
             return False
         if why == ai.HANDOFF_WHY:      # 返金・苦情など、人が答えたほうがよいと AI が言った
-            act = "again" if said_trouble(msgs) else "trouble"
+            act = "again" if said_trouble(msgs) else price or "trouble"
         elif act != "reply":
-            act = "price" if any(PRICE_RE.search(logic.norm(t)) for t in texts) else "ask"
+            act = price or "ask"
     if act == "again":
         settled()
         counts["handoff"] += _handoff(key, last, who, "Discord へ案内したあとも、お金・トラブルの話が続いています")
