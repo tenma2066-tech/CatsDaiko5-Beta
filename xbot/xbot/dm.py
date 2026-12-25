@@ -24,15 +24,17 @@ SCAN_MAX = 40                    # 一覧を下へ読み進める上限
 UNREAD_SEC = 3600                # 未読のしるしだけを理由に、同じ会話をまた開くまでの間
 BLOCK_REST = (6 * 3600, 24 * 3600)   # 断られたときの休み（1 回目・2 回目。3 回目は止めて、オーナーを待つ）
 REQUESTS_MAX = 3                 # 1 回に許可するリクエスト
-AUTO_OLD_SEC = 14 * 86400        # 全自動：これより古い文には、もう返さない
+AUTO_OLD_SEC = 7 * 86400         # 全自動：これより古い文には、もう返さない（終わった話を蒸し返さない）
 AUTO_HAND_SEC = 6 * 3600         # 全自動：人が手で返したあと、自動が待つ長さ
 AUTO_CONV_MAX = 5                # 全自動：同じ会話に 1 日に返す上限（自動返信どうしの言い合いを止める）
 AUTO_TEXT = {      # 全自動で、AI に書かせない返事。約束・金額は書かない
     "trouble": "ご連絡ありがとうございます。ご不便をおかけしていたら申し訳ありません。\nご注文・お支払い・アカウントのことは、この DM では確認できません。お手数ですが、Discord のサーバーでチケットを開いてお知らせください。そちらで内容を確認します。\n{link}",
-    "picture": "ありがとうございます。この DM では画像などの中身を確認できません。ご用件を文字で送っていただくか、Discord のサーバーでお知らせください。\n{link}",
+    "picture": "ありがとうございます。この DM では画像などの中身を確認できません。ご用件を文字で送っていただくか、Discord のサーバーでお知らせください。招待リンクが開けなかったときも、こちらの新しいリンクからお入りください。\n{link}",
+    "price": "ご連絡ありがとうございます。お値段の変更は、この DM ではお約束できません。いまの料金は Discord のサーバーで見られます。ご相談は、サーバーでチケットを開いてお知らせください。\n{link}",
     "ask": "ご連絡ありがとうございます。くわしいご案内は、Discord のサーバーで行っています。こちらからお問い合わせください。\n{link}"}
 AUTO_LATE = "お返事が遅くなり、申し訳ありません。\n"
 AUTO_NOTE = "※自動返信です。止めたいときは「停止」と送ってください"
+PRICE_RE = re.compile(r"値下げ|値引|割引|安くな|安くし|安くで|まけて|おまけ|足りな(い|く)|無料で|タダで|ただで")     # 値段の相談
 GROUP_RE = re.compile(r"g\d+")     # グループの会話の番号
 PIN_WHY = "チャットの暗証番号が要ります（Discord の「🐦 X自動化」→「🔢 チャットの暗証番号」から入れてください）"
 
@@ -322,7 +324,7 @@ def _handle_auto(b, s, rs, key, th, counts, *, manual, fresh_since) -> bool:
         if why == ai.HANDOFF_WHY:      # 返金・苦情など、人が答えたほうがよいと AI が言った
             act = "again" if said_trouble(msgs) else "trouble"
         elif act != "reply":
-            act = "ask"
+            act = "price" if any(PRICE_RE.search(logic.norm(t)) for t in texts) else "ask"
     if act == "again":
         settled()
         counts["handoff"] += _handoff(key, last, who, "Discord へ案内したあとも、お金・トラブルの話が続いています")

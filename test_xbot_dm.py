@@ -650,6 +650,12 @@ class FullAuto(Run):
         self.assertTrue(self.LINK in out[0] and "50円" not in out[0])
         self.assertEqual(self.left(), (0, 0))
 
+    def test_asks_for_a_discount(self):
+        self.answer = ai.AIError("もとに無い言葉（値下げ）が入っていました")
+        out = self.one(m("1", "あと1円足りない😭"), m("2", "値下げとかできませんか？"))
+        self.assertTrue("お約束できません" in out[0] and self.LINK in out[0])
+        self.assertEqual(self.left(), (0, 0))
+
     def test_ads_get_nothing(self):
         self.answer = {"action": "skip", "text": "", "reason": "宣伝"}
         self.assertEqual((self.one(m("1")), self.left()), ([], (0, 0)))
@@ -668,7 +674,7 @@ class FullAuto(Run):
 
     def test_old_ones(self):
         self.assertTrue(self.one(m("1", sec=3 * 86400))[0].startswith(dm.AUTO_LATE))
-        self.assertEqual(self.one(m("2", sec=15 * 86400)), [])
+        self.assertEqual(self.one(m("2", sec=8 * 86400)), [])
         self.assertEqual(self.left(), (0, 0))
 
     def test_waits_while_a_person_is_talking(self):
@@ -728,11 +734,11 @@ function send(k){const t=document.querySelector('textarea');window.sent.push(t.v
 </script>'''
 
 
-# 12/25 に本物の画面で確かめた会話の作り：[番号, 自分か, 文（None＝画像・":絵"＝絵文字だけ）, その前の日付の行, 時刻]
+# 12/25 に本物の画面で確かめた会話の作り：[番号, 自分か, 文（None＝画像・":絵"＝絵文字だけ・";文"＝番号の無い文字）, その前の日付の行, 時刻]
 REAL_DRAW = """const WHEN="2026-12-25T00:00:00Z",w=new Date(WHEN),hm=String(w.getHours()).padStart(2,'0')+':'+String(w.getMinutes()).padStart(2,'0');
 const DAY=w.toLocaleDateString('en-US',{weekday:'short',month:'short',day:'numeric'})+' at '+hm;
 function line(m,i){const col=m[1]?'sent':'received',day=m[3]===undefined?(i?'':DAY):m[3];let body;
- if(m[2]===null)body='<img width="184" height="200" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">';else if(m[2]===':絵')body='<img width="24" height="24" alt="👍" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">';
+ if(m[2]===null)body='<img width="184" height="200" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">';else if((m[2]||'')[0]===';')body='<div id="c-'+m[0]+'-content"><span>'+m[2].slice(1)+'</span></div>';else if(m[2]===':絵')body='<img width="24" height="24" alt="👍" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">';
  else body=(m[5]?'<div data-testid="message-text-old">'+m[5]+'</div>':'')+'<div data-testid="message-text-'+m[0]+'"><span data-message-text=""><span dir="auto"><span>'+m[2]+'</span></span></span></div>';
  return (day?'<div data-dm-item-key="dateBoundary-'+m[0]+'" style="height:40px">'+day+'</div>':'')+'<div data-dm-item-key="'+m[0]+'"><div data-dm-message-row="'+m[0]+'" data-testid="message-'+m[0]+'" data-send-status="'+(m[6]||'sent')+'">'
   +'<span id="r'+i+'-sender" hidden>'+(m[1]?'You':'たろう')+'</span><span id="r'+i+'-time" hidden>'+(m[4]||hm)+'</span><div data-message-content data-message-content-column="'+col+'" style="width:200px">'+body+'</div></div></div>';}
@@ -891,6 +897,10 @@ class RealChat(Chat):
     def test_emoji_inside_a_message(self):
         t = self.read([["u1", 0, 'ありがとう<img width="18" height="18" alt="🙏" src="data:,">です']])
         self.assertEqual(t["msgs"][0]["text"], "ありがとう🙏です")
+
+    def test_emoji_alone_without_an_image(self):
+        t = self.read([["u1", 0, ";👋"], ["u2", 0, ";👍🏻 ❤️"], ["u3", 0, ";消された文 1"], ["u4", 0, None]])
+        self.assertEqual([(m["kind"], bool(m["emoji"]), bool(m["media"])) for m in t["msgs"]], [("other", True, False), ("other", True, False), ("other", False, False), ("other", False, True)])
 
     def test_older_messages_are_read_when_only_theirs_are_on_the_screen(self):
         """画面には相手の文だけ。上へ送ると、前の自分の文が出てくる（下の行は消える）。"""
