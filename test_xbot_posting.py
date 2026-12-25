@@ -1080,20 +1080,31 @@ class Loop(Base):
         i = self.add()
 
         def wait(sec):
+            if sec == 1:                                                               # 窓口を開き直すまでの 1 秒
+                return
             self.w.now += worker.WINDOW_RETRY_SEC
-            if len(calls) >= 2:
+            if len(calls) > worker.WINDOW_TRIES:
                 control.stop.set()
         calls = []
 
         def serve():
             calls.append(1)
-            if len(calls) == 1:
+            if len(calls) <= worker.WINDOW_TRIES:
                 raise OSError(48, "Address already in use")
         with patch.object(worker.xlogin, "serve", serve), patch.object(control.stop, "wait", wait), patch.object(worker.signal, "signal"):
             worker.main()
-        self.assertEqual((self.post(i)["state"], len(calls), health.get("login")["state"]), ("posted", 2, "ok"))
+        self.assertEqual((self.post(i)["state"], len(calls), health.get("login")["state"]), ("posted", worker.WINDOW_TRIES + 1, "ok"))
+        self.assertTrue([e for e in self.q("SELECT msg FROM events") if "窓口が止まりました" in e["msg"]])
         self.assertIsNone(store.get("status")["pid"])
         self.assertEqual(Path(store.DATA_DIR, worker.LOCK_NAME).read_text(), "")            # 終わったら、古い番号を残さない
+
+    def test_window_waits_for_the_old_worker_to_leave(self):
+        """入れ替えの直後、前の常駐が閉じきるまでの数秒は、止まったと知らせない。"""
+        busy = [OSError(48, "Address already in use")] * 3 + [None]
+        with patch.object(worker.xlogin, "serve", side_effect=busy) as serve, patch.object(control.stop, "wait", lambda sec: None):
+            self.assertTrue(worker.open_window())
+        self.assertEqual((serve.call_count, health.get("login")["state"]), (4, "ok"))
+        self.assertFalse([e for e in self.q("SELECT msg FROM events") if "窓口" in e["msg"]])
 
     def test_heartbeat_says_what_and_since_when(self):
         control.beat("dm")
