@@ -604,6 +604,16 @@ function send(k){const t=document.querySelector('textarea');window.sent.push(t.v
 </script>'''
 
 
+def shadow(page):
+    """本物のチャットと同じく、画面を影の部品（shadow DOM）の中に作る。中の物は document.querySelector では見つからない。"""
+    if not isinstance(page, str):
+        return page
+    html, tag, script = page.partition("<script>")
+    script = script.replace("document.getElementById", "R.getElementById").replace("document.querySelector", "R.querySelector")
+    return ('<div id="x-chat"><template shadowrootmode="open"><style>p{color:#000}</style>' + html + "</template></div><script>const R=document.getElementById('x-chat').shadowRoot;</script>"
+            + tag + script)
+
+
 def inbox(chats, mode="ok"):
     import json
     rows = "".join(f'<div data-testid="dm-conversation-item-{k}" onclick="draw(\'{k}\')">たろう {i + 1}分 {c[-1][2]}</div>' for i, (k, c) in enumerate(chats.items()))
@@ -613,6 +623,7 @@ def inbox(chats, mode="ok"):
 class Chat(Screen):
     locals().update({n: None for n in dir(Screen) if n.startswith("test_")})      # 土台の試験は、もとのファイルで流す
     INBOX = B.CHAT.split("?")[0]
+    wrap = staticmethod(shadow)
 
     def setUp(self):
         super().setUp()
@@ -627,7 +638,7 @@ class Chat(Screen):
         return b
 
     def inbox(self, page, requests=False):
-        self.pages[self.INBOX + ("/requests" if requests else "")] = page
+        self.pages[self.INBOX + ("/requests" if requests else "")] = self.wrap(page)
         return self.b.open_inbox(requests=requests)
 
     def test_inbox_says_what_it_sees(self):
@@ -697,9 +708,27 @@ s.onscroll=render;render();</script>"""
         with self.assertRaises(Unsure):
             self.b.send("返事", "1", before_send=lambda: True)
 
+    def test_the_real_passcode_screen(self):
+        """12/25 の本物の形：左のメニューは無く、影の中に、1 つの入力欄で 4 桁ぶん。"""
+        page = """<div><div data-testid="pin-title">Enter Passcode</div><div>Your passcode is required to recover your encryption keys</div>
+<div role="group" aria-label="Passcode" data-testid="pin-code-input-container"><input inputmode="numeric" pattern="[0-9]*" autocomplete="off" aria-label="Digit 1 of 4" type="text"></div>
+<button data-testid="pin-forgot-pin" type="button">Forgot passcode</button></div>"""
+        self.assertEqual(self.inbox(page), "pin")
+        self.assertTrue(dmpage.chat_pin_visible(self.b.page))
+        self.assertEqual(self.inbox("<div><p>Welcome to your inbox!</p></div>"), "empty")
+
+    def test_messages_without_a_list_around_them(self):
+        self.inbox(inbox({"a": [["1", 0, "ねだん"], ["2", 1, "はい"]]}).replace('data-testid="dm-message-list" style="width:380px"', 'style="width:380px"'))
+        self.assertEqual([(x["key"], x["mine"]) for x in self.b.open_chat("a")["msgs"]], [("1", False), ("2", True)])
+
     def test_sig_ignores_the_clock(self):
         a, b, c = (dmpage.row_sig(t) for t in ("たろう 3分 ねだんは？", "たろう 昨日 ねだんは？", "たろう 3分 べつの話"))
         self.assertEqual((a == b, a == c), (True, False))
+
+
+class PlainChat(Chat):
+    """影の中でない、ふつうの作りでも同じに動く。"""
+    wrap = staticmethod(lambda page: page)
 
 
 # ---------------------------------------------------------------- ログインの窓口

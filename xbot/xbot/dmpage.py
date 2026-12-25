@@ -6,7 +6,7 @@ import hashlib
 import re
 import time
 
-from .browser import CHAT, Browser, Canceled, LayoutChanged, Unsure, _swap, human_pause
+from .browser import CHAT, ROOTS_JS, Browser, Canceled, LayoutChanged, Unsure, _swap, human_pause
 
 ROW, REQ = "dm-conversation-item-", "dm-message-request-item-"
 PIN = '[data-testid="pin-code-input-container"]'
@@ -46,11 +46,11 @@ def _flat(text: str) -> str:
 
 
 # 会話の中身を上から順に読む。文字のメッセージと、文字でない物（画像・動画・音声・スタンプ・投稿の共有など）を、同じ並びにそろえる
-READ_JS = """() => {
-  const first = document.querySelector('[data-testid^="message-text-"]');
-  const list = document.querySelector('[data-testid=dm-message-list]') || (first && first.getRootNode().querySelector('[data-testid=dm-message-list]'));
+READ_JS = "() => {" + ROOTS_JS + """
+  const rs = roots(), pick = s => { for (const r of rs) for (const e of r.querySelectorAll(s)) if (e.getBoundingClientRect().width > 0) return e; return null; };
+  const list = pick('[data-testid=dm-message-list]'), first = pick('[data-testid^="message-text-"]');
   if (!list && !first) return {found: false, msgs: [], top: true};
-  const root = list || document.body, lr = root.getBoundingClientRect();
+  const home = first && first.getRootNode(), root = list || (home === document ? document.body : home), lr = (list || document.body).getBoundingClientRect();
   const box = e => e.getBoundingClientRect(), mine = r => (r.left - lr.left) > (lr.right - r.right);
   const texts = [...root.querySelectorAll('[data-testid^="message-text-"]')];
   const inText = e => texts.some(t => t.contains(e) || e.contains(t));
@@ -65,7 +65,7 @@ READ_JS = """() => {
   const text = out.map(m => m.kind === 'text');
   out.forEach((m, i) => { if (text[i]) return; const a = text.lastIndexOf(true, i), z = text.indexOf(true, i);
     m.key = a >= 0 ? 'o:' + out[a].key + ':' + (i - a) : z >= 0 ? 'o:' + out[z].key + ':-' + (z - i) : m.key + ':' + (i + 1); });
-  return {found: true, top: root.scrollTop <= 2 || root.scrollHeight <= root.clientHeight + 4,
+  return {found: true, top: !list || list.scrollTop <= 2 || list.scrollHeight <= list.clientHeight + 4,
           msgs: out.map(m => ({key: m.key, kind: m.kind, text: m.text, mine: mine(m.r), at: when(m.e)}))};
 }"""
 
@@ -73,7 +73,10 @@ READ_JS = """() => {
 # 会話の一覧を動かす：top＝一番上へ・next＝見えている最後の会話を上端へ（画面の外を消す一覧でも、間が抜けない）
 SCROLL_JS = """(els, where) => { const y = e => e.getBoundingClientRect().top, s = [...els].sort((a, b) => y(a) - y(b));
   if (where === 'next') { if (s.length) s[s.length - 1].scrollIntoView({block: 'start', behavior: 'instant'}); }
-  else for (let p = s[0]; p; p = p.parentElement) p.scrollTop = 0; }"""
+  else for (let p = s[0]; p; p = p.parentElement || p.getRootNode().host) p.scrollTop = 0; }"""
+# 画面に見えている文（影の部品の中も）
+TEXT_JS = "() => {" + ROOTS_JS + """
+  return roots().flatMap(r => r === document ? [document.body] : [...r.children]).filter(e => e && !['STYLE', 'SCRIPT'].includes(e.tagName)).map(e => e.innerText || '').join('\\n'); }"""
 
 
 class DMPage(Browser):
@@ -90,7 +93,7 @@ class DMPage(Browser):
             if self.page.locator(sel).count():
                 time.sleep(1.5)
                 return "ok"
-            if i >= 5 and EMPTY_WORDS.search(self.page.inner_text("body") or ""):
+            if i >= 5 and EMPTY_WORDS.search(self.page.evaluate(TEXT_JS)):
                 return "empty"
             time.sleep(1)
         self.check()
