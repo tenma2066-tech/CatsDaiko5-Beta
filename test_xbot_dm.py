@@ -593,6 +593,130 @@ class Run(Data):
         self.assertEqual((self.tick(p)["state"], p.opened), ("off", []))
 
 
+class FullAuto(Run):
+    """DM の全自動：人に回さずに片づける。"""
+    locals().update({n: None for n in dir(Run) if n.startswith("test_")})
+    LINK = "https://discord.gg/abc"
+
+    def setUp(self):
+        super().setUp()
+        put({"dm_full_auto": True})
+        with store.db() as d:
+            d.execute("DELETE FROM rules")
+            d.execute("INSERT INTO rules(name, kind, keywords, reply, priority, enabled, created) VALUES('全部','always','',?,1,1,0)", (f"ご案内\n{self.LINK}",))
+
+    def write(self, *a, solo=False, **k):
+        self.assertTrue(solo)
+        return super().write(*a, **k)
+
+    def left(self):
+        return self.rows("SELECT (SELECT COUNT(*) FROM dm_items WHERE done=0), (SELECT COUNT(*) FROM handoffs WHERE done=0)")[0]
+
+    def one(self, *msgs, **kw):
+        p = FakePage({"c1": th(*msgs, **kw)})
+        self.go(p)
+        return [x[1] for x in p.sent]
+
+    def test_answers_without_a_person(self):
+        out = self.one(m("1"))
+        self.assertTrue(out[0].startswith("50円からです") and out[0].endswith(dm.AUTO_NOTE))
+        self.assertEqual(self.left(), (0, 0))
+
+    def test_follow_up_right_after_an_answer(self):
+        p = FakePage({"c1": th(m("1"))})
+        self.go(p)
+        new = self.rows("SELECT key FROM dm_sent")[0][0]
+        p.chats["c1"] = th(m("1"), m(new, "50円からです", mine=True, sec=60), m("2", "ぷにぷには？", sec=10))
+        self.go(p)
+        self.assertEqual((len(p.sent), self.left()), (2, (0, 0)))
+        self.assertNotIn(dm.AUTO_NOTE, p.sent[1][1])
+
+    def test_trouble_goes_to_a_ticket_once(self):
+        a = m("1", "お金払ったのに届かないです")
+        out = self.one(a)
+        self.assertTrue(self.LINK in out[0] and "チケット" in out[0] and not self.asked)
+        self.assertEqual(self.left(), (0, 0))
+        new = self.rows("SELECT key FROM dm_sent")[0][0]
+        self.assertEqual(self.one(a, m(new, out[0], mine=True, sec=60), m("2", "返金してください", sec=5)), [])      # くり返さず、ここで初めて人へ
+        self.assertEqual(self.left(), (0, 1))
+
+    def test_ai_says_a_person_is_needed(self):
+        self.answer = {"action": "handoff", "text": "", "reason": ""}
+        self.assertIn("チケット", self.one(m("1"))[0])
+
+    def test_ai_is_down(self):
+        self.answer = ai.AIError("だめ")
+        out = self.one(m("1"))
+        self.assertTrue(self.LINK in out[0] and "50円" not in out[0])
+        self.assertEqual(self.left(), (0, 0))
+
+    def test_ads_get_nothing(self):
+        self.answer = {"action": "skip", "text": "", "reason": "宣伝"}
+        self.assertEqual((self.one(m("1")), self.left()), ([], (0, 0)))
+
+    def test_pictures_and_emoji(self):
+        self.assertIn("画像", self.one({**m("o:1", kind="other"), "media": True})[0])
+        self.assertEqual(self.one({**m("o:2", kind="other"), "emoji": True}), [])
+        self.assertEqual(self.left(), (0, 0))
+        self.assertEqual(self.one(m("o:3", kind="other")), [])                                # 何か分からない物だけは残す
+        self.assertEqual(self.left(), (1, 0))
+
+    def test_stop(self):
+        self.assertEqual((self.one(m("1", "停止")), self.conv("c1")["owner"]), ([], "stopped"))
+        self.assertEqual(self.one(m("1", "停止"), m("2", "やっぱり教えて")), [])
+        self.assertEqual(self.left(), (0, 0))
+
+    def test_old_ones(self):
+        self.assertTrue(self.one(m("1", sec=3 * 86400))[0].startswith(dm.AUTO_LATE))
+        self.assertEqual(self.one(m("2", sec=15 * 86400)), [])
+        self.assertEqual(self.left(), (0, 0))
+
+    def test_waits_while_a_person_is_talking(self):
+        self.assertEqual(self.one(m("1"), m("2", "手で返事", mine=True, sec=3600), m("3", sec=60)), [])
+        self.assertEqual((self.conv("c1").get("sig"), self.left()), ("", (0, 0)))
+        self.assertEqual(len(self.one(m("1"), m("2", "手で返事", mine=True, sec=7 * 3600), m("3", sec=60))), 1)
+
+    def test_same_person_has_a_limit(self):
+        with store.db() as d:
+            for i in range(dm.AUTO_CONV_MAX):
+                d.execute("INSERT INTO replied(conv, msg_hash, at, dry) VALUES('c1',?,?,0)", (f"k{i}", time.time() - 7200))
+        self.assertEqual((self.one(m("1")), self.left()), ([], (1, 0)))
+
+    def test_hourly_limit_waits_for_the_next_time(self):
+        put({"max_replies_hour": 1})
+        p = FakePage({k: th(m(k + "1")) for k in ("a", "b")})
+        self.go(p)
+        self.assertEqual((len(p.sent), self.left()), (1, (0, 0)))
+        put({"max_replies_hour": 5})
+        self.go(p)
+        self.assertEqual([x[0] if isinstance(x, tuple) else x for x in p.opened].count("b"), 2)
+        self.assertEqual(len(p.sent), 2)
+
+    def test_what_was_left_before_is_finished(self):
+        """全自動にする前に未対応へ残した会話は、見た印が付いていても片づける。"""
+        put({"dm_full_auto": False})
+        p = FakePage({"c1": th(m("1", sec=2 * 86400))})
+        self.go(p)
+        self.assertEqual((p.sent, self.left()), ([], (1, 0)))
+        put({"dm_full_auto": True})
+        self.go(p)
+        self.assertEqual((len(p.sent), self.left()), (1, (0, 0)))
+        self.go(p)
+        self.assertEqual(len(p.sent), 1)
+
+    def test_turned_off_just_before_sending(self):
+        def write(*a, **k):
+            put({"dm_full_auto": False})
+            return self.answer, 0.1
+        with patch.object(ai, "write_reply", write):
+            self.assertEqual(self.one(m("1")), [])
+
+    def test_fixed_texts_promise_nothing(self):
+        for k in dm.AUTO_TEXT:
+            t = dm.auto_text(k, dm.rules())
+            self.assertEqual((ai.made_up(t, "Discord 返金"), ai.check_text(t, self.LINK, ai.REPLY_MAX, False)), ("", ""), k)
+
+
 # ---------------------------------------------------------------- 画面（WebKit）
 CHATS = NAV + '''<div id="list">@@ROWS</div><div id="chat"></div><script>
 const chats=@@CHATS;window.sent=[];const mode="@@MODE";

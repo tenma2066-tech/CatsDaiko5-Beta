@@ -24,6 +24,14 @@ SCAN_MAX = 40                    # 一覧を下へ読み進める上限
 UNREAD_SEC = 3600                # 未読のしるしだけを理由に、同じ会話をまた開くまでの間
 BLOCK_REST = (6 * 3600, 24 * 3600)   # 断られたときの休み（1 回目・2 回目。3 回目は止めて、オーナーを待つ）
 REQUESTS_MAX = 3                 # 1 回に許可するリクエスト
+AUTO_OLD_SEC = 14 * 86400        # 全自動：これより古い文には、もう返さない
+AUTO_HAND_SEC = 6 * 3600         # 全自動：人が手で返したあと、自動が待つ長さ
+AUTO_CONV_MAX = 5                # 全自動：同じ会話に 1 日に返す上限（自動返信どうしの言い合いを止める）
+AUTO_TEXT = {      # 全自動で、AI に書かせない返事。約束・金額は書かない
+    "trouble": "ご連絡ありがとうございます。ご不便をおかけしていたら申し訳ありません。\nご注文・お支払い・アカウントのことは、この DM では確認できません。お手数ですが、Discord のサーバーでチケットを開いてお知らせください。そちらで内容を確認します。\n{link}",
+    "picture": "ありがとうございます。この DM では画像などの中身を確認できません。ご用件を文字で送っていただくか、Discord のサーバーでお知らせください。\n{link}",
+    "ask": "ご連絡ありがとうございます。くわしいご案内は、Discord のサーバーで行っています。こちらからお問い合わせください。\n{link}"}
+AUTO_LATE = "お返事が遅くなり、申し訳ありません。\n"
 AUTO_NOTE = "※自動返信です。止めたいときは「停止」と送ってください"
 GROUP_RE = re.compile(r"g\d+")     # グループの会話の番号
 PIN_WHY = "チャットの暗証番号が要ります（Discord の「🐦 X自動化」→「🔢 チャットの暗証番号」から入れてください）"
@@ -194,14 +202,14 @@ def _claim(key, m, rule, who) -> bool:
 
 
 # ---------------------------------------------------------------- 1 つの会話
-def _write(s, th, rule, who):
+def _write(s, th, rule, who, **kw):
     """返事の文を作る：(すること, 文, わけ)。AI がだめなら、決まった文は送らず人に渡す。"""
     must = logic.render_reply(rule["reply"], who) if rule else ""
     if not (s.get("ai_reply") and ai.enabled()):
         return ("reply", must, "") if must.strip() else ("item", "", "当てはまる返信ルールがありません")
     hist = [{"mine": m["mine"], "text": m["text"] or "（画像など）"} for m in th["msgs"]]      # 続けて送られた文は、ai.py が 1 つにまとめて渡す
     try:
-        res, yen = ai.write_reply(s.get("ai_persona") or "", s.get("ai_facts") or "", th["msgs"][-1]["text"], who or "", must, history=hist)
+        res, yen = ai.write_reply(s.get("ai_persona") or "", s.get("ai_facts") or "", th["msgs"][-1]["text"], who or "", must, history=hist, **kw)
     except ai.AIError as e:
         aiuse.used("dm", e.yen, ok=False, why=str(e))
         return "handoff", "", "AI が返事を作れませんでした"
@@ -211,8 +219,151 @@ def _write(s, th, rule, who):
     return ("handoff", "", ai.HANDOFF_WHY) if res["action"] == "handoff" else ("item", "", "AI は「返事はいらない」と判断：" + (res["reason"] or "あいさつ・宣伝など"))
 
 
+def _waiting_items() -> set:
+    """全自動にする前から、未対応に残っている会話（開けなかった分と、全自動が残した分は除く）。ここから片づける。"""
+    with store.db() as d:
+        return {r["conv"] for r in d.execute("SELECT DISTINCT conv FROM dm_items WHERE done=0 AND msg_key NOT LIKE 'open:%' AND msg_key NOT LIKE 'auto:%'")}
+
+
+def auto_text(kind, rs) -> str:
+    """AI に書かせない決まった文。リンクは、返信ルールにある物を使う。"""
+    link = next((u for r in rs for u in ai.URL_RE.findall(r["reply"] or "")), "")
+    return AUTO_TEXT[kind].format(link=link or "（リンクは、プロフィールにあります）")
+
+
+def plan_auto(th, conv, *, now, sent, fresh_since, times, full, waiting_item, rule) -> tuple:
+    """全自動のとき、この会話をどうするか：(すること, わけ)。
+    none＝何もしない・later＝次の回にまた見る・stop・item＝人に残す・again＝案内したのに続いているトラブル・trouble／picture＝決まった文・write＝AI が書く"""
+    msgs, last = th["msgs"], th["msgs"][-1]
+    owner, pressed = conv.get("owner") or "auto", float(conv.get("until") or 0) if (conv.get("owner") or "auto") == "auto" else 0
+    if owner == "stopped":
+        return "none", ""
+    n = next((i for i, m in enumerate(reversed(msgs)) if m["mine"]), len(msgs))
+    pend, new = msgs[len(msgs) - n:], after_seen(msgs, conv)
+    if any(wants_stop(m["text"]) for m in msgs if not m["mine"] and (m in new or m in pend) and not (_at(m) and _at(m) <= pressed)):
+        return "stop", ""
+    if last["mine"] or last["key"] == conv.get("last_key") and not waiting_item:
+        return "none", ""
+    at = _at(last)
+    if at and now - at > AUTO_OLD_SEC:
+        return "none", ""
+    if not at and not fresh_since:
+        return "item", "いつ来たか分からないメッセージ"
+    if any(m["mine"] and m["key"] not in sent and now - (_at(m) or 0) < AUTO_HAND_SEC for m in msgs):
+        return "later", "人が返したばかり"
+    if full:
+        return "later", "1 時間に返す数の上限"
+    if sum(t >= now - 86400 for t in times) >= AUTO_CONV_MAX:
+        return "item", "同じ相手への自動の返事が、1 日の上限に達しています"
+    if any(is_trouble(m) for m in pend) or rule and rule["kind"] == "handoff":
+        return ("again" if said_trouble(msgs) else "trouble"), ""
+    if any(m["kind"] == "text" and m["text"] for m in pend):
+        return "write", ""
+    if any(m.get("media") for m in pend):
+        return "picture", ""
+    return ("none", "") if all(m.get("emoji") for m in pend) else ("item", "読み取れないメッセージ")
+
+
+def said_trouble(msgs) -> bool:
+    """見えている会話の中で、もうチケットへ案内したか。"""
+    flat = lambda t: "".join((t or "").split())      # noqa: E731
+    said = flat(AUTO_TEXT["trouble"].split("{")[0])
+    return any(m["mine"] and said in flat(m["text"]) for m in msgs)
+
+
+def _handle_auto(b, s, rs, key, th, counts, *, manual, fresh_since) -> bool:
+    """全自動：読んだ会話を、人に回さずに片づける。戻り値は、返事を送ったか。"""
+    now, dry = time.time(), bool(s["dry_run"])
+    msgs, who, last, conv = th["msgs"], th.get("who") or "", th["msgs"][-1], _conv(key)
+
+    def settled(**kw):      # 片づいた：前の未対応も閉じる
+        with store.db() as d:
+            d.execute("UPDATE dm_items SET done=1 WHERE conv=? AND done=0", (key,))
+        _save(key, last_key=last["key"], last_at=now, who=who, **kw)
+    if GROUP_RE.fullmatch(str(key)):
+        settled()
+        return False
+    before, _ = _replied(key)
+    with store.db() as d:
+        sent = {r["key"] for r in d.execute("SELECT key FROM dm_sent WHERE conv=?", (key,))}
+        hour = [r["at"] for r in d.execute("SELECT at FROM replied WHERE at>=? AND dry=0", (now - 3600,))]
+        times = [r["at"] for r in d.execute("SELECT at FROM replied WHERE conv=? AND dry=0", (key,))]
+        done = d.execute("SELECT 1 FROM replied WHERE conv=? AND msg_hash=? AND dry=0", (key, last["key"])).fetchone()
+    if done and not last["mine"]:      # 送れたか分からないまま止まった分：もう一度は送らない
+        counts["handoff"] += _handoff(key, last, who, "返事を送る途中で止まりました")
+        settled()
+        return False
+    first = not any(m["mine"] for m in msgs)
+    n = next((i for i, m in enumerate(reversed(msgs)) if m["mine"]), len(msgs))
+    texts = [m["text"] for m in msgs[len(msgs) - n:] if m["kind"] == "text" and m["text"]]
+    picks = [logic.pick_rule(rs, t, first) for t in [*texts, "\n".join(texts)]] if texts else [None]
+    rule = next((r for r in picks if r and r["kind"] == "handoff"), picks[-1])
+    act, why = plan_auto(th, conv, now=now, sent=sent, fresh_since=fresh_since, times=times, full=not logic.can_reply(hour, now, int(s["max_replies_hour"])),
+                         waiting_item=key in _waiting_items(), rule=rule)
+    if act == "later":      # しるしを空にして、次の回にまた開く
+        counts["again"] += 1
+        return False
+    if act == "none":
+        settled()
+        return False
+    if act == "stop":
+        settled(owner="stopped", until=None)
+        store.log("info", "dm", f"会話 {tag(key)}：止めてほしいと連絡があったので、もう自動では返しません")
+        return False
+    if act == "item":
+        settled()
+        counts["items"] += _item(key, {**last, "key": "auto:" + last["key"]}, who, why)
+        return False
+    if act == "write":
+        act, text, why = _write(s, th, rule, who, solo=True)
+        if act == "item" and why.startswith("AI は"):      # 宣伝・あいさつだけ
+            settled()
+            return False
+        if why == ai.HANDOFF_WHY:      # 返金・苦情など、人が答えたほうがよいと AI が言った
+            act = "again" if said_trouble(msgs) else "trouble"
+        elif act != "reply":
+            act = "ask"
+    if act == "again":
+        settled()
+        counts["handoff"] += _handoff(key, last, who, "Discord へ案内したあとも、お金・トラブルの話が続いています")
+        return False
+    if act != "reply":
+        text = auto_text(act, rs)
+    if now - (_at(last) or now) > OLD_SEC:
+        text = AUTO_LATE + text
+    if not before:
+        text = text.rstrip() + "\n\n" + AUTO_NOTE
+
+    def claim():
+        cur = store.get_all()
+        ok = not cur["paused"] and not cur["dry_run"] and cur["dm_full_auto"] and (manual or cur["dm_enabled"]) and (_conv(key).get("owner") or "auto") != "stopped"
+        return ok and _claim(key, last, rule, who)
+    try:
+        new = b.send(text, last["key"], dry, before_send=claim)
+    except Changed:      # 送る直前に会話が進んだ：次の回に読み直す
+        counts["again"] += 1
+        return False
+    except Unsure:
+        counts["replied"] += 1
+        counts["handoff"] += _handoff(key, last, who, "返事を送りましたが、届いたか確かめられませんでした", rule["id"] if rule else None)
+        settled(owner="auto", until=None)
+        return True
+    counts["replied"] += 1
+    if dry:
+        store.log("info", "dm", f"会話 {tag(key)}：返信を下書きしました（送っていません）")
+        return False
+    with store.db() as d:
+        d.execute("INSERT OR IGNORE INTO dm_sent(conv, key, at) VALUES(?,?,?)", (key, new, time.time()))
+    settled(owner="auto", until=None)
+    store.log("info", "dm", f"会話 {tag(key)}：" + ("お金・トラブルの話なので、Discord のチケットへ案内しました" if act == "trouble" else "返信しました"))
+    control.stop.wait(random.uniform(20, 60))   # 続けて返さない
+    return True
+
+
 def _handle(b, s, rs, key, th, counts, *, look, manual, fresh_since) -> bool:
     """読んだ会話を、決まりに沿って片づける。look＝見るだけ（返さない）。戻り値は、返事を送ったか（下書きは数えない）。"""
+    if s.get("dm_full_auto"):
+        return _handle_auto(b, s, rs, key, th, counts, manual=manual, fresh_since=fresh_since)
     now, dry = time.time(), bool(s["dry_run"])
     msgs, who = th["msgs"], th.get("who") or ""
     last, conv = msgs[-1], _conv(key)
@@ -391,7 +542,9 @@ def run(s, manual=False, yield_to_post=None) -> dict:
     rs, dry = rules(), bool(s["dry_run"])
     st = store.get("status") or {}
     last_ok = float(health.get("dm")["last_ok"] or 0)
-    look = started - last_ok > LOOK_ONLY_SEC or not st.get("dm_look_done")
+    auto = bool(s.get("dm_full_auto"))
+    look = not auto and (started - last_ok > LOOK_ONLY_SEC or not st.get("dm_look_done"))      # 全自動は、古さを文ごとに見るので、見るだけの回は要らない
+    left = _waiting_items() if auto else set()
     counts = {"chats": 0, "opened": 0, "replied": 0, "handoff": 0, "items": 0, "requests": 0, "accepted": 0, "again": 0, "open_fail": 0, "yielded": False, "look": look}
     if look:
         store.update_status(dm_look_done=False, dm_req_seen=None)
@@ -418,9 +571,9 @@ def run(s, manual=False, yield_to_post=None) -> dict:
             mark = "#dry" if dry else ""      # 下書きのあいだに見た会話は、本番にしたらもう一度見る
 
             def same(r):
-                return _conv(r["key"]).get("sig") == r["sig"] + mark
+                return r["key"] not in left and _conv(r["key"]).get("sig") == r["sig"] + mark
             # しるしが前と同じ会話に着くまで読む。前の回に開き残しがあれば（dm_more）、上のほうが片づいていても、その下まで読む
-            rows = b.rows(SCAN_MAX if st.get("dm_more") else int(s["dm_scan_limit"]), SCAN_MAX, same) if state == "ok" else []
+            rows = b.rows(SCAN_MAX if st.get("dm_more") or left else int(s["dm_scan_limit"]), SCAN_MAX, same) if state == "ok" else []
             counts["chats"] = len(rows)
             if len(rows) >= SCAN_MAX and not same(rows[-1]) and started - float(st.get("dm_unseen_at") or 0) >= 86400:
                 store.update_status(dm_unseen_at=started)

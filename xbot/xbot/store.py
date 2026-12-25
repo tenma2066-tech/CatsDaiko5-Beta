@@ -24,6 +24,7 @@ DEFAULTS = {
     "login_until": 0, "vnc_password": "",      # VPS の管理画面（web.py）だけが読む
     "request": "",              # 古い形の頼みごと（1 つだけ）。いまは commands の表を使い、ここに入ったものは常駐が表へ移す
     "rules_changed": 0,         # 返信ルールを最後に変えた時刻
+    "dm_full_auto": False,      # DM を全部自動で片づける（お金・トラブル・画像にも決まった案内を返し、人に回すのは片づかないものだけ）
     "dm_accept_requests": True, # メッセージリクエストを自動で許可する
     "engine": "iphone",         # いまは読まない（ブラウザは WebKit 1 つ）。前の版に戻したときのために残す
     "network": "direct",        # いまは読まない（直接つなぐだけ）。前の版に戻したときのために残す

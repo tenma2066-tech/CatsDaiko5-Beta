@@ -69,7 +69,7 @@ READ_JS = "() => {" + ROOTS_JS + """
       const m = {mine: col ? col === 'sent' : (r.left - a.left) > (a.right - r.right), at: null, day, clock: clock ? (clock.textContent || '').trim() : '', sent: row.getAttribute('data-send-status')};
       const media = [...row.querySelectorAll('img, video, audio, [data-testid*="attachment"], [data-testid*="media"], [data-testid*="voice"], [data-testid*="sticker"], [data-testid*="card"]')]
         .some(e => { const b = e.getBoundingClientRect(); return b.width >= 60 && b.height >= 28 && !all.some(t => t.contains(e) || e.contains(t)) && !e.closest('[data-testid*="vatar"]'); });
-      if (media || !text) out.push({...m, key: 'o:' + id, kind: 'other', text: ''});      // 画像・スタンプ・絵文字だけの文・消された文
+      if (media || !text) out.push({...m, key: 'o:' + id, kind: 'other', text: '', media, emoji: !media && !!row.querySelector('[data-message-content] img')});      // 画像・スタンプ・絵文字だけの文・消された文
       if (text) out.push({...m, key: id, kind: 'text', text});
     }
     return {found: true, rows: true, top: start, msgs: out};

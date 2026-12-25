@@ -1674,7 +1674,7 @@ async def _xb_run(fn, *args):
 
 
 _XB_TOGGLES = (("paused", "⏸ 一時停止"), ("dry_run", "📝 下書きモード"), ("dm_enabled", "💬 DM自動返信"),
-               ("dm_accept_requests", "📨 リクエストの自動許可"), ("ai_reply", "🤖 AI返信"), ("ai_rewrite", "✍️ 宣伝文の言い換え"),
+               ("dm_full_auto", "🤖 DM の全自動"), ("dm_accept_requests", "📨 リクエストの自動許可"), ("ai_reply", "🤖 AI返信"), ("ai_rewrite", "✍️ 宣伝文の言い換え"),
                ("mention_reply", "💬 リプライへの返事"), ("shadow_autopause", "🕵️ シャドウバンで自動停止"))
 
 
