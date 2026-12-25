@@ -525,7 +525,9 @@ class Life(Data):
                 b.ctx.route("**/*", lambda r: r.fulfill(status=403, content_type="text/html", body=""))
                 b.goto(B.HOME)
                 self.assertEqual((b.status, b.page_state()[0]), (403, S.BLOCKED))
-                self.assertEqual(b.page.evaluate("[screen.width, devicePixelRatio, navigator.userAgent, 'ontouchstart' in window]"), [390, 3, B.IPHONE_UA, True])
+                self.assertEqual(b.page.evaluate("[screen.width, navigator.userAgent, 'ontouchstart' in window]"), [390, B.IPHONE_UA, True])
+                if sys.platform == "darwin":                 # Linux の WebKit（CI）は、画面の細かさを変えられない
+                    self.assertEqual(b.page.evaluate("devicePixelRatio"), 3)
                 ps = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True).stdout
                 kids = [int(x.split()[0]) for x in ps.splitlines() if x.split()[1] == str(b._driver)]
                 self.assertTrue(kids)

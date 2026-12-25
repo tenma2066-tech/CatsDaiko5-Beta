@@ -10,6 +10,7 @@ import random
 import re
 import signal
 import subprocess
+import sys
 import threading
 import time
 import unicodedata
@@ -558,7 +559,7 @@ class Browser:
             return
         for _ in range(3):
             box.evaluate("e => e.focus()")
-            p.keyboard.press("ControlOrMeta+ArrowUp")
+            p.keyboard.press("Meta+ArrowUp" if sys.platform == "darwin" else "Control+Home")
             time.sleep(0.6)
             if not p.evaluate("() => [...document.querySelectorAll('[role=listbox]')].some(e => e.getBoundingClientRect().width > 0)"):
                 return
