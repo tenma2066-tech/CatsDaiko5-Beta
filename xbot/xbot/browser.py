@@ -119,17 +119,22 @@ ARTICLE_JS = """() => [...document.querySelectorAll('article')].map(a => {
           pinned: /固定|Pinned/.test((a.innerText || '').slice(0, 40)), label: [(g && g.getAttribute('aria-label')) || '', ...nums].filter(Boolean).join(', ')};
 })"""
 
+# 画面の部品の置き場：ふつうの場所と、影の部品（shadow DOM）の中。X のチャットは影の中にあり、document.querySelector では見つからない
+ROOTS_JS = """
+  const roots = () => { const out = [document]; for (let i = 0; i < out.length; i++) for (const e of out[i].querySelectorAll('*')) if (e.shadowRoot) out.push(e.shadowRoot); return out; };"""
 # 画面に見えている文字だけを読む。ほかの人が書いた文（投稿・DM）と、画面に出ない文字（script など）は入れない
-_SEEN_JS = """
+_SEEN_JS = ROOTS_JS + """
   const seen = e => { const r = e.getBoundingClientRect(), c = getComputedStyle(e); return r.width > 0 && r.height > 0 && c.visibility !== 'hidden' && c.display !== 'none'; };
-  const any = s => !!s && [...document.querySelectorAll(s)].some(seen);
-  const words = () => { const out = [], skip = 'article, [data-testid=cellInnerDiv], [data-testid=tweetText], [data-testid^="dm-"], a[href*="/status/"], '
+  const any = (s, rs = [document]) => !!s && rs.some(r => [...r.querySelectorAll(s)].some(seen));
+  const words = (rs = [document]) => { const out = [], skip = 'article, [data-testid=cellInnerDiv], [data-testid=tweetText], [data-testid^="dm-"], a[href*="/status/"], '
       + 'script, style, noscript, template, textarea, [contenteditable=true]';
-    const w = document.createTreeWalker(document.body || document, NodeFilter.SHOW_TEXT); let n, len = 0;
-    while (len < 20000 && (n = w.nextNode())) { const t = n.data.trim(), e = n.parentElement; if (!t || !e || e.closest(skip) || !seen(e)) continue; out.push(t); len += t.length; }
+    let n, len = 0;
+    for (const r of rs) { const w = document.createTreeWalker(r === document ? document.body || document : r, NodeFilter.SHOW_TEXT);
+    while (len < 20000 && (n = w.nextNode())) { const t = n.data.trim(), e = n.parentElement; if (!t || !e || e.closest(skip) || !seen(e)) continue; out.push(t); len += t.length; } }
     return out.join('\\n'); };"""
 LOOK_JS = "q => {" + _SEEN_JS + """
-  return {nav: any(q.nav), need: any(q.need), posts: any('article'), login: any(q.login), title: document.title || '', words: words()}; }"""
+  const rs = q.deep ? roots() : [document];
+  return {nav: any(q.nav), need: any(q.need, rs), posts: any('article'), login: any(q.login), title: document.title || '', words: words(rs)}; }"""
 AFTER_JS = "q => {" + _SEEN_JS + """
   const live = [...document.querySelectorAll(q.toast)].filter(e => seen(e) && !e.closest('article') && !e.querySelector('article'));
   return {box: any(q.box), nav: any(q.nav) || any('article'), login: any(q.login), path: location.pathname,
@@ -447,7 +452,7 @@ class Browser:
                 return PageState.NETWORK, f"X がうまく動いていません（応答 {self.status}）"
             try:
                 url = self.page.url
-                d = self.page.evaluate(LOOK_JS, {"nav": SEL["logged_in"], "need": need, "login": SEL["login_link"]})
+                d = self.page.evaluate(LOOK_JS, {"nav": SEL["logged_in"], "need": need, "login": SEL["login_link"], "deep": need == SEL["chat"]})
             except Exception:  # noqa: BLE001  移っている途中は読めない → もう一度
                 d = None
             if d:

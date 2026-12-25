@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.join(HERE, "xbot"), HERE]
 from test_xbot_browser import COMPOSE, LOGIN, NAV, Clock, Data, art, created, find_webkit, no_browser, tweet_id  # noqa: E402
-from test_xbot_dm import ago, inbox  # noqa: E402
+from test_xbot_dm import ago, inbox, shadow  # noqa: E402
 from xbot import ai, control, cookies, dm, dmpage, health, store, worker, xlogin  # noqa: E402
 from xbot import browser as B  # noqa: E402
 
@@ -35,10 +35,10 @@ class FakeX:
             return 200, COMPOSE.replace("@@MODE", "api").replace("@@LEFT", "").replace("@@IMG", "").replace("body:'{}'", "body:JSON.stringify(window.sent.at(-1))")
         if path == "/i/chat":
             if self.pin:
-                return 200, NAV + '<div data-testid="pin-code-input-container"><input oninput="if(this.value===\'1234\')fetch(\'/i/api/pin\',{method:\'POST\'}).then(()=>this.parentNode.remove())"></div><div data-testid="dm-inbox"></div>'
+                return 200, shadow(NAV + '<div data-testid="pin-code-input-container"><input oninput="if(this.value===\'1234\')fetch(\'/i/api/pin\',{method:\'POST\'}).then(()=>this.parentNode.remove())"></div><div data-testid="dm-inbox"></div>')
             if not self.chats:
-                return 200, NAV + '<div data-testid="dm-inbox">まだメッセージはありません</div>'
-            return 200, inbox(self.chats).replace("['new1',1,v]", "[window.nk,1,v]").replace("2026-12-25T00:00:00Z", ago(60)) + KEEP
+                return 200, shadow(NAV + '<div data-testid="dm-inbox">まだメッセージはありません</div>')
+            return 200, shadow(inbox(self.chats).replace("['new1',1,v]", "[window.nk,1,v]").replace("2026-12-25T00:00:00Z", ago(60)) + KEEP)
         if path == "/i/chat/requests":
             return 200, NAV + '<div data-testid="dm-inbox">リクエストはありません</div>'
         if path == "/home":
