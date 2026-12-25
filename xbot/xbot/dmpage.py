@@ -56,6 +56,7 @@ READ_JS = "() => {" + ROOTS_JS + """
   const line = pick('[data-dm-message-row]');
   if (line) {
     const area = line.closest('[data-testid=dm-message-list]') || line.getRootNode(), y = e => e.getBoundingClientRect().top;
+    const emo = /^(?=.*\\p{Extended_Pictographic})[\\p{Extended_Pictographic}\\p{Emoji_Modifier}\\p{Regional_Indicator}\\u200d\\ufe0f\\s]+$/u;      // 絵文字だけの文は、番号の無い文字で入ることもある
     const items = [...area.querySelectorAll('[data-dm-item-key]')].filter(e => e.getBoundingClientRect().height > 0).sort((a, b) => y(a) - y(b)), out = [];
     let day = '', start = false;
     for (const it of items) {
@@ -69,7 +70,7 @@ READ_JS = "() => {" + ROOTS_JS + """
       const m = {mine: col ? col === 'sent' : (r.left - a.left) > (a.right - r.right), at: null, day, clock: clock ? (clock.textContent || '').trim() : '', sent: row.getAttribute('data-send-status')};
       const media = [...row.querySelectorAll('img, video, audio, [data-testid*="attachment"], [data-testid*="media"], [data-testid*="voice"], [data-testid*="sticker"], [data-testid*="card"]')]
         .some(e => { const b = e.getBoundingClientRect(); return b.width >= 60 && b.height >= 28 && !all.some(t => t.contains(e) || e.contains(t)) && !e.closest('[data-testid*="vatar"]'); });
-      if (media || !text) out.push({...m, key: 'o:' + id, kind: 'other', text: '', media, emoji: !media && !!row.querySelector('[data-message-content] img')});      // 画像・スタンプ・絵文字だけの文・消された文
+      if (media || !text) out.push({...m, key: 'o:' + id, kind: 'other', text: '', media, emoji: !media && (!!row.querySelector('[data-message-content] img') || emo.test((row.querySelector('[data-message-content] [id$="-content"]') || {}).textContent || ''))});      // 画像・スタンプ・絵文字だけの文・消された文
       if (text) out.push({...m, key: id, kind: 'text', text});
     }
     return {found: true, rows: true, top: start, msgs: out};
