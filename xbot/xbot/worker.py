@@ -137,12 +137,20 @@ def step() -> None:
 
 
 WINDOW_RETRY_SEC = 600
+WINDOW_TRIES = 10          # 1 秒おきに、何回まで開き直すか
 
 
 def open_window() -> bool:
     """ログインの情報・暗証番号を受け取る窓口（127.0.0.1 のみ）を開く。開けなくても、投稿は続ける（あとでまた試す）。"""
     try:
-        xlogin.serve()
+        for left in range(WINDOW_TRIES - 1, -1, -1):      # 入れ替えの直後は、前の常駐がまだ閉じきっていないことがある
+            try:
+                xlogin.serve()
+                break
+            except OSError:
+                if not left or control.stop.is_set():
+                    raise
+                control.stop.wait(1)
     except OSError as e:
         health.fail("login", f"ログインの窓口を開けません（{e.strerror or type(e).__name__}）。投稿は続けます", rest_sec=WINDOW_RETRY_SEC)
         return False
