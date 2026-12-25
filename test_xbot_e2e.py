@@ -38,7 +38,7 @@ class FakeX:
                 return 200, shadow(NAV + '<div data-testid="pin-code-input-container"><input oninput="if(this.value===\'1234\')fetch(\'/i/api/pin\',{method:\'POST\'}).then(()=>this.parentNode.remove())"></div><div data-testid="dm-inbox"></div>')
             if not self.chats:
                 return 200, shadow(NAV + '<div data-testid="dm-inbox">まだメッセージはありません</div>')
-            return 200, shadow(inbox(self.chats).replace("['new1',1,v]", "[window.nk,1,v]").replace("2026-12-25T00:00:00Z", ago(60)) + KEEP)
+            return 200, shadow(inbox(self.chats, real=True).replace("['new1',1,v]", "[window.nk,1,v]").replace("2026-12-25T00:00:00Z", ago(60)) + KEEP)
         if path == "/i/chat/requests":
             return 200, NAV + '<div data-testid="dm-inbox">リクエストはありません</div>'
         if path == "/home":

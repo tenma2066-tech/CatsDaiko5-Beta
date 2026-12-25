@@ -604,6 +604,21 @@ function send(k){const t=document.querySelector('textarea');window.sent.push(t.v
 </script>'''
 
 
+# 12/25 に本物の画面で確かめた会話の作り：[番号, 自分か, 文（None＝画像・":絵"＝絵文字だけ）, その前の日付の行, 時刻]
+REAL_DRAW = """const WHEN="2026-12-25T00:00:00Z",w=new Date(WHEN),hm=String(w.getHours()).padStart(2,'0')+':'+String(w.getMinutes()).padStart(2,'0');
+const DAY=w.toLocaleDateString('en-US',{weekday:'short',month:'short',day:'numeric'})+' at '+hm;
+function line(m,i){const col=m[1]?'sent':'received',day=m[3]===undefined?(i?'':DAY):m[3];let body;
+ if(m[2]===null)body='<img width="184" height="200" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">';else if(m[2]===':絵')body='<img width="24" height="24" alt="👍" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">';
+ else body=(m[5]?'<div data-testid="message-text-old">'+m[5]+'</div>':'')+'<div data-testid="message-text-'+m[0]+'"><span data-message-text=""><span dir="auto"><span>'+m[2]+'</span></span></span></div>';
+ return (day?'<div data-dm-item-key="dateBoundary-'+m[0]+'" style="height:40px">'+day+'</div>':'')+'<div data-dm-item-key="'+m[0]+'"><div data-dm-message-row="'+m[0]+'" data-testid="message-'+m[0]+'" data-send-status="'+(m[6]||'sent')+'">'
+  +'<span id="r'+i+'-sender" hidden>'+(m[1]?'You':'たろう')+'</span><span id="r'+i+'-time" hidden>'+(m[4]||hm)+'</span><div data-message-content data-message-content-column="'+col+'" style="width:200px">'+body+'</div></div></div>';}
+function draw(k){const c=chats[k],full=!window.long;document.getElementById('chat').innerHTML='<div data-testid="dm-conversation-header"><a href="https://x.com/taro1">t</a><div data-testid="dm-conversation-username">たろう</div></div><div data-testid="dm-message-scroller" style="height:500px;overflow:auto"><div data-testid="dm-message-list">'
+ +(full?'<div data-dm-item-key="ConversationHeader"><div data-testid="dm-conversation-header-item" style="height:40px">たろう</div></div>':'')+c.map(line).join('')+'<div data-dm-item-key="n1-messageId" style="height:20px">お知らせの行</div></div></div>'
+ +'<textarea data-testid="dm-composer-textarea" onkeydown="if(event.key===\\'Enter\\'&&!event.shiftKey){event.preventDefault();send(\\''+k+'\\')}"></textarea><button data-testid="dm-composer-send-button" onclick="send(\\''+k+'\\')">Send</button>';
+ document.querySelector('textarea').value=window.left||'';}
+"""
+
+
 def shadow(page):
     """本物のチャットと同じく、画面を影の部品（shadow DOM）の中に作る。中の物は document.querySelector では見つからない。"""
     if not isinstance(page, str):
@@ -614,10 +629,14 @@ def shadow(page):
             + tag + script)
 
 
-def inbox(chats, mode="ok"):
+def inbox(chats, mode="ok", real=False):
     import json
+    page = CHATS
+    if real:
+        a, z = page.index("function draw(k)"), page.index("function send(k)")
+        page = page[:a] + REAL_DRAW + page[z:]
     rows = "".join(f'<div data-testid="dm-conversation-item-{k}" onclick="draw(\'{k}\')">たろう {i + 1}分 {c[-1][2]}</div>' for i, (k, c) in enumerate(chats.items()))
-    return CHATS.replace("@@ROWS", rows).replace("@@CHATS", json.dumps(chats)).replace("@@MODE", mode)
+    return page.replace("@@ROWS", rows).replace("@@CHATS", json.dumps(chats)).replace("@@MODE", mode)
 
 
 class Chat(Screen):
@@ -724,6 +743,67 @@ s.onscroll=render;render();</script>"""
     def test_sig_ignores_the_clock(self):
         a, b, c = (dmpage.row_sig(t) for t in ("たろう 3分 ねだんは？", "たろう 昨日 ねだんは？", "たろう 3分 べつの話"))
         self.assertEqual((a == b, a == c), (True, False))
+
+
+class RealChat(Chat):
+    """12/25 に本物で確かめた作りの会話（行ごとの印・日付の行・画面の外は消える）。"""
+    locals().update({n: None for n in dir(Chat) if n.startswith("test_")})
+
+    def read(self, chat, **kw):
+        self.inbox(inbox({"a": chat}, real=True, **kw))
+        return self.b.open_chat("a")
+
+    def test_rows(self):
+        now = datetime.datetime.fromtimestamp(self.clock.time())
+        self.clock.skew += now.replace(hour=12, minute=0).timestamp() - self.clock.time()
+        t = self.read([["u1", 0, "ねだん", "Yesterday 23:58", "23:58"], ["u2", 1, "はい", "", "00:03"], ["u3", 0, None, "Today 11:50", "11:50"], ["u4", 1, ":絵", "", "11:51"],
+                       ["u5", 0, "引用への返事", "", "11:52", "前の自分の文"]])
+        self.assertEqual([(m["key"], m["kind"], m["mine"], m["text"]) for m in t["msgs"]],
+                         [("u1", "text", False, "ねだん"), ("u2", "text", True, "はい"), ("o:u3", "other", False, ""), ("o:u4", "other", True, ""), ("u5", "text", False, "引用への返事")])
+        day, prev = now.date().isoformat(), (now.date() - datetime.timedelta(days=1)).isoformat()
+        self.assertEqual([m["at"][:16] for m in t["msgs"]], [prev + "T23:58", day + "T00:03", day + "T11:50", day + "T11:51", day + "T11:52"])
+        self.assertEqual((t["who"], t["start"], t["first_mine"]), ("たろう（@taro1）", True, False))
+
+    def test_emoji_inside_a_message(self):
+        t = self.read([["u1", 0, 'ありがとう<img width="18" height="18" alt="🙏" src="data:,">です']])
+        self.assertEqual(t["msgs"][0]["text"], "ありがとう🙏です")
+
+    def test_older_messages_are_read_when_only_theirs_are_on_the_screen(self):
+        """画面には相手の文だけ。上へ送ると、前の自分の文が出てくる（下の行は消える）。"""
+        self.clock.rate = 5                                                            # 画面が描き直すのを待てる速さ
+        self.inbox(inbox({"a": [["u3", 0, "3", "", "10:03"], ["u4", 0, "4", "", "10:04"]]}, real=True))
+        self.b.page.evaluate("""() => { window.long = true; const old = draw; draw = k => { old(k); const s = R.querySelector('[data-testid=dm-message-scroller]'), top = chats[k], low = s.innerHTML;
+            s.style.height = '30px'; let up = false; s.onscroll = () => { if (s.scrollTop === 0 && !up) { up = true; chats[k] = [['u1', 1, '1', 'Sunday 10:01', '10:01'], ['u2', 0, '2', '', '10:02'], ...top.slice(0, 1)]; old(k); } }; s.scrollTop = 20; }; }""")
+        t = self.b.open_chat("a")
+        self.assertEqual([(m["key"], m["mine"]) for m in t["msgs"]], [("u1", True), ("u2", False), ("u3", False), ("u4", False)])
+        self.assertTrue(all(m["at"] for m in t["msgs"]))
+        self.assertFalse(t["start"])
+
+    def test_not_the_start_when_the_header_is_off_the_screen(self):
+        self.inbox(inbox({"a": [["u1", 1, "1"], ["u2", 0, "2"]]}, real=True))
+        self.b.page.evaluate("window.long = true")
+        self.assertFalse(self.b.open_chat("a")["start"])
+
+    def test_send(self):
+        self.read([["u1", 0, "ねだん"]])
+        self.assertEqual(self.b.send("1行目\n2行目", "u1", before_send=lambda: True), "new1")
+        self.assertEqual(self.sent(), ["1行目\n2行目"])
+
+    def test_still_sending_is_not_sent(self):
+        self.inbox(inbox({"a": [["u1", 0, "ねだん"]]}, real=True).replace("['new1',1,v]", "['new1',1,v,'',hm,'','sending']"))
+        self.b.open_chat("a")
+        with self.assertRaises(Unsure):
+            self.b.send("返事", "u1", before_send=lambda: True)
+
+    def test_days(self):
+        now = datetime.datetime(2026, 12, 25, 12, 0)                                                 # 金曜
+        for text, want in {"Today 9:05": "2026-12-25", "11:50": "2026-12-25", "Yesterday 10:43": "2026-12-24", "Sunday 12:27": "2026-12-20", "Friday 12:27": "2026-12-18",
+                           "Sun, Nov 22 at 15:08": "2026-11-22", "Wed, Dec 31 at 23:00": "2025-12-31", "Mon, Dec 22, 2025 at 3:08 PM": "2025-12-22",
+                           "昨日 10:43": "2026-12-24", "日曜日 12:27": "2026-12-20", "11月22日(日) 15:08": "2026-11-22", "2025年11月22日 15:08": "2025-11-22", "今日 午後3:08": "2026-12-25"}.items():
+            self.assertEqual(str(dmpage._day(text, now)), want, text)
+        for text in ("", "Yesterday", "なにか 10:43", "Feb 31 at 10:00"):
+            self.assertIsNone(dmpage._day(text, now), text)
+        self.assertEqual([dmpage._clock(t) for t in ("3:08 PM", "12:05 am", "午後3:08", "午前12:05", "23:59", "x")], [(15, 8), (0, 5), (15, 8), (0, 5), (23, 59), None])
 
 
 class PlainChat(Chat):
