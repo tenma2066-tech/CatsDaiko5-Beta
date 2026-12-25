@@ -1026,6 +1026,9 @@ class Login(Data):
                 if not job.running() and not control.login_wanted.is_set():
                     break
                 time.sleep(0.01)
+            for t in threading.enumerate():
+                if "(_go)" in t.name:
+                    t.join(5)           # 終わりの印（台帳）まで書き終えてから、フォルダを片付ける
         self.assertFalse(control.login_wanted.is_set())                                # かならず、ほかの仕事に返す
         return job.status()
 
