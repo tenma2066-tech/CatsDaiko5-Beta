@@ -739,7 +739,7 @@ REAL_DRAW = """const WHEN="2026-12-25T00:00:00Z",w=new Date(WHEN),hm=String(w.ge
 const DAY=w.toLocaleDateString('en-US',{weekday:'short',month:'short',day:'numeric'})+' at '+hm;
 function line(m,i){const col=m[1]?'sent':'received',day=m[3]===undefined?(i?'':DAY):m[3];let body;
  if(m[2]===null)body='<img width="184" height="200" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">';else if((m[2]||'')[0]===';')body='<div id="c-'+m[0]+'-content"><span>'+m[2].slice(1)+'</span></div>';else if(m[2]===':絵')body='<img width="24" height="24" alt="👍" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">';
- else body=(m[5]?'<div data-testid="message-text-old">'+m[5]+'</div>':'')+'<div data-testid="message-text-'+m[0]+'"><span data-message-text=""><span dir="auto"><span>'+m[2]+'</span></span></span></div>';
+ else body=(m[5]?'<div data-testid="message-text-old">'+m[5]+'</div>':'')+'<div data-testid="message-text-'+m[0]+'"><span data-message-text=""><span dir="auto"><span>'+m[2].replace(/https?:\\/\\/(\\S+)/g,'<a>$1</a>')+'</span></span></span></div>';
  return (day?'<div data-dm-item-key="dateBoundary-'+m[0]+'" style="height:40px">'+day+'</div>':'')+'<div data-dm-item-key="'+m[0]+'"><div data-dm-message-row="'+m[0]+'" data-testid="message-'+m[0]+'" data-send-status="'+(m[6]||'sent')+'">'
   +'<span id="r'+i+'-sender" hidden>'+(m[1]?'You':'たろう')+'</span><span id="r'+i+'-time" hidden>'+(m[4]||hm)+'</span><div data-message-content data-message-content-column="'+col+'" style="width:200px">'+body+'</div></div></div>';}
 function draw(k){const c=chats[k],full=!window.long;document.getElementById('chat').innerHTML='<div data-testid="dm-conversation-header"><a href="https://x.com/taro1">t</a><div data-testid="dm-conversation-username">たろう</div></div><div data-testid="dm-message-scroller" style="height:500px;overflow:auto"><div data-testid="dm-message-list">'
@@ -922,6 +922,15 @@ class RealChat(Chat):
         self.read([["u1", 0, "ねだん"]])
         self.assertEqual(self.b.send("1行目\n2行目", "u1", before_send=lambda: True), "new1")
         self.assertEqual(self.sent(), ["1行目\n2行目"])
+
+    def test_a_link_is_shown_without_its_head(self):
+        self.read([["u1", 0, "入れません"]])
+        self.assertEqual(self.b.send("こちらです\nhttps://discord.gg/abc\n\n※自動返信です", "u1", before_send=lambda: True), "new1")
+        self.assertIn("discord.gg/abc", self.b._read()["msgs"][-1]["text"])
+        self.assertNotIn("https", self.b._read()["msgs"][-1]["text"])
+        same = dmpage._shown
+        self.assertTrue(same("あ https://example.com/very/long い", "あ example.com/ve…い") and same("あ", " あ\n"))
+        self.assertFalse(same("あ https://a.jp/1 い", "あ い") or same("あ https://a.jp/1", "べつの文 a.jp/1") or same("あ", "あい"))
 
     def test_still_sending_is_not_sent(self):
         self.inbox(inbox({"a": [["u1", 0, "ねだん"]]}, real=True).replace("['new1',1,v]", "['new1',1,v,'',hm,'','sending']"))

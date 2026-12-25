@@ -47,6 +47,12 @@ def _flat(text: str) -> str:
     return re.sub(r"[\s\ufe0e\ufe0f]+", "", text or "")      # 空白と、絵文字の見た目の印は比べない
 
 
+def _shown(sent: str, seen: str) -> bool:
+    """送った文が、そのまま出ているか。リンクは短く書きかえて出る（https:// が消える・長い分は省かれる）ので、リンクの所は中身を比べない。"""
+    parts = [re.escape(_flat(x)) for x in re.split(r"https?://[^\s]+", sent or "")]
+    return re.fullmatch(r"\S{1,300}?".join(parts), _flat(seen)) is not None
+
+
 # 会話の中身を上から順に読む。文字のメッセージと、文字でない物（画像・動画・音声・スタンプ・投稿の共有など）を、同じ並びにそろえる
 READ_JS = "() => {" + ROOTS_JS + """
   const rs = roots(), pick = s => { for (const r of rs) for (const e of r.querySelectorAll(s)) if (e.getBoundingClientRect().width > 0) return e; return null; };
@@ -367,7 +373,7 @@ class DMPage(Browser):
             for _ in range(15):
                 time.sleep(1)
                 last = self._read()["msgs"][-1:]
-                if last and last[0]["mine"] and last[0].get("sent") in (None, "sent") and last[0]["key"] != last_key and _flat(last[0]["text"]) == _flat(text) and not self._composer_text(box):
+                if last and last[0]["mine"] and last[0].get("sent") in (None, "sent") and last[0]["key"] != last_key and _shown(text, last[0]["text"]) and not self._composer_text(box):
                     return last[0]["key"]
             self.shot("dm-unsure")
             raise RuntimeError("送った文が会話に出ませんでした")
