@@ -596,7 +596,7 @@ class Run(Data):
 class FullAuto(Run):
     """DM の全自動：人に回さずに片づける。"""
     locals().update({n: None for n in dir(Run) if n.startswith("test_")})
-    LINK = "https://discord.gg/abc"
+    LINK = "https://example.com/abc"
 
     def setUp(self):
         super().setUp()
@@ -927,8 +927,8 @@ class RealChat(Chat):
 
     def test_a_link_is_shown_without_its_head(self):
         self.read([["u1", 0, "入れません"]])
-        self.assertEqual(self.b.send("こちらです\nhttps://discord.gg/abc\n\n※自動返信です", "u1", before_send=lambda: True), "new1")
-        self.assertIn("discord.gg/abc", self.b._read()["msgs"][-1]["text"])
+        self.assertEqual(self.b.send("こちらです\nhttps://example.com/abc\n\n※自動返信です", "u1", before_send=lambda: True), "new1")
+        self.assertIn("example.com/abc", self.b._read()["msgs"][-1]["text"])
         self.assertNotIn("https", self.b._read()["msgs"][-1]["text"])
         same = dmpage._shown
         self.assertTrue(same("あ https://example.com/very/long い", "あ example.com/ve…い") and same("あ", " あ\n"))
