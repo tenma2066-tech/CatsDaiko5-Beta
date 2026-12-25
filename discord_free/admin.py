@@ -3604,7 +3604,7 @@ async def _x_settings(ia):
     x = _x()
     s = await asyncio.to_thread(x.settings)
     v = discord.ui.View(timeout=900)
-    for key in ("ai_rewrite", "mention_reply", "shadow_autopause"):
+    for key in ("dm_full_auto", "ai_rewrite", "mention_reply", "shadow_autopause"):
         on = bool(s.get(key))
         b = discord.ui.Button(label=x.TOGGLES[key][0 if on else 1][:80], style=discord.ButtonStyle.success if on else discord.ButtonStyle.secondary)
 
