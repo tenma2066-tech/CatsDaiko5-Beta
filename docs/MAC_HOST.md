@@ -128,8 +128,9 @@ nc -z 127.0.0.1 9050 && echo tor-ok
 - 上限は暗号化前 1.9MB（`maclink.BACKUP_MAX`）。超えると毎回「バックアップが大きすぎて送れません」になり送られない。
   2026-12-06 に自販機の商品ファイル（1.1MB の zip）で超えた → **自販機の商品ファイル `data/paypay/vend/` は入れない**（商品の一覧は入れる。元はオーナーが持っている）。
   いまは約 0.96MB。大きいファイルを data/paypay に置く機能を足すときは、ここに入るかを考える。
-- **入っていないもの**：X自動化のデータ（`~/catsdaiko-host/xbot/data`：予約・ルール・記録・画像・ログイン）。Mac ごと失うと予約とルールは作り直し
-  （VPS の `/var/lib/xbot` に 2026-12-06 時点の写しは残っている）。移行用の鍵 `~/catsdaiko-host/xbot-migrate/priv.pem` も入っていない（移行のときだけ使う）。
+- **X自動化**：台帳（予約・ルール・設定・結果）と予約の画像も入れる（2026-12-25〜）。入りきらないときは、結果の日数 → 画像の順に減らし、わけと大きさを知らせる。お店のデータが先。
+  画像は全部だと約 25MB あり、上限（約 1.9MB）を超えるので、一部しか入らない。戻したら `~/catsdaiko-host/xbot/data/` に置く。
+  入っていないもの：X のログイン（Cookie）とチャットの暗証番号 → 戻したあとにパネルから入れ直す。移行用の鍵 `~/catsdaiko-host/xbot-migrate/priv.pem`（移行のときだけ使う）。
 
 ---
 
@@ -151,14 +152,15 @@ nc -z 127.0.0.1 9050 && echo tor-ok
 ## 8. X自動化（xbot）を Mac で動かす（2026-12-06〜）
 
 - **何**：X の予約投稿・DM 自動返信（ブラウザの自動操作。X の API は使わない）＋ Claude Haiku の返信・ふつうの投稿。前は VPS、2026-12-06 に Mac へ移した。
-- **場所**：プログラム `xbot/xbot/`（このリポジトリ）／中身の窓口 `discord_free/xbotmac.py`／データ `~/catsdaiko-host/xbot/data`（700：`xbot.sqlite3`・`uploads/`・`shots/`・`profile-iphone/`・`profile/`・`worker.lock`）／ログ `~/catsdaiko-host/logs/xbot.log`。
-- **動かし方**：常駐 `python -m xbot.worker` を **Discord のボットが子プロセスとして起動**（別のプロセスグループ）。ボットは30秒ごとに見て、止まっていれば起動し直す（設定 `xbot_on`。止めるのはパネルの「🔌」）。
-  常駐は `worker.lock` を持ち、2つ目は起動しない → ボットの再起動とは重ならない（ボットが再起動しても常駐はそのまま）。常駐の中に 127.0.0.1:8091 の窓口（Cookie・暗証番号の受け渡し・合言葉つき）。
-- **ブラウザ**：.venv の Playwright（1.65.2）の Chromium・WebKit（`~/Library/Caches/ms-playwright`）。投稿は iPhone 版（WebKit）、DM はパソコン版（Chromium）に毎回 Cookie を写して開く。ネットは家の回線（WARP は使わない）。
+- **いまの形・決まり・困ったとき**は `docs/XBOT_NOTES.md`。
+- **場所**：プログラム `~/catsdaiko-host/xbot/current`（→ `releases/<版>`。`tools/xbot_release.sh` で入れ替える。**作業フォルダからは動かさない**）／部品 `~/catsdaiko-host/xbot/venv`／ブラウザの本体 `~/catsdaiko-host/xbot/browsers`（WebKit だけ）／データ `~/catsdaiko-host/xbot/data`（700）／ログ `~/catsdaiko-host/logs/xbot.log`。
+- **動かし方**：お店のボットが子として起こす（設定 `xbot_on`。止めるのはパネルの「🔌」）。止まっていれば起こし、20 分動きが無ければ起こし直す（1 時間に 2 回まで）。版が替わったら、投稿の合間に入れ替える。ボットが再起動しても、常駐はそのまま。
+  `current` が無いと起こさずに知らせる → `sh tools/xbot_release.sh setup`・`make`・`use <名前>`。常駐の中に 127.0.0.1:8091 の窓口（Cookie・暗証番号の受け渡し・合言葉つき）。
+- **ブラウザ**：WebKit（iPhone の画面）1 つ。投稿も DM も同じ。ネットは家の回線。
 - **鍵**：ボットが常駐に渡すのは `ANTHROPIC_API_KEY`・`ANTHROPIC_WORKSPACE_ID`・`AI_USD_JPY`・`XBOT_AI_MODEL` と PATH など決めたものだけ（ほかの秘密は渡さない）。
 - **操作**：Discord の専用チャンネル「🐦｜x自動化」のパネル（くわしくは `docs/XBOT_NOTES.md`）。Claude が CLI で触るときは：
   - 状態：`.venv/bin/python -c "from discord_free import xbotmac as X; print(X.panel_text(True))"`
-  - 止める・起動：`X.stop_worker()`（区切りまで最大90秒待つ）→ ボットが2分以内に起動し直す。コードを変えたら止めて起動し直させる。
+  - 止める・起動：`X.stop_worker()`（区切りまで最大90秒待つ）→ ボットが2分以内に起動し直す。コードを変えたら `tools/xbot_release.sh`（作業フォルダを直しても、本番は変わらない）。
   - 設定を直接：`X.load('store').put('paused', True)` など（常駐は20秒ごとに読み直す）。
 - **ログインが切れたら**：パネル「🔑 ログイン（Cookie）」に iPhone の Orion＋Cookie-Editor の Export → JSON を貼る。新しい端末では DM に「🔢 チャットの暗証番号」（4桁）が1回要る（2026-12-06 に入力済み）。
 - **VPS に戻すとき**：main の `xbot/deploy/run.txt` の1行目を `start` にして push（xbot-deploy.yml）→ VPS の xbot が動き出す。**先に Mac の「🔌」で止める**（二重投稿になる）。

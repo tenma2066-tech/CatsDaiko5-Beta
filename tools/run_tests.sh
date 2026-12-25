@@ -21,6 +21,7 @@ if [ "$(uname -s)" = "Darwin" ] && [ -z "${TNSHOP_SANDBOXED:-}" ]; then
     --exclude '*.log' --exclude tsum_gs_fulldump.json "$REPO/" "$W/repo/" || exit 2
   # コードに直接書かれた /tmp/bcsfe… は、写した側だけ一時フォルダに差し替える（本番の作業ツリーは変えない）。
   sed -i '' "s#/tmp/bcsfe#$W/tmp/bcsfe#g" "$W"/repo/*.py || exit 2
+  # /bin/ps は、囲いの中では起動できない（特権つきのため）。常駐の番号を確かめる試験で使う。見るだけなので外で動かす。
   cat > "$W/profile.sb" <<SB
 (version 1)
 (allow default)
@@ -31,6 +32,7 @@ if [ "$(uname -s)" = "Darwin" ] && [ -z "${TNSHOP_SANDBOXED:-}" ]; then
   (subpath "$H/catsdaiko-host")
   (subpath "$H/.config/gh"))
 (deny network-outbound (remote ip "localhost:10055"))
+(allow process-exec (literal "/bin/ps") (with no-sandbox))
 (deny signal)
 (allow signal (target same-sandbox))
 SB
@@ -39,12 +41,14 @@ SB
     HOME="$W/home" TMPDIR="$W/tmp" PATH="/usr/bin:/bin" LANG=ja_JP.UTF-8 \
     BCSFE_PARALLEL_ROOT="$W/tmp/parallel" PUNI_DATA_DIR="$W/tmp/puni" \
     PYTHONDONTWRITEBYTECODE=1 TNSHOP_SANDBOXED=1 PY="$PY" XBOT_CHROMIUM="${XBOT_CHROMIUM:-}" \
+    XBOT_REQUIRE_BROWSER="${XBOT_REQUIRE_BROWSER:-1}" \
     nice /bin/bash "$W/repo/tools/run_tests.sh" "$@"
   exit $?
 fi
 
 cd "$REPO" || exit 2
 PY="${PY:-python}"
+export XBOT_REQUIRE_BROWSER="${XBOT_REQUIRE_BROWSER:-1}"      # X の画面の試験を、ブラウザが無いときに黙って飛ばさない
 failed=()
 
 run() {  # run <名前> <コマンド...>
@@ -61,7 +65,7 @@ if [ $# -eq 0 ]; then
   run ruff "$PY" -m ruff check --no-cache .
   run smoke_bcsfe.py "$PY" smoke_bcsfe.py
   run selftest.py "$PY" selftest.py
-  set -- test_*.py
+  set -- test_*.py xbot/test_logic.py
 fi
 # ファイルごとに別のプロセスで回す（まとめて回すと、テスト同士が状態を持ち越して失敗する）。
 for t in "$@"; do

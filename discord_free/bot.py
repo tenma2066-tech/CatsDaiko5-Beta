@@ -2912,11 +2912,9 @@ class FreeBot(discord.Client):
 
     # ---- 🐦 X 自動化（xbot を Mac で動かす。くわしくは xbotmac.py）
     XBOT_EVERY = 30          # 見る間隔（秒）
-    XBOT_START_GAP = 120     # 起動し直すのは、前に起動してからこの秒数あと（すぐ落ちるときに連打しない）
-    XBOT_NOTIFY_MAX = 10     # 1回の通知に載せる記録の数
 
     async def xbot_tick(self) -> None:
-        """常駐が止まっていたら起動し直す・知らせるべき記録（失敗・要対応・投稿の結果）を通知・状態が変わったらパネルを更新。"""
+        """常駐の見張り（止まった・固まった・版が古い）・お知らせ・招待・パネルの書きかえ。中身は xbotmac.Watch。"""
         from discord_free import xbotmac
         now = time.time()
         if now - getattr(self, "_xbot_at", 0.0) < self.XBOT_EVERY:
@@ -2924,41 +2922,13 @@ class FreeBot(discord.Client):
         self._xbot_at = now
         if not await asyncio.to_thread(xbotmac.installed):
             return
-        on = bool(self.settings.get("xbot_on"))
-        pid = await asyncio.to_thread(xbotmac.worker_pid)
-        if on and not pid:
-            started = getattr(self, "_xbot_started", 0.0)
-            if now - started >= self.XBOT_START_GAP:
-                if started and now - started < 15 * 60:   # 起動してもすぐ止まる
-                    await self.alert("xbot_crash", "⚠️ **X自動化の常駐が、起動してもすぐ止まります**。"
-                                                   "ログは Mac の ~/catsdaiko-host/logs/xbot.log（Claude に「xbot のログを見て」と頼めます）。")
-                self._xbot_started = now
-                pid = await asyncio.to_thread(xbotmac.start_worker)
-                log.warning("free: xbot worker started (%s)", pid)
-        seen = self.settings.get("xbot_event_seen")
-        if seen is None:   # はじめて：いまある記録は知らせない
-            self.settings.set("xbot_event_seen", await asyncio.to_thread(xbotmac.last_event_id))
-            seen = None
-        events = await asyncio.to_thread(xbotmac.events_after, int(seen or 0)) if seen is not None else []
-        if events:
-            self.settings.set("xbot_event_seen", int(events[-1]["id"]))
-            lines = [xbotmac.event_line(e) for e in events if xbotmac.worth_notifying(e)]
-            if lines:
-                more = len(lines) - self.XBOT_NOTIFY_MAX
-                await self.notify("🐦 **X自動化**\n" + "\n".join(lines[:self.XBOT_NOTIFY_MAX])
-                                  + (f"\n…ほか {more}件（管理パネル「🐦 X自動化」→「🧾 記録」）" if more > 0 else ""))
+        w = self._xbot_watch = getattr(self, "_xbot_watch", None) or xbotmac.Watch(self)
+        await w.run()
         try:
             await self.x_invite_keep()
         except Exception:  # noqa: BLE001  招待の見張りが落ちても、X の見張りは続ける
             log.exception("free: x_invite_keep failed")
-        sm = await asyncio.to_thread(xbotmac.summary)
-        st, s = sm["status"], sm["settings"]
-        sig = ((s.get("invite_check") or {}).get("ok"), (s.get("profile_invite") or {}).get("ok"), bool(sm["pid"]), on, s.get("paused"), s.get("dry_run"), s.get("dm_enabled"), st.get("logged_in"),
-               sm["scheduled"], sm["handoffs"], sm["rules_on"], tuple(p["id"] for p in sm["upcoming"]),
-               tuple(p["at"] for p in sm["upcoming"]))
-        if sig != getattr(self, "_xbot_sig", None):
-            self._xbot_sig = sig
-            await self.refresh_panels({"xbot"})
+        await w.redraw()
 
     async def boku_install(self, guild) -> str:
         """👹 ボク殺3代行の注文チャンネルを、プロスピ（無ければにゃんこ）のチャンネルの隣に作り、パネルを置く（2026-12-08）。
@@ -3378,10 +3348,9 @@ class FreeBot(discord.Client):
                                          "（本店のボットに「招待を作成」「サーバー管理」の権限があるか見てください）。")
             return None
         await asyncio.to_thread(store.put, "invite_override", {"url": new["url"], "until": self.X_INVITE_FAR, "why": "自動で更新（前の招待が切れたため）", "at": now})
-        if not await asyncio.to_thread(store.get, "request"):
-            await asyncio.to_thread(xbotmac.request, "check_profile")
+        await asyncio.to_thread(xbotmac.request, "check_profile", "invite")
         log.warning("free: X に出す招待リンクを新しくしました")
-        await self.notify("🔗 **X に出す Discord の招待リンクが切れていたので、新しいものに替えました**。これからの投稿・返信はこのリンクになります。プロフィールのリンクも自動で直します。")
+        await asyncio.to_thread(store.log, "warn", "login", "🔗 X に出す Discord の招待リンクが切れていたので、新しいものに替えました。これからの投稿・返信はこのリンクになります。プロフィールのリンクも自動で直します")   # 知らせるのは見張り（xbotmac.Watch）
         return True
 
     async def x_invite_uses(self, guild) -> int | None:

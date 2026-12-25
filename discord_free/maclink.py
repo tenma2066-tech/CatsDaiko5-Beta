@@ -46,49 +46,86 @@ def _keep(path: Path) -> bool:
     return True
 
 
-XBOT_SNAP_MAX = 1_500_000   # 圧縮前の上限（圧縮すると1/5ほど）。大きすぎるときは入れない（ほかのデータのバックアップを止めないため）
+XBOT_SNAP_MAX = 12_000_000        # X の台帳の写し（圧縮前）の上限。圧縮すると 1/5 ほど
+XBOT_KEEP_DAYS = (90, 30, 7)      # 結果の記録を何日分入れるか。全体が BACKUP_MAX をこえるときは、短くしてやり直す
 
 
 def _xbot_db() -> Path:
     return Path(os.environ.get("XBOT_MAC_DATA") or (Path.home() / "catsdaiko-host" / "xbot" / "data")) / "xbot.sqlite3"
 
 
-def _xbot_snapshot(db: Path | None = None) -> bytes | None:
-    """X自動化のデータベースを、動いている最中でも壊れない形で写す（sqlite の backup）。
-    写したあと、たまる一方の記録（events・スクショの記録）は消して小さくする。失敗したら入れない（None）。"""
+def _trim(db, days: int) -> None:
+    """写しから、たまる一方の記録を落とす。予約・ルール・設定・返信ずみ・会話の持ち主・答え待ちは全部残す。"""
+    cut = time.time() - days * 86400
+    have = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    for table, where in (("events", ""), ("ai_calls", ""), ("commands", " WHERE done IS NOT NULL"),
+                         ("posts", f" WHERE state NOT IN ('scheduled','posting') AND repeat IS NULL AND COALESCE(done_at, at)<{cut}"),
+                         ("runs", f" WHERE state NOT IN ('waiting','preparing','submitting','verifying','needs_check') AND created<{cut}"),
+                         ("post_stats", f" WHERE COALESCE(posted, checked)<{cut}")):
+        if table in have:
+            try:
+                db.execute(f"DELETE FROM {table}{where}")
+            except Exception:  # noqa: BLE001  列が無い古い台帳は、落とさずにそのまま入れる
+                pass
+
+
+def _xbot_snapshot(db: Path | None = None, days: int = XBOT_KEEP_DAYS[0]) -> bytes | None:
+    """X自動化のデータベースを、動いている最中でも壊れない形で写す（sqlite の backup）。古い記録は落として小さくする。
+    無ければ None。写せない・大きすぎるときは、わけを書いた例外（だまって外さない）。"""
     import sqlite3
     import tempfile
     db = db or _xbot_db()
     if not db.is_file():
         return None
+    with tempfile.TemporaryDirectory() as td:
+        out = Path(td) / "x.sqlite3"
+        src = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+        dst = sqlite3.connect(out)
+        try:
+            src.backup(dst)
+            dst.execute("PRAGMA journal_mode=DELETE")
+            _trim(dst, days)
+            dst.commit()
+            dst.execute("VACUUM")
+        finally:
+            src.close()
+            dst.close()
+        raw = out.read_bytes()
+    if len(raw) > XBOT_SNAP_MAX:
+        raise ValueError(f"台帳が大きすぎます（{len(raw):,}バイト）")
+    return raw
+
+
+def _xbot_images(db: Path) -> list[Path]:
+    """これから使う画像（予約中・やり直せる投稿の分）。小さい順。もう出た投稿の画像は X にあるので入れない。"""
+    import sqlite3
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
     try:
-        with tempfile.TemporaryDirectory() as td:
-            out = Path(td) / "x.sqlite3"
-            src = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
-            dst = sqlite3.connect(out)
-            try:
-                src.backup(dst)
-                if dst.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'").fetchone():
-                    dst.execute("DELETE FROM events")
-                dst.commit()
-                dst.execute("VACUUM")
-            finally:
-                src.close()
-                dst.close()
-            raw = out.read_bytes()
-        return raw if len(raw) <= XBOT_SNAP_MAX else None
-    except Exception:
-        return None
+        rows = con.execute("SELECT images FROM posts WHERE state IN ('scheduled','posting') OR repeat IS NOT NULL").fetchall()
+    except sqlite3.OperationalError:      # 画像の列が無い台帳
+        rows = []
+    finally:
+        con.close()
+    names = {os.path.basename(n) for r in rows for n in json.loads(r[0] or "[]")}
+    return sorted((p for n in names if (p := db.parent / "uploads" / n).is_file()), key=lambda p: p.stat().st_size)
 
 
-def build_archive(root: Path | None = None, env_file: Path | None = None, xbot_db: Path | None = None) -> bytes:
-    """データ（作り直せないもの）と設定ファイルを tar.gz にまとめる。"""
-    if xbot_db is None and root is None:   # 本番の呼び出しだけ X のデータも入れる（テストで場所を渡したときは渡したものだけ）
-        xbot_db = _xbot_db()
-    root = root or _data_root()
-    env_file = env_file or ENV_FILE
-    buf = io.BytesIO()
+_xnote = {"key": None, "text": ""}
+
+
+def xbot_note() -> tuple[str | None, str]:
+    """X のデータで、いちばん新しいバックアップに入らなかったもの（印, 知らせる文）。全部入っていれば空。起動してからまだ作っていなければ、印は None。"""
+    return _xnote["key"], _xnote["text"]
+
+
+def _build(root: Path, env_file: Path, xbot_db: Path | None, days: int, images: list[Path] = ()) -> tuple[bytes, str]:
+    """tar.gz を作る。戻り値は (中身, X の台帳が入らなかったわけ)。"""
+    why, buf = "", io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        def put(name: str, body: bytes) -> None:
+            info = tarfile.TarInfo(name)
+            info.size, info.mtime = len(body), int(time.time())
+            tar.addfile(info, io.BytesIO(body))
         for sub in ("paypay", "tsum", "puni"):
             base = root / sub
             if not base.exists():
@@ -96,18 +133,64 @@ def build_archive(root: Path | None = None, env_file: Path | None = None, xbot_d
             for p in sorted(base.rglob("*")):
                 if p.is_file() and _keep(p.relative_to(root)):
                     tar.add(p, arcname=f"data/{p.relative_to(root)}")
-        snap = _xbot_snapshot(xbot_db) if xbot_db else None   # X自動化の予約・ルール・返信済みの記録（2026-12-08。それまでバックアップに入っていなかった）
-        if snap:
-            info = tarfile.TarInfo("xbot/xbot.sqlite3")
-            info.size, info.mtime = len(snap), int(time.time())
-            tar.addfile(info, io.BytesIO(snap))
+        if xbot_db and days:   # X自動化の予約・ルール・返信済みの記録（2026-12-08。それまでバックアップに入っていなかった）
+            try:
+                snap = _xbot_snapshot(xbot_db, days)
+                if snap:
+                    put("xbot/xbot.sqlite3", snap)
+            except Exception as exc:  # noqa: BLE001  X の台帳が写せなくても、お店のデータは送る（わけは知らせる）
+                why = str(exc) if isinstance(exc, ValueError) else f"写せませんでした（{type(exc).__name__}）"
+        for p in images:
+            tar.add(p, arcname=f"xbot/uploads/{p.name}")
         if env_file.exists():
             tar.add(env_file, arcname="catsdaiko5.env")
-        meta = json.dumps({"made_at": time.time(), "host": os.uname().nodename}).encode()
-        info = tarfile.TarInfo("backup.json")
-        info.size, info.mtime = len(meta), int(time.time())
-        tar.addfile(info, io.BytesIO(meta))
-    return buf.getvalue()
+        put("backup.json", json.dumps({"made_at": time.time(), "host": os.uname().nodename}).encode())
+    return buf.getvalue(), why
+
+
+def build_archive(root: Path | None = None, env_file: Path | None = None, xbot_db: Path | None = None) -> bytes:
+    """データ（作り直せないもの）と設定ファイルを tar.gz にまとめる。
+    暗号化したあとの上限（BACKUP_MAX）に入るように、X の分は 結果の記録の日数 → 画像 の順に減らす。減らしたら xbot_note に残す。"""
+    if xbot_db is None and root is None:   # 本番の呼び出しだけ X のデータも入れる（テストで場所を渡したときは渡したものだけ）
+        xbot_db = _xbot_db()
+    root, env_file = root or _data_root(), env_file or ENV_FILE
+    room = BACKUP_MAX * 3 // 4 - 4096      # 暗号化すると 4/3 の大きさになる
+    raw, why = b"", ""
+    for days in XBOT_KEEP_DAYS:
+        raw, why = _build(root, env_file, xbot_db, days)
+        if len(raw) <= room or not xbot_db:
+            break
+    else:      # X の台帳を入れると上限をこえる：お店のデータを先に守る
+        size = len(raw)
+        raw, _ = _build(root, env_file, xbot_db, 0)
+        why = f"入れると上限をこえます（全体で{_mb(size)}・入るのは{_mb(room)}まで）"
+    notes, key = [], []
+    if why:
+        notes.append(f"X の台帳（予約・ルール・返信の記録）：{why}")
+        key.append("db")
+    if xbot_db and xbot_db.is_file() and not why:
+        try:
+            images = _xbot_images(xbot_db)
+        except Exception as exc:  # noqa: BLE001
+            images = []
+            notes.append(f"予約の画像：調べられませんでした（{type(exc).__name__}）")
+            key.append("img?")
+        left, fit = room - len(raw) - 2048, []
+        for p in images:
+            if (n := p.stat().st_size + 1024) <= left:
+                fit.append(p)
+                left -= n
+        if fit:
+            raw = _build(root, env_file, xbot_db, days, fit)[0]
+        if out := images[len(fit):]:
+            notes.append(f"予約の画像 {len(out)}枚（{_mb(sum(p.stat().st_size for p in out))}）：1回に送れる大きさ（{_mb(room)}）に入りません。元の画像は手元に残しておいてください")
+            key.append(f"img{len(out)}")
+    _xnote.update(key="+".join(key), text="X のバックアップに入っていないものがあります。" + "／".join(notes) if notes else "")
+    return raw
+
+
+def _mb(n: int) -> str:
+    return f"{n / 1_000_000:.1f}MB"
 
 
 def encrypt(raw: bytes, key: str) -> bytes:
@@ -188,7 +271,7 @@ def send_backup() -> str:
     if len(blob) > BACKUP_MAX:
         return f"バックアップが大きすぎて送れません（{len(blob):,}バイト）。"
     res = _post("/api/mac/backup", blob, "application/octet-stream")
-    return f"バックアップを送りました（{len(blob):,}バイト・{res.get('name', '')}）。"
+    return f"バックアップを送りました（{len(blob):,}バイト・{res.get('name', '')}）。" + (f"\n⚠️ {_xnote['text']}" if _xnote["text"] else "")
 
 
 _state = {"last_backup": 0.0, "last_result": "", "started": False, "vps_ok": None}

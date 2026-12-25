@@ -1,4 +1,4 @@
-"""ブラウザを使わない部分のテスト。python test_logic.py で実行（Xには接続しない）。"""
+"""文・時刻・ルールの計算と、管理画面（web.py）の試験。投稿・DM・見回りは、上のフォルダの test_xbot_*.py にある（Xには接続しない）。"""
 import io
 import json
 import os
@@ -63,36 +63,6 @@ class Logic(unittest.TestCase):
         self.assertEqual(logic.post_length("あい"), 4)
         self.assertNotEqual(logic.msg_hash("/messages/1", "a"), logic.msg_hash("/messages/2", "a"))
         self.assertEqual(logic.msg_hash("/m/1", "ＡＢＣ"), logic.msg_hash("/m/1", "abc"))
-
-
-class GotoRetry(unittest.TestCase):
-    def test_aborted_navigation_is_retried(self):
-        from xbot.browser import Browser
-        import xbot.browser as xb
-        calls = []
-
-        class P:
-            url = "about:blank"
-            def goto(self, url, wait_until=None):
-                calls.append(url)
-                if len(calls) < 3:
-                    raise RuntimeError("Page.goto: net::ERR_ABORTED at " + url)
-                self.url = url
-        b = Browser.__new__(Browser); b.page = P()
-        old = xb.time.sleep; xb.time.sleep = lambda x: None
-        try:
-            b.goto("https://x.com/i/chat")
-            self.assertEqual(len(calls), 3)
-            calls.clear()
-            class Q(P):
-                def goto(self, url, wait_until=None):
-                    calls.append(url); raise RuntimeError("net::ERR_NAME_NOT_RESOLVED")
-            b.page = Q()
-            with self.assertRaises(RuntimeError):
-                b.goto("https://x.com/i/chat")
-            self.assertEqual(len(calls), 1)          # ほかのエラーはやり直さない
-        finally:
-            xb.time.sleep = old
 
 
 class Repeat(unittest.TestCase):
@@ -318,69 +288,11 @@ class Web(unittest.TestCase):
         self.assertFalse(store.get("dm_enabled"))    # DM返信は最初はオフ
 
 
-class Worker(unittest.TestCase):
-    """ブラウザの代わりにダミーを使って、上限・重複防止・下書きモードを確かめる。"""
-
+class WebForms(unittest.TestCase):
     def setUp(self):
-        from xbot import worker
-        self.w = worker
         with store.db() as d:
-            d.execute("DELETE FROM posts"); d.execute("DELETE FROM rules"); d.execute("DELETE FROM replied"); d.execute("DELETE FROM handoffs")
-        store.update_status(dm_fail_streak=0, dm_other_at=0)
-
-    def fake_browser(self, convs, incoming, requests=None):
-        test = self
-        test.sent, test.posted, test.accepted = [], [], []
-        reqs = dict(requests or {})
-
-        class FB:
-            def __init__(self, *a, **k): pass
-            def __enter__(self): return self
-            def __exit__(self, *a): pass
-            def post(self, text, imgs, dry): test.posted.append((text, dry)); return None
-            def dm_open_inbox(self, requests=False, other=False): self.cur = None; self.other = other
-            def dm_request_keys(self): return [k for k in reqs if (k.startswith("o") == self.other)]
-            def dm_open_request(self, key): self.cur = key; return reqs[key]
-            def dm_accept(self): test.accepted.append(self.cur); reqs.pop(self.cur, None)
-            def dm_chat_keys(self, limit): return [c["conv"] for c in convs][:limit]
-            def dm_open_chat(self, key): self.cur = key; return incoming.get(key)
-            def dm_reply(self, text, dry): test.sent.append((self.cur, text, dry))
-            def dm_peer(self): return "テスト太郎（@taro_test）"
-        return FB
-
-    def test_post_respects_dry_and_limit(self):
-        with store.db() as d:
-            for i in range(3):
-                d.execute("INSERT INTO posts(text, at, created) VALUES(?,?,?)", (f"p{i}", time.time() - 10, time.time()))
-        self.w.Browser = self.fake_browser([], {})
-        s = dict(store.get_all(), dry_run=False, max_posts_day=2)
-        for _ in range(3):
-            row = self.w.due_post()
-            if row:
-                self.w.run_post(s, row)
-        with store.db() as d:
-            states = [r["state"] for r in d.execute("SELECT state FROM posts ORDER BY id")]
-        self.assertEqual(states, ["posted", "posted", "scheduled"])     # 3件目は上限で明日に回る
-        s = dict(s, dry_run=True, max_posts_day=10)
-        self.w.run_post(s, self.w.due_post())
-        self.assertEqual(self.posted[-1], ("p2", True))
-
-    def test_repeat_post_advances_and_keeps_record(self):
-        import json as _j
-        rep = {"type": "daily", "time": "09:00"}
-        with store.db() as d:
-            d.execute("INSERT INTO posts(text, at, created, repeat) VALUES(?,?,?,?)", ("おはよう {曜日}", time.time() - 5, time.time(), _j.dumps(rep)))
-        self.w.Browser = self.fake_browser([], {})
-        s = dict(store.get_all(), dry_run=False, max_posts_day=10)
-        self.w.run_post(s, self.w.due_post())
-        with store.db() as d:
-            rows = [dict(r) for r in d.execute("SELECT * FROM posts ORDER BY id")]
-        self.assertEqual(rows[0]["state"], "scheduled")                  # 定期の元は次の時刻へ
-        self.assertGreater(rows[0]["at"], time.time())
-        self.assertEqual(logic.fmt_jst(rows[0]["at"])[-5:], "09:00")
-        self.assertEqual((rows[1]["state"], rows[1]["parent"]), ("posted", rows[0]["id"]))   # 実行の記録
-        self.assertNotIn("{曜日}", self.posted[-1][0])
-        self.assertIsNone(self.w.due_post())                             # すぐにはもう一度投稿しない
+            d.execute("DELETE FROM posts")
+            d.execute("DELETE FROM rules")
 
     def test_web_repeat_form(self):
         from xbot import web
@@ -396,135 +308,6 @@ class Worker(unittest.TestCase):
         self.assertEqual(_json_days(rows[0]), [0, 4])
         self.assertIn("毎週 月・金 20:00", c.get("/?tab=posts").get_data(as_text=True))
 
-    def test_dm_reply_once_and_skip_own(self):
-        with store.db() as d:
-            d.execute("INSERT INTO rules(name, kind, keywords, reply, created) VALUES('料金','keyword','料金','料金表です',?)", (time.time(),))
-        convs = [{"conv": "1:9"}, {"conv": "2:9"}, {"conv": "3:9"}]
-        inc = {"1:9": ("料金は？", False, True), "2:9": ("どうも", True, False), "3:9": ("こんにちは", False, True)}
-        fb = self.fake_browser(convs, inc)
-        self.w.DMBrowser = fb
-        self.w.random.uniform = lambda a, b: 0
-        self.w.time.sleep = lambda x: None
-        s = dict(store.get_all(), dry_run=False, dm_accept_requests=False)
-        self.w.run_dms(s)
-        self.assertEqual(self.sent, [("1:9", "料金表です", False)])
-        with store.db() as d:
-            self.assertEqual(d.execute("SELECT who FROM replied WHERE rule_id IS NOT NULL").fetchone()["who"], "テスト太郎（@taro_test）")
-        from xbot import web
-        c = web.app.test_client(); c.post("/login", data={"password": "test-pass"})
-        self.assertIn("テスト太郎（@taro_test）", c.get("/?tab=dm").get_data(as_text=True))     # DM履歴に相手が出る
-        self.w.run_dms(s)                     # 同じメッセージには二度返さない
-        self.assertEqual(len(self.sent), 1)
-
-    def test_request_failure_does_not_stop_chats(self):
-        with store.db() as d:
-            d.execute("INSERT INTO rules(name, kind, keywords, reply, created) VALUES('料金','keyword','料金','料金表です',?)", (time.time(),))
-        fb = self.fake_browser([{"conv": "1:9"}], {"1:9": ("料金は？", False, True)}, requests={"5:9": ("x", False, True)})
-        class Broken(fb):
-            def dm_open_request(self, key): raise TimeoutError("boom")
-            def shot(self, name): return None
-        self.w.DMBrowser = Broken
-        self.w.random.uniform = lambda a, b: 0
-        self.w.time.sleep = lambda x: None
-        self.w.run_dms(dict(store.get_all(), dry_run=False, dm_accept_requests=True))
-        self.assertEqual(self.sent, [("1:9", "料金表です", False)])          # リクエストで失敗しても、会話には返信する
-
-    def test_hidden_other_requests_are_accepted_too(self):
-        with store.db() as d:
-            d.execute("INSERT INTO rules(name, kind, reply, created) VALUES('はじめて','first_time','ようこそ',?)", (time.time(),))
-        fb = self.fake_browser([], {}, requests={"5:9": ("a", False, True), "o6:9": ("b", False, True), "o7:9": ("c", False, True)})
-        self.w.DMBrowser = fb
-        self.w.random.uniform = lambda a, b: 0
-        self.w.time.sleep = lambda x: None
-        self.w.run_dms(dict(store.get_all(), dry_run=False, dm_accept_requests=True))
-        self.assertEqual(sorted(self.accepted), ["5:9", "o6:9"])             # 「その他」は1回に1件だけ
-        self.w.run_dms(dict(store.get_all(), dry_run=False, dm_accept_requests=True))
-        self.assertEqual(sorted(self.accepted), ["5:9", "o6:9"])             # 1時間たつまでは「その他」を開かない
-        self.w.run_dms(dict(store.get_all(), dry_run=False, dm_accept_requests=True), manual=True)
-        self.assertEqual(sorted(self.accepted), ["5:9", "o6:9", "o7:9"])     # 手動の確認では開く
-        self.assertEqual(len(self.sent), 3)
-
-    def test_draft_does_not_block_real_reply_and_rule_change_rechecks(self):
-        with store.db() as d:
-            d.execute("INSERT INTO rules(name, kind, keywords, reply, created) VALUES('料金','keyword','料金','料金表です',?)", (time.time(),))
-        convs = [{"conv": "1:9"}, {"conv": "2:9"}]
-        inc = {"1:9": ("料金は？", False, True), "2:9": ("予約したい", False, True)}
-        self.w.DMBrowser = self.fake_browser(convs, inc)
-        self.w.random.uniform = lambda a, b: 0
-        self.w.time.sleep = lambda x: None
-        self.w.run_dms(dict(store.get_all(), dry_run=True, dm_accept_requests=False))     # 下書き
-        self.assertEqual(self.sent, [("1:9", "料金表です", True)])
-        self.w.run_dms(dict(store.get_all(), dry_run=False, dm_accept_requests=False))    # 本番にしたら返信する
-        self.assertEqual(self.sent[-1], ("1:9", "料金表です", False))
-        n = len(self.sent)
-        with store.db() as d:
-            d.execute("INSERT INTO rules(name, kind, keywords, reply, created) VALUES('予約','keyword','予約','予約はこちら',?)", (time.time(),))
-        store.put("rules_changed", time.time() + 1)
-        self.w.run_dms(dict(store.get_all(), dry_run=False, dm_accept_requests=False))    # ルールを足したら、前は当てはまらなかった分も見る
-        self.assertEqual(self.sent[n:], [("2:9", "予約はこちら", False)])
-        store.put("rules_changed", 0)
-
-    def test_requests_accepted_and_answered(self):
-        with store.db() as d:
-            d.execute("INSERT INTO rules(name, kind, reply, created) VALUES('はじめて','first_time','ようこそ',?)", (time.time(),))
-        fb = self.fake_browser([], {}, requests={"5:9": ("はじめまして", False, True), "6:9": ("こんにちは", False, True)})
-        self.w.DMBrowser = fb
-        self.w.random.uniform = lambda a, b: 0
-        self.w.time.sleep = lambda x: None
-        self.w.run_dms(dict(store.get_all(), dry_run=True, dm_accept_requests=True))   # 下書きモードでは許可しない
-        self.assertEqual(self.accepted, [])
-        fb = self.fake_browser([], {}, requests={"5:9": ("はじめまして", False, True), "6:9": ("こんにちは", False, True)})
-        self.w.DMBrowser = fb
-        self.w.run_dms(dict(store.get_all(), dry_run=False, dm_accept_requests=True))
-        self.assertEqual(sorted(self.accepted), ["5:9", "6:9"])
-        self.assertEqual(sorted(x[0] for x in self.sent), ["5:9", "6:9"])
-
-    # ---------------- 高性能化（claude/xbot-next）
-    def _quiet(self):
-        self.w.random.uniform = lambda a, b: 0
-        self.w.time.sleep = lambda x: None
-
-    def test_logic_reply_name_and_backoff(self):
-        self.assertEqual(logic.render_reply("{name}さん、ありがとう", "たろう"), "たろうさん、ありがとう")
-        self.assertEqual(logic.render_reply("{name}さん、ありがとう", None), "、ありがとう")
-        self.assertEqual(logic.render_reply("こんにちは", None), "こんにちは")
-        self.assertEqual(logic.dm_next_delay(5, 0), 300)
-        self.assertEqual(logic.dm_next_delay(5, 1), 600)
-        self.assertEqual(logic.dm_next_delay(5, 3), 2400)
-        self.assertEqual(logic.dm_next_delay(5, 20), logic.DM_BACKOFF_MAX)       # 最大3時間
-        h = {"id": 1, "enabled": 1, "kind": "handoff", "keywords": "返金, 詐欺", "match": "any", "priority": 1}
-        self.assertTrue(logic.rule_matches(h, "返金してください", False))
-        self.assertFalse(logic.rule_matches(h, "料金は？", False))
-
-    def test_handoff_is_not_answered_and_listed(self):
-        with store.db() as d:
-            d.execute("INSERT INTO rules(name, kind, keywords, reply, priority, created) VALUES('トラブル','handoff','返金','',1,?)", (time.time(),))
-            d.execute("INSERT INTO rules(name, kind, reply, priority, created) VALUES('受け皿','always','{name}さん、確認します',999,?)", (time.time(),))
-        convs = [{"conv": "1:9"}, {"conv": "2:9"}]
-        inc = {"1:9": ("返金してほしい", False, False), "2:9": ("質問です", False, False)}
-        self.w.DMBrowser = self.fake_browser(convs, inc)
-        self._quiet()
-        s = dict(store.get_all(), dry_run=False, dm_accept_requests=False)
-        c = self.w.run_dms(s)
-        self.assertEqual(self.sent, [("2:9", "テスト太郎（@taro_test）さん、確認します", False)])   # 要対応には返さない・受け皿は返す
-        self.assertEqual(c["handoff"], 1)
-        with store.db() as d:
-            rows = [dict(r) for r in d.execute("SELECT * FROM handoffs")]
-        self.assertEqual((len(rows), rows[0]["snippet"], rows[0]["done"]), (1, "返金してほしい", 0))
-        self.w.run_dms(s)                                  # 二度数えない・二度返さない
-        with store.db() as d:
-            self.assertEqual(d.execute("SELECT COUNT(*) c FROM handoffs").fetchone()["c"], 1)
-        self.assertEqual(len(self.sent), 1)
-        from xbot import web
-        cl = web.app.test_client(); cl.post("/login", data={"password": "test-pass"})
-        page = cl.get("/?tab=dm").get_data(as_text=True)
-        self.assertIn("要対応（1件）", page)
-        self.assertIn("返金してほしい", page)
-        with cl.session_transaction() as ss:
-            csrf = ss["csrf"]
-        cl.post(f"/handoff/{rows[0]['id']}/done", data={"csrf": csrf})
-        self.assertNotIn("要対応（", cl.get("/?tab=dm").get_data(as_text=True))
-
     def test_handoff_rule_form_allows_empty_reply(self):
         from xbot import web
         cl = web.app.test_client(); cl.post("/login", data={"password": "test-pass"}); cl.get("/")
@@ -536,123 +319,10 @@ class Worker(unittest.TestCase):
         with store.db() as d:
             self.assertEqual([r["name"] for r in d.execute("SELECT name FROM rules")], ["トラブル"])
 
-    def test_dm_yields_to_due_post(self):
-        with store.db() as d:
-            d.execute("INSERT INTO rules(name, kind, reply, created) VALUES('全部','always','どうも',?)", (time.time(),))
-        convs = [{"conv": f"{i}:9"} for i in range(5)]
-        inc = {c["conv"]: ("こんにちは", False, False) for c in convs}
-        self.w.DMBrowser = self.fake_browser(convs, inc)
-        self._quiet()
-        calls = {"n": 0}
-
-        def due():
-            calls["n"] += 1
-            return calls["n"] >= 3                       # 2件返したところで予約投稿の時刻が来た
-        c = self.w.run_dms(dict(store.get_all(), dry_run=False, dm_accept_requests=False), yield_to_post=due)
-        self.assertTrue(c["yielded"])
-        self.assertEqual(len(self.sent), 2)
-        c = self.w.run_dms(dict(store.get_all(), dry_run=False, dm_accept_requests=False))   # 次の回で続きから（返した分は飛ばす）
-        self.assertEqual(len(self.sent), 5)
-
-    def test_open_failures_stop_run_and_backoff(self):
-        with store.db() as d:
-            d.execute("INSERT INTO rules(name, kind, reply, created) VALUES('全部','always','どうも',?)", (time.time(),))
-        convs = [{"conv": f"{i}:9"} for i in range(6)]
-        FB = self.fake_browser(convs, {})
-        tried = []
-
-        class Broken(FB):
-            def dm_open_chat(self, key):
-                tried.append(key)
-                raise TimeoutError("x")
-        self.w.DMBrowser = Broken
-        self._quiet()
-        s = dict(store.get_all(), dry_run=False, dm_accept_requests=False, dm_enabled=True, dm_interval_min=5)
-        t0 = time.time()
-        nxt = self.w._auto_dm(s)
-        self.assertEqual(len(tried), self.w.OPEN_FAIL_STOP)          # 6件すべてでタイムアウトを待たない
-        self.assertEqual(store.get("status")["dm_fail_streak"], 1)
-        nxt = self.w._auto_dm(dict(s, status=store.get("status")))
-        self.assertEqual(store.get("status")["dm_fail_streak"], 2)
-        self.assertGreaterEqual(nxt - t0, 1200)                       # 2回続いたら 5分×4 = 20分あける
-        self.w.DMBrowser = self.fake_browser(convs, {})
-        self.w._auto_dm(dict(s, status=store.get("status")))
-        self.assertEqual(store.get("status")["dm_fail_streak"], 0)    # うまくいったら元に戻る
-
-    def test_chats_use_a_browser_that_never_opened_requests(self):
-        """実験の結果：リクエスト画面を開いたブラウザでは会話の一覧が0件になる。会話は別のブラウザで見る。"""
-        with store.db() as d:
-            d.execute("INSERT INTO rules(name, kind, reply, created) VALUES('全部','always','どうも',?)", (time.time(),))
-        convs = [{"conv": "1:9"}, {"conv": "2:9"}]
-        FB = self.fake_browser(convs, {"1:9": ("やあ", False, False), "2:9": ("どうも", False, False)},
-                               requests={"5:9": ("はじめまして", False, True)})
-
-        class LikeX(FB):
-            def __init__(self, *a, **k):
-                self.saw_requests = False
-            def dm_open_inbox(self, requests=False, other=False):
-                self.saw_requests = self.saw_requests or requests
-                super().dm_open_inbox(requests, other)
-            def dm_chat_keys(self, limit):
-                return [] if self.saw_requests else super().dm_chat_keys(limit)
-        self.w.DMBrowser = LikeX
-        self._quiet()
-        c = self.w.run_dms(dict(store.get_all(), dry_run=False, dm_accept_requests=True))
-        self.assertEqual(c["chats"], 2)
-        self.assertEqual(sorted(x[0] for x in self.sent), ["1:9", "2:9", "5:9"])
-
-    def test_other_requests_last_in_its_own_browser(self):
-        """実験の結果：「その他」を開くと Cloudflare に警戒され、そのブラウザでは X のページが 403 になる。"""
-        with store.db() as d:
-            d.execute("INSERT INTO rules(name, kind, reply, created) VALUES('はじめて','first_time','ようこそ',?)", (time.time(),))
-        convs = [{"conv": "1:9"}]
-        FB = self.fake_browser(convs, {"1:9": ("やあ", False, True)},
-                               requests={"5:9": ("はじめまして", False, True), "o1:9": ("こんにちは", False, True),
-                                         "o2:9": ("こんばんは", False, True), "o3:9": ("どうも", False, True)})
-        launches = []
-
-        class LikeX(FB):
-            def __init__(self, *a, **k):
-                self.broken = False
-                launches.append(self)
-            def dm_open_inbox(self, requests=False, other=False):
-                if self.broken:
-                    raise TimeoutError("DM画面が描かれない")
-                super().dm_open_inbox(requests, other)
-                self.broken = other
-        self.w.DMBrowser = LikeX
-        self._quiet()
-        c = self.w.run_dms(dict(store.get_all(), dry_run=False, dm_accept_requests=True))
-        self.assertEqual(sorted(self.accepted), ["5:9", "o1:9"])
-        self.assertEqual(sorted(x[0] for x in self.sent), ["1:9", "5:9", "o1:9"])
-        self.assertEqual(c["accepted"], 2)
-        self.assertEqual(len(launches), 3)                              # 会話・メイン・その他（その他は最後で、それ以上使わない）
-        self.assertTrue(launches[-1].broken)
-        self.assertFalse(any(x.broken for x in launches[:-1]))
-
-    def test_dm_run_time_limit(self):
-        with store.db() as d:
-            d.execute("INSERT INTO rules(name, kind, reply, created) VALUES('全部','always','どうも',?)", (time.time(),))
-        convs = [{"conv": f"{i}:9"} for i in range(4)]
-        self.w.DMBrowser = self.fake_browser(convs, {c["conv"]: ("やあ", False, False) for c in convs})
-        self._quiet()
-        old = self.w.DM_RUN_MAX_SEC
-        self.w.DM_RUN_MAX_SEC = -1
-        try:
-            c = self.w.run_dms(dict(store.get_all(), dry_run=False, dm_accept_requests=False))
-        finally:
-            self.w.DM_RUN_MAX_SEC = old
-        self.assertTrue(c["timeout"])
-        self.assertEqual(self.sent, [])
-
 
 def _json_days(row):
     import json as _j
     return _j.loads(row["repeat"])["days"]
-
-
-if __name__ == "__main__":
-    unittest.main(verbosity=1)
 
 
 class SwapInvite(unittest.TestCase):
@@ -665,3 +335,7 @@ class SwapInvite(unittest.TestCase):
         self.assertEqual(logic.swap_invite(t, None, 1000.0), t)
         self.assertEqual(logic.swap_invite(t, {"url": "https://evil.example/x", "until": 9e9}, 1000.0), t)   # 招待以外には差し替えない
         self.assertEqual(logic.swap_invite("リンクなし", ov, 1000.0), "リンクなし")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

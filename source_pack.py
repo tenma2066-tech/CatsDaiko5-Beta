@@ -33,7 +33,7 @@ EXCLUDE = (
     "deploy/vps/known_hosts",                       # 持ち主のサーバーの鍵の指紋
     "static/flow.jpg", "static/flow.webp", "static/tsum-flow.jpg", "static/tsum-flow.webp",   # 店名・連絡先が描かれた図解
     "static/ogp-nyanko.jpg", "static/ogp-tsum.jpg",                                           # 店名が描かれたリンク用画像
-    "docs/XBOT_NOTES.md", "docs/XBOT_PLAN.md",      # このお店とは別の仕組みのメモ
+    "docs/XBOT_NOTES.md", "docs/XBOT_OLD.md", "docs/XBOT_PLAN.md",      # このお店とは別の仕組みのメモ
     "docs/CLAUDE_GUIDE.md", "docs/SEARCH_INDEXING.md", "docs/VPS_DEPLOY_OLD_ORACLE.md", "docs/BETA_FLY_PAYPAY.md",
     "docs/OLD_README.md", "docs/AUDIT_PLAN.md",     # 昔の版の説明・作業メモ
 )

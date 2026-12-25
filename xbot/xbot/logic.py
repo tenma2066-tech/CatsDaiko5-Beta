@@ -62,6 +62,20 @@ def can_post(posted_times, now: float, max_per_day: int) -> bool:
     return sum(1 for t in posted_times if t >= start) < max_per_day
 
 
+LATE_REPEAT_SEC = 3600       # 定期の回は、これより遅れたら休む
+LATE_ONCE_SEC = {"shop": 2 * 3600, "sala": 3 * 3600}      # 1 回だけの予約の期限（入れた所ごと。ほかは 6 時間）
+
+
+def late_sec(repeat, source) -> int:
+    """予約の時刻から何秒過ぎたら、もう出さないか。"""
+    return LATE_REPEAT_SEC if repeat else LATE_ONCE_SEC.get(str(source or "").split(":")[0], 6 * 3600)
+
+
+def next_morning(now: float) -> float:
+    """次の日の 9:00（日本時間）。"""
+    return jst_day_start(now) + 33 * 3600
+
+
 def can_reply(reply_times, now: float, max_per_hour: int) -> bool:
     return sum(1 for t in reply_times if t >= now - 3600) < max_per_hour
 

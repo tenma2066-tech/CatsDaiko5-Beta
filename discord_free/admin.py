@@ -2995,10 +2995,11 @@ class XAdminView(discord.ui.View):
         _btn(self, "➕ 予約投稿", "free:adm:x:add", "x_add", discord.ButtonStyle.success, row=1)
         _btn(self, "📋 予約の一覧・操作", "free:adm:x:posts", "x_posts", discord.ButtonStyle.primary, row=1)
         _btn(self, "📜 返信ルール", "free:adm:x:rules", "x_rules", discord.ButtonStyle.primary, row=1)
-        _btn(self, "📮 要対応", "free:adm:x:handoff", "x_handoff", row=1)
+        _btn(self, "📮 要対応・未対応", "free:adm:x:handoff", "x_handoff", row=1)
         _btn(self, "🔑 ログイン（Cookie）", "free:adm:x:login", "x_login", row=2)
         _btn(self, "🔢 チャットの暗証番号", "free:adm:x:pin", "x_pin", row=2)
         _btn(self, "📸 画面を見る", "free:adm:x:shot", "x_shot", row=2)
+        _btn(self, "🔁 1 回だけ確かめる", "free:adm:x:retry", "x_retry", row=2)
         _btn(self, "🧾 記録", "free:adm:x:events", "x_events", row=2)
         _btn(self, "🤖 AI（返信・投稿）", "free:adm:x:ai", "x_ai", discord.ButtonStyle.success, row=3)
         _btn(self, "🎟 クーポン・招待", "free:adm:x:promo", "x_promo", discord.ButtonStyle.success, row=3)
@@ -3006,7 +3007,45 @@ class XAdminView(discord.ui.View):
         _btn(self, "🕵️ シャドウバン確認", "free:adm:x:shadow", "x_shadow", row=3)
         _btn(self, "⚙️ 設定", "free:adm:x:settings", "x_settings", row=4)
         _btn(self, "💬 今すぐリプライ確認", "free:adm:x:mentions", "x_mentions", row=4)
+        _btn(self, "❓ 出たか答える", "free:adm:x:unsure", "x_unsure", row=4)
         _btn(self, "🔌 Mac で動かす／止める", "free:adm:x:power", "x_power", discord.ButtonStyle.danger, row=4)
+
+
+def x_notice_view(events) -> discord.ui.View | None:
+    """お知らせに付けるボタン（パネルの同じボタンと同じ番号なので、ボットが再起動しても押せる）。"""
+    v = discord.ui.View(timeout=None)
+    if any(e["kind"] == "handoff" for e in events):
+        _btn(v, "📮 要対応・未対応", "free:adm:x:handoff", "x_handoff", discord.ButtonStyle.primary)
+    if any(e["kind"] == "post" and "出ていた／出ていない" in e["msg"] for e in events):
+        _btn(v, "❓ 出たか答える", "free:adm:x:unsure", "x_unsure", discord.ButtonStyle.primary)
+    if any(e["kind"] == "health" and e["level"] == "error" for e in events):
+        _btn(v, "🔁 1 回だけ確かめる", "free:adm:x:retry", "x_retry")
+    return v if v.children else None
+
+
+def _x_buttons(items, timeout: float = 600) -> discord.ui.View:
+    """(名前, 見た目, 押したときの処理) の並びから、管理者だけが押せるボタンを作る。"""
+    v = discord.ui.View(timeout=timeout)
+    for label, style, fn in items:
+        b = discord.ui.Button(label=label, style=style)
+
+        async def cb(i2, fn=fn):
+            if not _guard(i2):
+                return await i2.response.send_message(DENIED, ephemeral=True)
+            await fn(i2)
+        b.callback = cb
+        v.add_item(b)
+    return v
+
+
+async def _x_do(ia, fn, *args, view=None) -> None:
+    """xbotmac の操作を 1 つして、結果の文を返す（だめなわけは ⚠️ で）。パネルも書きかえる。"""
+    try:
+        msg = await asyncio.to_thread(fn, *args)
+    except ValueError as e:
+        return await _send(ia, f"⚠️ {e}")
+    await _send(ia, "✅ " + msg, **({"view": view} if view else {}))
+    await ia.client.refresh_panels({"xbot"})
 
 
 def _x():
@@ -3070,7 +3109,7 @@ async def _live(ia, first: str, step, *, limit: float = 180.0, every: float = LI
             except Exception as exc:  # noqa: BLE001
                 text, done, kw = f"⚠️ 確かめられませんでした（{type(exc).__name__}）。", True, {}
             if not done and el > limit:
-                text += "\n-# 時間がかかっています。終わったら通知チャンネルと「🧾 記録」に出ます。"
+                text += "\n-# 時間がかかっています。終わったら「🧾 記録」に出ます。"
                 done = True
             if text != last or kw:
                 try:
@@ -3089,31 +3128,44 @@ def _sec(el: float) -> str:
     return f"{int(el)}秒"
 
 
-async def _x_checkdm(ia):
+def _x_request_live(action: str):
+    """「今すぐ」：頼みごとを 1 つ足し、その結果（終わった・何もしていない・だめだった）を、同じメッセージにそのまま出す。"""
+    async def run(ia):
+        if not await _x_ready(ia):
+            return
+        x = _x()
+        if not await asyncio.to_thread(x.worker_pid):
+            return await _send(ia, "⚠️ 常駐が止まっています（「🔌」で動かす）。")
+        t0 = time.time()
+        cid = await asyncio.to_thread(x.request, action)
+
+        async def step(el):
+            c = await asyncio.to_thread(x.command, cid)
+            alive = c["state"] in x.COMMAND_MARK or bool(await asyncio.to_thread(x.worker_pid))
+            text, done = x.command_line(c, alive)
+            kw = {}
+            if action == "snapshot" and c["state"] == "ok":
+                shots = await asyncio.to_thread(x.latest_shots, t0)
+                kw = {"attachments": [discord.File(str(p), filename=p.name) for p in shots]} if shots else {}
+            return text + ("" if done else f"（{_sec(el)}）"), done, kw
+        await _live(ia, f"⏳ {x.REQUESTS[action]}を頼みました…", step, limit=X_LIVE_MAX)
+    return run
+
+
+X_LIVE_MAX = 840      # 押した人への返事を書きかえられるのは 15 分まで（Discord の決まり）
+
+
+async def _x_retry(ia):
+    """「1 回だけ確かめる」：休んでいる・止まっている仕事を、いま 1 回だけためす。"""
     if not await _x_ready(ia):
         return
     x = _x()
-    if not await asyncio.to_thread(x.worker_pid):
-        return await _send(ia, "⚠️ 常駐が止まっています（「🔌」で動かす）。")
-    t0, id0 = time.time(), await asyncio.to_thread(x.last_event_id)
-    await asyncio.to_thread(x.request, "check_dm")
-
-    async def step(el):
-        s = await asyncio.to_thread(x.settings)
-        st = s.get("status") or {}
-        evs = [e for e in await asyncio.to_thread(x.events_after, id0) if e["kind"] in ("dm", "login", "ai", "handoff")]
-        failed = any(e["level"] == "error" for e in evs)
-        done = float(st.get("last_dm_check") or 0) >= t0 or failed
-        if done:
-            head = ("⚠️ DM の確認がうまくいきませんでした" if failed else
-                    f"✅ DM の確認が終わりました：会話 {st.get('dm_checked', 0)}件・返信 {st.get('dm_replied', 0)}件"
-                    f"・リクエスト {st.get('dm_requests', 0)}件" + (f"・📮 要対応 {st.get('dm_handoff')}件" if st.get("dm_handoff") else ""))
-        else:
-            head = ("⏳ DM を確認しています…" if s.get("request") != "check_dm" else "⏳ 常駐が受け取るのを待っています（投稿の最中なら、そのあと）…") \
-                + f"（{_sec(el)}）"
-        body = "\n".join(x.event_line(e) for e in evs[-6:])
-        return head + ("\n" + body if body else ""), done, {}
-    await _live(ia, "⏳ DM の確認を頼みました…", step, limit=600)
+    h = await asyncio.to_thread(lambda: x.load("health").all())
+    lines = [f"**{ja}**：{x.gate_text(k, h) or '🟢 休んでいません'}" for k, ja in (("x", "X につなぐこと"), ("dm", "DM"))]
+    await _send(ia, "\n".join(lines) + "\n\nためすと、いま 1 回だけ X を開きます。うまくいけば、そのまま元の動きに戻ります。"
+                "続けて何度も押すと、X に断られやすくなります。", title="🔁 1 回だけ確かめる",
+                view=_x_buttons([("🐦 X を 1 回だけ", discord.ButtonStyle.primary, _x_request_live("x_retry")),
+                                 ("💬 DM を 1 回だけ", discord.ButtonStyle.primary, _x_request_live("dm_retry"))]))
 
 
 async def _x_power(ia):
@@ -3288,27 +3340,19 @@ class XEditModal(discord.ui.Modal, title="予約を変える"):
 
 
 def _x_post_view(p: dict) -> discord.ui.View:
-    v = discord.ui.View(timeout=600)
+    pid, st, items = int(p["id"]), p["state"], []
 
-    def add(label, style, fn):
-        b = discord.ui.Button(label=label, style=style)
-
-        async def cb(i2):
-            if not _guard(i2):
-                return await i2.response.send_message(DENIED, ephemeral=True)
-            await fn(i2)
-        b.callback = cb
-        v.add_item(b)
-    pid = int(p["id"])
-    if p["state"] in ("scheduled", "canceled", "failed", "dry"):
-        add("✏️ 変える", discord.ButtonStyle.primary, lambda i2: i2.response.send_modal(XEditModal(pid)))
-    if p["state"] == "scheduled":
-        add("⛔ 取り消す", discord.ButtonStyle.secondary, lambda i2: _run_op(i2, "xbot_post_op", {"ref": pid, "action": "cancel"}))
-    if p["state"] in ("failed", "canceled", "dry"):
-        add("🔁 もう一度予約", discord.ButtonStyle.success, lambda i2: _run_op(i2, "xbot_post_op", {"ref": pid, "action": "retry"}))
-    if p["state"] != "posting":
-        add("🗑 削除", discord.ButtonStyle.danger, lambda i2: _run_op(i2, "xbot_post_op", {"ref": pid, "action": "delete"}))
-    return v
+    def op(action):
+        return lambda i2: _run_op(i2, "xbot_post_op", {"ref": pid, "action": action})
+    if st in ("scheduled", "posting", "canceled", "failed", "dry") and not p.get("parent"):
+        items.append(("✏️ 変える", discord.ButtonStyle.primary, lambda i2: i2.response.send_modal(XEditModal(pid))))
+    if st in ("scheduled", "posting"):
+        items.append(("⛔ 取り消す", discord.ButtonStyle.secondary, op("cancel")))
+    if st in ("failed", "canceled", "dry"):
+        items.append(("🔁 もう一度予約", discord.ButtonStyle.success, op("retry")))
+    if st != "posting":
+        items.append(("🗑 削除", discord.ButtonStyle.danger, op("delete")))
+    return _x_buttons(items)
 
 
 def _x_pick(rows: list[dict], placeholder: str, label_fn, on_pick) -> discord.ui.View:
@@ -3325,23 +3369,52 @@ def _x_pick(rows: list[dict], placeholder: str, label_fn, on_pick) -> discord.ui
     return v
 
 
-async def _x_posts(ia):
+def _x_posts(what: str = "plan"):
+    """予約の一覧（plan＝これから出るもの・results＝出した結果・failed＝失敗だけ）。定期の 1 回ごとの結果と失敗も出る。"""
+    title, empty = {"plan": ("📋 これから出る予約", "これから出る予約はありません（「➕ 予約投稿」で追加）。"),
+                    "results": ("📋 出した結果（新しい順）", "まだ何も出していません。"),
+                    "failed": ("📋 失敗した投稿（新しい順）", "失敗した投稿はありません。")}[what]
+
+    async def run(ia):
+        if not await _x_ready(ia):
+            return
+        x = _x()
+        rows = ([p for p in await asyncio.to_thread(x.posts, 25) if p["state"] in ("scheduled", "posting")] if what == "plan"
+                else await asyncio.to_thread(x.results, 25, what == "failed"))
+
+        async def pick(i2, pid):
+            p = await asyncio.to_thread(x.post, pid)
+            if not p:
+                return await _send(i2, "見つかりません。")
+            head = "\n".join(x.post_text(p).split("\n")[:-1])      # 本文の短い行のかわりに、全部を出す
+            await _send(i2, head + "\n\n" + (x.one_line(p["text"], 1500) or "（画像だけ）"), title=f"🐦 予約 #{pid}", view=_x_post_view(p))
+        v = _x_buttons([(label, discord.ButtonStyle.secondary, _x_posts(k)) for k, label in
+                        (("plan", "⏳ これから"), ("results", "🧾 出した結果"), ("failed", "⚠️ 失敗だけ")) if k != what])
+        if rows:
+            for item in _x_pick(rows, "操作するものを選ぶ", lambda r: f"#{r['id']} {x.STATE_JA.get(r['state'], '')} {x.one_line(r['text'], 50)}", pick).children:
+                v.add_item(item)
+        await _send(ia, "\n".join(x.post_text(p, 60) for p in rows) or empty, title=title, view=v)
+    return run
+
+
+async def _x_unsure(ia):
+    """押したあと、X に出たか確かめられなかった投稿。オーナーの答えで結果を決める（自動では出し直さない）。"""
     if not await _x_ready(ia):
         return
     x = _x()
-    rows = await asyncio.to_thread(x.posts, 15)
+    rows = await asyncio.to_thread(x.unsure)
     if not rows:
-        return await _send(ia, "予約はありません（「➕ 予約投稿」で追加）。")
-    text = "\n".join(x.post_text(p) for p in rows)
+        return await _send(ia, "出たか分からない投稿はありません。")
+    me = str((await asyncio.to_thread(x.settings)).get("my_handle") or "")
 
-    async def pick(i2, pid):
-        p = await asyncio.to_thread(x.post, pid)
-        if not p:
-            return await _send(i2, "見つかりません。")
-        full = x.one_line(p["text"], 1500) or "（画像だけ）"
-        await _send(i2, x.post_text(p).split("\n")[0] + "\n\n" + full, title=f"🐦 予約 #{pid}", view=_x_post_view(p))
-    await _send(ia, text, title="📋 予約（予約中・失敗・最近の投稿）",
-                view=_x_pick(rows, "操作する予約を選ぶ", lambda r: f"#{r['id']} {x.STATE_JA.get(r['state'], '')} {x.one_line(r['text'], 50)}", pick))
+    async def pick(i2, rid):
+        r = next(r for r in rows if r["id"] == rid)
+        await _send(i2, x.unsure_text(r) + "\n\nX のプロフィールで、この時刻の投稿があるかを見てください。"
+                    + (f"\nhttps://x.com/{me}" if me else ""), title="❓ この投稿は X に出ていましたか？",
+                    view=_x_buttons([("✅ 出ていた", discord.ButtonStyle.success, lambda i3: _x_do(i3, x.resolve, rid, True)),
+                                     ("❌ 出ていない", discord.ButtonStyle.danger, lambda i3: _x_do(i3, x.resolve, rid, False))]))
+    await _send(ia, "\n".join(x.unsure_text(r) for r in rows), title="❓ 出たか分からない投稿",
+                view=_x_pick(rows, "答える投稿を選ぶ", lambda r: f"#{r['post_id']} {x.one_line(r['text'], 60)}", pick))
 
 
 class XRuleModal(discord.ui.Modal, title="DM の返信ルールを追加"):
@@ -3396,18 +3469,30 @@ async def _x_rules(ia):
 
 
 async def _x_handoff(ia):
+    """要対応と、自動では返していない DM の一覧。まとめて「対応ずみ」にできる。"""
     if not await _x_ready(ia):
         return
     x = _x()
-    rows = await asyncio.to_thread(x.handoffs)
+    rows = await asyncio.to_thread(x.open_items)
     if not rows:
-        return await _send(ia, "要対応の DM はありません。")
+        return await _send(ia, "要対応・未対応の DM はありません。")
+    v = discord.ui.View(timeout=600)
+    sel = discord.ui.Select(placeholder="対応ずみにするものを選ぶ（いくつでも）", min_values=1, max_values=len(rows), options=[
+        discord.SelectOption(label=f"{'📮' if r['key'][0] == 'h' else '✉️'} {x.one_line(r['who'] or '名前なし', 24)}"[:100], value=r["key"],
+                             description=x.one_line(r["snippet"], 80) or None) for r in rows])
 
-    async def pick(i2, hid):
-        await _run_op(i2, "xbot_handoff_done", {"ref": hid})
-    await _run_op(ia, "xbot_handoffs", title="📮 要対応の DM（自動では答えないもの。X で返事をしてから「対応済み」に）")
-    await _send(ia, "対応済みにするものを選んでください。",
-                view=_x_pick(rows, "対応済みにする", lambda r: f"#{r['id']} {r['who'] or ''} {x.one_line(r['snippet'], 40)}", pick))
+    async def cb(i2):
+        if not _guard(i2):
+            return await i2.response.send_message(DENIED, ephemeral=True)
+        keys = list(sel.values)
+        await _x_do(i2, x.items_done, keys, view=_x_buttons([
+            ("🤖 自動返信に戻す", discord.ButtonStyle.secondary, lambda i3: _x_do(i3, x.back_to_auto, keys))]))
+    sel.callback = cb
+    v.add_item(sel)
+    sm = await asyncio.to_thread(x.summary)
+    more = sm["handoffs"] + sm["dm_items"] - len(rows)
+    await _send(ia, "\n".join(x.item_text(r) for r in rows)[:3700] + (f"\n…ほか {more}件（対応ずみにすると、続きが出ます）" if more > 0 else ""),
+                title="📮 X で返事をするもの（返したら「対応ずみ」に）", view=v)
 
 
 class XLoginModal(discord.ui.Modal, title="X のログイン情報（Cookie）を貼る"):
@@ -3477,52 +3562,9 @@ async def _x_pin(ia):
     await ia.response.send_modal(XPinModal())
 
 
-async def _x_shot(ia):
-    """常駐に画面の記録を頼み、撮れたら同じメッセージに画像を出す（押した人は待たない・何も送信しない）。"""
-    if not await _x_ready(ia):
-        return
-    x = _x()
-    if not await asyncio.to_thread(x.worker_pid):
-        return await _send(ia, "⚠️ 常駐が止まっています（「🔌」で動かす）。")
-    since = time.time()
-    await asyncio.to_thread(x.request, "snapshot")
-
-    async def step(el):
-        shots = await asyncio.to_thread(x.latest_shots, since)
-        if shots:
-            return ("📸 いまの X の画面です（見るだけ・何も送っていません）。", True,
-                    {"attachments": [discord.File(str(p), filename=p.name) for p in shots]})
-        picked = (await asyncio.to_thread(x.settings)).get("request") != "snapshot"
-        return (("📸 画面を撮っています…" if picked else "📸 常駐が受け取るのを待っています（投稿・DM の確認中なら、そのあと）…")
-                + f"（{_sec(el)}）"), False, {}
-    await _live(ia, "📸 画面を頼みました…", step, limit=300)
-
-
 async def _x_events(ia):
-    await _run_op(ia, "xbot_events", title="🧾 X自動化の最近の記録")
-
-
-def _x_request_live(action: str, title: str, done_kinds: tuple, status_key: str):
-    """常駐に「今すぐ」を頼み、記録を見ながら同じメッセージを書き換える（待たせない）。"""
-    async def run(ia):
-        if not await _x_ready(ia):
-            return
-        x = _x()
-        if not await asyncio.to_thread(x.worker_pid):
-            return await _send(ia, "⚠️ 常駐が止まっています（「🔌」で動かす）。")
-        t0, id0 = time.time(), await asyncio.to_thread(x.last_event_id)
-        await asyncio.to_thread(x.request, action)
-
-        async def step(el):
-            s = await asyncio.to_thread(x.settings)
-            evs = [e for e in await asyncio.to_thread(x.events_after, id0) if e["kind"] in done_kinds + ("check",)]
-            done = float((s.get("status") or {}).get(status_key) or 0) >= t0   # 常駐が終わった時刻を残す（失敗しても）
-            head = (f"✅ {title}が終わりました" if done else (f"⏳ {title}をしています…" if s.get("request") != action
-                                                          else "⏳ 常駐が受け取るのを待っています（投稿の最中なら、そのあと）…") + f"（{_sec(el)}）")
-            body = "\n".join(x.event_line(e) for e in evs[-6:])
-            return head + ("\n" + body if body else ""), done, {}
-        await _live(ia, f"⏳ {title}を頼みました…", step, limit=420)
-    return run
+    if await _x_ready(ia):
+        await _send(ia, await asyncio.to_thread(_x().history_text), title="🧾 X自動化の記録")
 
 
 async def _x_promo(ia):
@@ -3543,26 +3585,17 @@ async def _x_promo(ia):
     add("⛔ クーポンを止める", discord.ButtonStyle.danger, lambda i2: _run_op(i2, "xbot_coupon_stop", {}))
     add("🔗 招待リンクを作る・見る", discord.ButtonStyle.primary, lambda i2: _run_op(i2, "xbot_invite", {}, defer=True))
     await _run_op(ia, "xbot_promo_status", title="🎟 X限定クーポン・招待リンク")
-    await _send(ia, "操作を選んでください。", view=v)
+    note = await asyncio.to_thread(_x().invite_note, ia.client.x_invite_url())
+    await _send(ia, (note + "\n" if note else "") + "操作を選んでください。", view=v)
 
 
 async def _x_learn(ia):
     if not await _x_ready(ia):
         return
-    v = discord.ui.View(timeout=900)
-    for label, action, title, kinds, key in (("📊 いま数字を集める", "collect_stats", "数字集め", ("check",), "stats_checked"),
-                                            ("📈 いま学びをまとめる", "learn", "学びのまとめ", ("insight",), "learn_at")):
-        b = discord.ui.Button(label=label, style=discord.ButtonStyle.secondary)
-        fn = _x_request_live(action, title, kinds, key)
-
-        async def cb(i2, fn=fn):
-            if not _guard(i2):
-                return await i2.response.send_message(DENIED, ephemeral=True)
-            await fn(i2)
-        b.callback = cb
-        v.add_item(b)
     await _run_op(ia, "xbot_insights", title="📈 X：学び・よく見られた投稿")
-    await _send(ia, "-# 数字は6時間ごと、学びは1日1回、自動でも集めます。", view=v)
+    await _send(ia, "-# 数字も学びも、自動でも集めています。",
+                view=_x_buttons([("📊 いま数字を集める", discord.ButtonStyle.secondary, _x_request_live("collect_stats")),
+                                 ("📈 いま学びをまとめる", discord.ButtonStyle.secondary, _x_request_live("learn"))], timeout=900))
 
 
 async def _x_settings(ia):
@@ -3611,11 +3644,11 @@ async def _x_settings(ia):
 TITLES["xbot"] = "🐦 X自動化"
 VIEWS["xbot"] = XAdminView
 ACTIONS.update({"x_pause": _x_toggle("paused"), "x_dry": _x_toggle("dry_run"), "x_dm": _x_toggle("dm_enabled"),
-                "x_checkdm": _x_checkdm, "x_add": _x_add, "x_posts": _x_posts, "x_rules": _x_rules, "x_handoff": _x_handoff,
-                "x_login": _x_login, "x_pin": _x_pin, "x_shot": _x_shot, "x_events": _x_events, "x_power": _x_power,
+                "x_checkdm": _x_request_live("check_dm"), "x_add": _x_add, "x_posts": _x_posts(), "x_unsure": _x_unsure, "x_retry": _x_retry, "x_rules": _x_rules, "x_handoff": _x_handoff,
+                "x_login": _x_login, "x_pin": _x_pin, "x_shot": _x_request_live("snapshot"), "x_events": _x_events, "x_power": _x_power,
                 "x_ai": _x_ai, "x_promo": _x_promo, "x_learn": _x_learn, "x_settings": _x_settings,
-                "x_shadow": _x_request_live("shadow_check", "シャドウバンの確認", ("shadow",), "shadow_at"),
-                "x_mentions": _x_request_live("check_mentions", "リプライの確認", ("mention", "handoff"), "mention_checked")})
+                "x_shadow": _x_request_live("shadow_check"),
+                "x_mentions": _x_request_live("check_mentions")})
 
 
 # ================================================================ 📁 Mac のファイル（中身は files.py・2026-12-07）

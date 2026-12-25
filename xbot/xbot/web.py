@@ -132,15 +132,7 @@ def index():
         PAGE, view="main", tab=tab, s=s, st=st, alive=alive, posts=posts, rules=rules, events=events, recent=recent, handoffs=handoffs,
         today=today, hour=hour, kinds=logic.KINDS, csrf=csrf(), msg=session.pop("flash", ""), fmt=logic.fmt_jst,
         login_open=time.time() < float(s["login_until"] or 0), now_local=time.strftime("%Y-%m-%dT%H:%M", time.localtime(time.time() + 600)),
-        max_len=logic.MAX_POST_LEN, warp_ok=_warp_ok())
-
-
-def _warp_ok():
-    from .browser import warp_ready
-    try:
-        return warp_ready()
-    except Exception:  # noqa: BLE001
-        return False
+        max_len=logic.MAX_POST_LEN, warp_ok=False)
 
 
 @app.get("/img/<name>")

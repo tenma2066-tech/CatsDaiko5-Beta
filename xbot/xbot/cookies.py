@@ -3,8 +3,6 @@ import json
 import re
 import time
 
-X_DOMAINS = (".x.com", "x.com", ".twitter.com", "twitter.com")
-
 
 def parse(raw_json: str, auth_token: str, ct0: str):
     """Cookie-Editor の書き出し（JSON）か、auth_token / ct0 の値から、Playwright 用の Cookie を作る。"""
@@ -21,7 +19,9 @@ def parse(raw_json: str, auth_token: str, ct0: str):
             if not isinstance(c, dict) or not c.get("name"):
                 continue
             dom = str(c.get("domain") or ".x.com")
-            if not any(dom.endswith(d.lstrip(".")) for d in X_DOMAINS) or "twitter.com" in dom:
+            if dom.lstrip(".") != "x.com" and not dom.endswith(".x.com"):
+                continue
+            if c["name"].lower().startswith(("cf_", "__cf")):      # Cloudflare の印は、そのブラウザだけの物。別のブラウザへ持ち回らない
                 continue
             out[c["name"]] = _cookie(c["name"], str(c.get("value", "")), c.get("httpOnly", False))
     auth_token = (auth_token or "").strip().strip('"')

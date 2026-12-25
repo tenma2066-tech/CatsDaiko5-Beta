@@ -1707,20 +1707,24 @@ async def _xbot_power(bot, a):
     if a["on"] == "on":
         pid = await asyncio.to_thread(x.start_worker)
         return f"🟢 Mac で動かしました（番号 {pid}）。止まっても自動で起動し直します。"
-    ok = await asyncio.to_thread(x.stop_worker)
-    return "🔴 止めました（予約投稿・DM返信も止まります）。" if ok else "⚠️ 止めるよう伝えましたが、まだ動いています（投稿の途中かもしれません）。"
+    login = await asyncio.to_thread(x.worker_pid) and await asyncio.to_thread(x.login_busy)
+    if await asyncio.to_thread(x.stop_worker):
+        return "🔴 止めました（予約投稿・DM返信も止まります）。" + ("\nログインの作業の途中でした。次に動かしたら、ログインできているかを確かめてください。" if login else "")
+    return (f"⚠️ 止めるよう伝えましたが、まだ動いています（{'ログインの作業の途中です' if login else '投稿の途中かもしれません'}）。区切りがついたら止まります。"
+            f"{x.STALE_SEC // 60}分返事がないままなら、自動で強く止めます。")
 
 
 @op("xbot_request", "🐦 X自動化：今すぐ確認（DM・ログイン・画面）", "status", "change",
-    args=(Arg("action", "確認", "choice", choices=(("check_dm", "💬 DM"), ("check_login", "🔑 ログイン"), ("snapshot", "📸 画面"),
+    args=(Arg("action", "確認", "choice", choices=(("check_dm", "💬 DM"), ("dm_retry", "🔁 DM を 1 回だけ確かめる"),
+                                                  ("x_retry", "🔁 X を 1 回だけ確かめる"), ("check_login", "🔑 ログイン"), ("snapshot", "📸 画面"),
                                                   ("check_mentions", "💬 リプライ"), ("shadow_check", "🕵️ シャドウバン"),
-                                                  ("collect_stats", "📊 数字"), ("learn", "📈 学び"))),))
+                                                  ("collect_stats", "📊 数字"), ("learn", "📈 学び"), ("check_profile", "🔗 プロフィールの招待"))),))
 async def _xbot_request(bot, a):
     x = _xb()
     if not await asyncio.to_thread(x.worker_pid):
         raise Fail("常駐が止まっています（「🔌 動かす」で起動）。")
     await _xb_run(x.request, a["action"])
-    return "⏳ 頼みました。1〜2分で結果が出ます（失敗・要対応・投稿の結果は通知チャンネルに届きます）。"
+    return "⏳ 頼みました。1〜2分で結果が出ます（結果は「最近の記録」に出ます。止まった・要対応などは X自動化のチャンネルに届きます）。"
 
 
 @op("xbot_posts", "🐦 X自動化：予約の一覧", "status")
@@ -1753,13 +1757,11 @@ async def _xbot_rule_op(bot, a):
     return "✅ " + await _xb_run(_xb().rule_op, int(a["ref"]), a["action"])
 
 
-@op("xbot_handoffs", "🐦 X自動化：要対応の DM", "status")
+@op("xbot_handoffs", "🐦 X自動化：要対応・自動では返していない DM", "status")
 async def _xbot_handoffs(bot, a):
     x = _xb()
-    rows = await asyncio.to_thread(x.handoffs)
-    logic = await asyncio.to_thread(x.load, "logic")
-    return "\n".join(f"`#{h['id']}` {logic.fmt_jst(h['at'])}　{x.one_line(h['who'] or '（名前不明）', 30)}\n　{x.one_line(h['snippet'], 120)}"
-                     for h in rows) or "要対応の DM はありません。"
+    rows = await asyncio.to_thread(x.open_items)
+    return "\n".join((f"`#{r['key'][2:]}` " if r["key"][0] == "h" else "") + x.item_text(r) for r in rows) or "要対応・未対応の DM はありません。"
 
 
 @op("xbot_handoff_done", "🐦 X自動化：要対応を対応済みに", "status", "change",
@@ -1909,7 +1911,7 @@ async def _xbot_promo_status(bot, a):
              if st.get("until") else "—")
     return ("**🎟 X限定クーポン**\n" + (f"コード `{st['code']}`（{'受付中' if st['on'] else '止めています'}・{until}まで）\n"
                                        f"引き換えた人 **{st['claims']}人**・使われた **{st['used']}回**" if st.get("code") else "まだありません")
-            + "\n\n**🔗 X限定の招待リンク**\n" + (f"{url}\nこのリンクで入った人：**{uses if uses is not None else '—'}人**" if url else "まだありません"))
+            + "\n\n**🔗 X限定の招待リンク**\n" + (f"{url}\nX限定リンクから入った人（いま X に出ているリンクが別なら、その分は入りません）：**{uses if uses is not None else '—'}人**" if url else "まだありません"))
 
 
 @op("xbot_invite", "🔗 X限定の招待リンクを作る", "status", "change")
@@ -1924,7 +1926,6 @@ async def _xbot_invite(bot, a):
 @op("xbot_events", "🐦 X自動化：最近の記録", "status")
 async def _xbot_events(bot, a):
     x = _xb()
-    rows = await asyncio.to_thread(x.recent_events, 25)
-    return "\n".join(x.event_line(e) for e in rows) or "記録はありません。"
+    return await asyncio.to_thread(x.history_text)
 
 _harden()   # すべての登録が済んでから（このファイルの最後）

@@ -12,7 +12,7 @@
   `git fetch origin main` → `origin/main` の上に変更を載せる → `git push origin HEAD:main`。ほかのコミットが `main` に入っていることがあるので、作業ブランチをそのまま `main` に push しない。
 - **VPS の反映を確かめる**：`Deploy to VPS`・`CI` が成功したか見る → `/health` が 200（URL は `CLAUDE.md`「デプロイと確認」）。
   終わるのを待つときは、短い `sleep` を何度もつなげず、条件がそろうまで待つループ（`until ...; do sleep 20; done`）にする。
-- **xbot**（別の仕組み）：`docs/XBOT_NOTES.md`・`xbot/deploy/run.txt`。`main` に push すると VPS で実行される。
+- **xbot**（X の自動化）：`docs/XBOT_NOTES.md`。Mac で動く（入れ替えは `tools/xbot_release.sh`）。`main` の `xbot/deploy/run.txt` を変えて push すると VPS で実行されるので、触らない。
 - **画面を確かめる**：Playwright で `app.py` をローカル起動して開く。スマホ幅（390×844）で見る。決済なしなら `PAYMENTS_ENABLED=0`。
   本番の Mac では、本番と別のポート・一時のデータ置き場を使い、本番の env を読み込まないこと（`/tmp/bcsfe*` は本番と共用になる点にも注意）。
 

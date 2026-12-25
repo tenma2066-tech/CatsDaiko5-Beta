@@ -129,8 +129,8 @@ class Events(Base):
     def test_which_events_are_notified(self):
         self.assertTrue(X.worth_notifying({"kind": "handoff", "level": "warn"}))
         self.assertTrue(X.worth_notifying({"kind": "dm", "level": "error"}))
-        self.assertTrue(X.worth_notifying({"kind": "post", "level": "info"}))
         self.assertTrue(X.worth_notifying({"kind": "login", "level": "warn"}))
+        self.assertFalse(X.worth_notifying({"kind": "post", "level": "info"}))     # うまくいった投稿は、1 日 1 回のまとめに入れる（2026-12-25）
         self.assertFalse(X.worth_notifying({"kind": "dm", "level": "info"}))      # DM の細かい記録は知らせない
         self.assertFalse(X.worth_notifying({"kind": "dm", "level": "warn"}))
         self.store.log("info", "post", "#1 を投稿しました")
@@ -225,17 +225,23 @@ class Import(Base):
 
 
 class Tick(Base):
+    """ボットの見張り（bot.xbot_tick）。中身の細かい試験は test_xbot_panel.py。"""
+
     def _bot(self):
-        bot = SimpleNamespace(settings=S.Settings(os.path.join(self.tmp.name, "s.json")), notify=AsyncMock(return_value=True),
-                              refresh_panels=AsyncMock(), alert=AsyncMock(), XBOT_EVERY=0, XBOT_START_GAP=120, XBOT_NOTIFY_MAX=10)
         from discord_free import bot as B
+        self.ch = SimpleNamespace(send=AsyncMock())
+        bot = SimpleNamespace(settings=S.Settings(os.path.join(self.tmp.name, "s.json")), cfg=SimpleNamespace(owners={1}), dm=AsyncMock(return_value=True),
+                              refresh_panels=AsyncMock(), x_invite_keep=AsyncMock(), XBOT_EVERY=0, get_channel=lambda cid: self.ch,
+                              ensure_private=lambda ch, kind: None)
+        bot.settings.set("xbot_channel", 5)
+        bot.settings.set("xbot_digest", self.logic.fmt_jst(time.time())[:5])
         bot.xbot_tick = B.FreeBot.xbot_tick.__get__(bot)
         return bot
 
     def test_not_installed_does_nothing(self):
         bot = self._bot()
         asyncio.run(bot.xbot_tick())
-        bot.notify.assert_not_awaited()
+        self.ch.send.assert_not_awaited()
         bot.refresh_panels.assert_not_awaited()
 
     def test_notifies_new_events_once_and_restarts(self):
@@ -243,23 +249,23 @@ class Tick(Base):
         self.store.log("error", "post", "古い記録")                       # はじめての見張りより前の記録は知らせない
         bot = self._bot()
         bot.settings.set("xbot_on", True)
-        with patch.object(X, "start_worker", return_value=123) as sw, patch.object(X, "worker_pid", return_value=None):
+        with patch.object(X, "start_worker", return_value=123) as sw, patch.object(X, "worker_info", return_value=None):
             asyncio.run(bot.xbot_tick())
             sw.assert_called_once()                                        # 止まっていたら起動
-            bot.notify.assert_not_awaited()
+            self.ch.send.assert_not_awaited()
             bot.refresh_panels.assert_awaited_with({"xbot"})
+            bot.x_invite_keep.assert_awaited_once()
             self.store.log("info", "post", "#5 を投稿しました")
             self.store.log("info", "dm", "DMを確認しました")
             self.store.log("warn", "handoff", "要対応：返金の相談")
             asyncio.run(bot.xbot_tick())
-            text = bot.notify.await_args.args[0]
-            self.assertIn("投稿しました", text)
+            text = self.ch.send.await_args.args[0]
             self.assertIn("要対応", text)
+            self.assertNotIn("投稿しました", text)
             self.assertNotIn("DMを確認しました", text)
             sw.assert_called_once()                                        # 2分たつまで起動し直さない
-            bot.notify.reset_mock()
             asyncio.run(bot.xbot_tick())
-            bot.notify.assert_not_awaited()                                # 同じ記録は2回知らせない
+            self.ch.send.assert_awaited_once()                             # 同じ記録は2回知らせない
 
 
 class Ops(Base):
@@ -288,7 +294,8 @@ class Ops(Base):
         self.assertEqual(len(ids), len(set(ids)))
         self.assertEqual({i.split(":")[-1] for i in ids}, {"pause", "dry", "dm", "checkdm", "add", "posts", "rules", "handoff",
                                                            "login", "pin", "shot", "events", "power", "ai",
-                                                           "promo", "learn", "shadow", "settings", "mentions"})   # 2026-12-07 に5つ追加
+                                                           "promo", "learn", "shadow", "settings", "mentions",       # 2026-12-07 に5つ追加
+                                                           "unsure", "retry"})                                       # 2026-12-25
         self.assertTrue(all(admin.ACTIONS.get("x_" + i.split(":")[-1]) for i in ids))   # どのボタンにも処理がある
         self.assertIn("まだ Mac に移していません", admin.section_text("xbot", SimpleNamespace(settings=S.Settings(os.path.join(self.tmp.name, "s.json")))))
 
@@ -361,7 +368,7 @@ class AIWrite(Base):
 class AIWorker(Base):
     def setUp(self):
         super().setUp()
-        self.w = X.load("worker")
+        self.w = X.load("posting")
         self.ai = X.load("ai")
         self.init()
         self.env2 = patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test"})
@@ -396,37 +403,50 @@ class AIWorker(Base):
         with patch.dict(os.environ, {"ANTHROPIC_API_KEY": ""}):
             self.assertIsNone(self.w.ai_tick(self.store.get_all()))
 
-    def _handle(self, res, rule_kind="always", reply="よろしくお願いします"):
-        X.add_rule({"always": "すべて", "keyword": "キーワード"}[rule_kind], "r", "料金", reply)
+    def _handle(self, res):
+        """会話を 1 つ、本物の決まり（dm._handle）に通す。画面と AI だけ、にせ物。"""
+        dm = X.load("dm")
+        X.add_rule("すべて", "r", "", "よろしくお願いします")
         self.store.put("ai_reply", True)
-        b = SimpleNamespace(dm_peer=lambda: "たろう", dm_reply=unittest.mock.MagicMock())
-        counts = {"replied": 0, "limited": False}
-        s = self.store.get_all()
-        with patch.object(self.ai, "write_reply", side_effect=res if isinstance(res, Exception) else None,
-                          return_value=None if isinstance(res, Exception) else (res, 0.01)), \
-                patch.object(self.w.time, "sleep"):
-            self.w._handle(b, s, self.w.rules(), "conv1", ("料金を教えて", False, True), False, counts)
+        self.store.put("dry_run", False)
+        self.store.put("dm_enabled", True)
+
+        def send(text, last_key, dry, before_send=None):
+            self.assertTrue(before_send())                                # 送る直前に、返す権利を台帳に書く
+            return "mine-1"
+        b = SimpleNamespace(send=unittest.mock.MagicMock(side_effect=send))
+        now = time.time()
+        msg = {"key": f"m{now}", "kind": "text", "mine": False, "text": "料金を教えて",
+               "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 60))}
+        counts = {k: 0 for k in ("replied", "handoff", "items", "again", "skip")}
+        kw = {"side_effect": res} if isinstance(res, Exception) else {"return_value": (res, 0.01)}
+        with patch.object(self.ai, "write_reply", **kw), patch.object(X.load("control").stop, "wait"):
+            dm._handle(b, self.store.get_all(), dm.rules(), "conv1", {"msgs": [msg], "who": "たろう", "start": True, "first_mine": False}, counts,
+                       look=False, manual=False, fresh_since=now - 3600)
         return b, counts
 
     def test_handle_ai_reply(self):
         b, counts = self._handle({"action": "reply", "text": "たろうさん、ありがとうございます！", "reason": ""})
-        self.assertEqual(b.dm_reply.call_args.args[0], "たろうさん、ありがとうございます！")
+        self.assertTrue(b.send.call_args.args[0].startswith("たろうさん、ありがとうございます！"))
+        self.assertIn("自動返信です", b.send.call_args.args[0])             # はじめの 1 通には、自動だと書く
         self.assertEqual(counts["replied"], 1)
-        self.assertIn("🤖 AI が", X.recent_events(3)[-1]["msg"])
+        self.assertNotIn("たろう", X.recent_events(3)[-1]["msg"])         # 記録に、相手の名前は書かない
 
-    def test_handle_ai_failure_falls_back_to_rule(self):
+    def test_handle_ai_failure_goes_to_a_person(self):
         b, _ = self._handle(self.ai.AIError("つながりませんでした"))
-        self.assertEqual(b.dm_reply.call_args.args[0], "よろしくお願いします")      # ルールの文で返す
+        b.send.assert_not_called()                                         # 決まった文は送らない（2026-12-25。前はルールの文で返していた）
+        self.assertEqual(len(X.handoffs()), 1)
 
     def test_handle_ai_handoff_and_skip(self):
         b, _ = self._handle({"action": "handoff", "text": "", "reason": "返金の相談"})
-        b.dm_reply.assert_not_called()
+        b.send.assert_not_called()
         self.assertEqual(len(X.handoffs()), 1)
         with self.store.db() as d:
-            d.execute("DELETE FROM replied")
-            d.execute("DELETE FROM rules")
+            for t in ("replied", "rules", "dm_convs"):
+                d.execute(f"DELETE FROM {t}")
         b, _ = self._handle({"action": "skip", "text": "", "reason": "スパム"})
-        b.dm_reply.assert_not_called()
+        b.send.assert_not_called()
+        self.assertTrue(any(r["key"][0] == "i" for r in X.open_items()))   # 返さなかったものも、一覧に残る
 
 
 class AISettings(Base):
@@ -449,7 +469,7 @@ class AISettings(Base):
 
         class P:
             pid = 1
-        with patch.object(X, "worker_pid", return_value=None), patch.object(X, "LOG_FILE", Path(self.tmp.name) / "l.log"), \
+        with patch.object(X, "worker_pid", return_value=None), patch.object(X, "_child", None), patch.object(X, "LOG_FILE", Path(self.tmp.name) / "l.log"), \
                 patch.dict(os.environ, {"ANTHROPIC_API_KEY": "sk-test", "SECRET_OTHER": "no"}), \
                 patch.object(X.subprocess, "Popen", side_effect=lambda *a, **kw: captured.update(kw) or P()):
             X.start_worker()

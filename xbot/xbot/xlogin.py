@@ -1,218 +1,62 @@
-"""X へのログインを、管理サイトから入力した内容でサーバー側のブラウザが行う。
-パスワードなどはメモリ上で使うだけで、ファイル・データベースには保存しない。
-常駐プロセス（worker）の中で動き、管理サイトとは 127.0.0.1 の小さな窓口でやり取りする。"""
+"""X のログイン情報（Cookie）の取り込みと、チャットの暗証番号の入力。
+値はメモリ上で使うだけで、ファイル・データベース・ログには残さない。
+常駐プロセス（worker）の中で動き、お店のボットとは 127.0.0.1 の小さな窓口（合言葉つき）でやり取りする。"""
 import base64
+import hmac
 import json
 import os
-import queue
+import re
 import secrets
-import shutil
-import subprocess
+import sqlite3
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import store
+from . import control, health, store
 
 PORT = int(os.environ.get("XBOT_LOGIN_PORT", "8091"))
 TOKEN_FILE = os.path.join(store.DATA_DIR, ".login_token")
-LOGIN_URL = "https://x.com/i/flow/login"
-IDLE_LIMIT = 10 * 60          # 10分なにもしなければ閉じる
-DISPLAY = ":98"
+TURN_WAIT = 6 * 60      # いま動いている仕事が、区切りまで進んでブラウザを空けるのを待つ長さ
+SETTLE = 4              # 入ったあと、すぐに切られないかを見るまでの間
+PIN_WAIT = 20           # 番号を入れたあと、画面が消えるのを待つ長さ
+JOB_LIMIT = TURN_WAIT + 10 * 60      # 始めてからこれをこえたら、固まったとみる
+FINISH_WAIT = 60        # 常駐を止めるとき、作業が終わるのを待つ長さ
+CUT_LEFT = 20           # そのうち、固まったブラウザを止めて後始末をさせるために残す長さ
 
 
 def token():
     os.makedirs(store.DATA_DIR, exist_ok=True)
-    if not os.path.exists(TOKEN_FILE):
-        with open(TOKEN_FILE, "w") as f:
+    try:
+        fd = os.open(TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        pass
+    else:
+        with os.fdopen(fd, "w") as f:
             f.write(secrets.token_hex(24))
-        os.chmod(TOKEN_FILE, 0o600)
-    return open(TOKEN_FILE).read().strip()
+    with open(TOKEN_FILE) as f:
+        return f.read().strip()
 
 
-class Session:
-    """ブラウザを専用のスレッドで持ち、管理サイトからの入力を1つずつ処理する。"""
-
-    def __init__(self):
-        self.q = queue.Queue()
-        self.result = {}
-        self.done = threading.Event()
-        self.last = time.time()
-        self.thread = threading.Thread(target=self._run, daemon=True)
-        self.alive = True
-        self.thread.start()
-
-    # ---- 管理サイトから呼ばれる（別スレッド）
-    def call(self, op, value=None, timeout=60):
-        ev = threading.Event()
-        box = {}
-        self.q.put((op, value, ev, box))
-        if not ev.wait(timeout):
-            return {"state": "busy", "label": "処理に時間がかかっています。少し待ってから「画面を更新」を押してください。"}
-        return box.get("res") or {}
-
-    # ---- ブラウザのスレッド
-    def _run(self):
-        from .browser import Browser, SEL
-        xvfb = None
-        b = None
-        try:
-            display = None
-            if shutil.which("Xvfb"):     # 画面ありのブラウザの方が、ログイン時に止められにくい
-                xvfb = subprocess.Popen(["Xvfb", DISPLAY, "-screen", "0", "1100x900x24", "-nolisten", "tcp"],
-                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                time.sleep(1.5)
-                display = DISPLAY
-            b = Browser(headless=display is None, display=display).__enter__()
-            b.page.set_viewport_size({"width": 1100, "height": 900})
-            b.page.goto(LOGIN_URL, wait_until="domcontentloaded")
-            time.sleep(4)
-            while self.alive:
-                try:
-                    op, value, ev, box = self.q.get(timeout=5)
-                except queue.Empty:
-                    if time.time() - self.last > IDLE_LIMIT:
-                        store.log("info", "login", "10分操作がなかったので、ログインの画面を閉じました")
-                        break
-                    continue
-                self.last = time.time()
-                try:
-                    if op == "input":
-                        self._type(b, value)
-                    elif op == "cancel":
-                        box["res"] = {"state": "closed"}
-                        ev.set()
-                        break
-                    res = self._state(b, SEL)
-                except Exception as e:  # noqa: BLE001
-                    res = {"state": "error", "label": f"エラー：{str(e)[:200]}", "shot": self._shot(b)}
-                box["res"] = res
-                ev.set()
-                if res.get("state") == "done":
-                    store.update_status(logged_in=True, login_checked=time.time())
-                    store.log("info", "login", "Xにログインしました（ログイン状態を保存しました）")
-                    time.sleep(3)   # ログイン状態をプロフィールに書き込む時間
-                    break
-        except Exception as e:  # noqa: BLE001
-            store.log("error", "login", f"ログインの画面を開けませんでした: {e}")
-            self.result = {"state": "error", "label": f"ブラウザを起動できませんでした：{e}"}
-        finally:
-            self.alive = False
-            # 残っている依頼には「閉じた」と返す
-            while not self.q.empty():
-                try:
-                    _, _, ev, box = self.q.get_nowait()
-                    box["res"] = {"state": "closed"}
-                    ev.set()
-                except queue.Empty:
-                    break
-            if b:
-                try:
-                    b.__exit__(None, None, None)
-                except Exception:
-                    pass
-            if xvfb:
-                xvfb.terminate()
-            self.done.set()
-
-    @staticmethod
-    def _shot(b):
-        try:
-            return "data:image/jpeg;base64," + base64.b64encode(b.page.screenshot(type="jpeg", quality=60)).decode()
-        except Exception:
-            return ""
-
-    def _visible(self, b, sel):
-        el = b.page.query_selector(sel)
-        try:
-            return el if el and el.is_visible() else None
-        except Exception:
-            return None
-
-    def _field(self, b, allow_filled=False):
-        """いま入力を求められている欄と、その種類（まだ空の欄を、確認コード→ユーザー名→パスワードの順に探す）。"""
-        for sel, kind in (('input[data-testid="ocfEnterTextTextInput"]', "text"),
-                          ('input[name="username_or_email"]', "username"), ('input[autocomplete~="username"]', "username"),
-                          ('input[name="text"]', "username"),
-                          ('input[name="password"], input[type="password"]', "password"),
-                          ('input[inputmode="numeric"]', "text")):
-            for el in b.page.query_selector_all(sel):
-                try:
-                    usable = el.evaluate("e => !e.closest('[inert]') && !e.closest('[aria-hidden=\"true\"]')")
-                    if usable and el.is_visible() and el.is_enabled() and (allow_filled or not (el.input_value() or "")):
-                        return el, kind
-                except Exception:
-                    continue
-        return None, None
-
-    def _state(self, b, SEL):
-        p = b.page
-        time.sleep(1)
-        if self._visible(b, SEL["logged_in"]) or "/home" in p.url:
-            return {"state": "done", "label": "ログインできました。", "shot": self._shot(b)}
-        el, kind = self._field(b)
-        heading = ""
-        for sel in ('h1', '[role="heading"]'):
-            h = self._visible(b, sel)
-            if h:
-                heading = (h.inner_text() or "").strip()[:80]
-                break
-        alert = ""
-        try:
-            box = p.query_selector('[role="dialog"]') or p.query_selector("body")
-            for line in (box.inner_text() or "").splitlines():
-                line = line.strip()
-                if line and any(k in line for k in ("見つかりません", "正しくありません", "間違", "エラー", "できません", "もう一度", "無効", "制限",
-                                                     "incorrect", "wrong", "not find", "try again")):
-                    alert = line[:140]
-                    break
-        except Exception:
-            pass
-        if not el and alert:          # 間違いがあった → 同じ欄にもう一度入れてもらう
-            el, kind = self._field(b, allow_filled=True)
-        if alert:
-            heading = alert
-        if not el:
-            return {"state": "wait", "label": heading or "画面を読み込み中です。少し待ってから「画面を更新」を押してください。", "shot": self._shot(b)}
-        labels = {"password": "パスワード", "username": "電話番号・メールアドレス・ユーザー名", "text": heading or "求められている内容（確認コードなど）"}
-        return {"state": "ask", "kind": kind, "label": labels[kind], "heading": heading, "shot": self._shot(b)}
-
-    def _type(self, b, value):
-        el, kind = self._field(b)
-        if not el:
-            el, kind = self._field(b, allow_filled=True)   # 間違いを直して入れ直すとき
-        if not el:
-            return
-        el.click()
-        el.fill("")
-        b.page.keyboard.type(str(value or ""), delay=60)
-        time.sleep(0.6)
-        nxt, _ = self._field(b)
-        if kind == "username" and nxt is not None:
-            return          # 同じ画面にパスワード欄がある → パスワードを入れてから送る
-        self._submit(b)
-        time.sleep(4)
-
-    def _submit(self, b):
-        """「次へ」「続ける」「ログイン」を押す（なければ Enter）。"""
-        p = b.page
-        for name in ("ログイン", "次へ", "続ける", "Log in", "Next", "Continue"):
-            for btn in p.query_selector_all('button, [role="button"]'):
-                try:
-                    if (btn.is_visible() and btn.is_enabled() and (btn.inner_text() or "").strip() == name
-                            and btn.evaluate("e => !e.closest('[inert]')")):
-                        btn.click()
-                        return
-                except Exception:
-                    continue
-        p.keyboard.press("Enter")
+def _shot(b) -> str:
+    try:
+        return "data:image/jpeg;base64," + base64.b64encode(b.page.screenshot(type="jpeg", quality=60)).decode()
+    except Exception:  # noqa: BLE001
+        return ""
 
 
-STEPS = ["受け付けました", "サーバーのブラウザを起動しています", "x.com を開いて、ログインできているか確認しています", "結果"]
+def _why(e) -> str:
+    """失敗のわけを、人に見せる文に。貼られた値が混ざらないよう、知らない例外は種類の名前だけにする。"""
+    from .browser import AccountLocked, Blocked, BrowserMissing, LayoutChanged, NotLoggedIn
+    if isinstance(e, (AccountLocked, Blocked, BrowserMissing, LayoutChanged, NotLoggedIn)):
+        return str(e)
+    if type(e) is RuntimeError:
+        return str(e)[:200]
+    return f"思わぬ失敗（{type(e).__name__}）"
 
 
-class Importer:
-    """Cookie の取り込みを裏で行い、いまどの段階かを返す。"""
+class Job:
+    """裏で 1 つずつ進め、いまどの段階かを返す。動いている間は、ほかの仕事に順番をゆずってもらう。"""
+    STEPS = []
 
     def __init__(self):
         self.lock = threading.Lock()
@@ -225,12 +69,21 @@ class Importer:
         with self.lock:
             self.st.update(kw)
 
-    def start(self, cookies):
-        if self.running():
-            return dict(self.st)
-        self.st = {"state": "running", "step": 1, "label": STEPS[0], "started": time.time()}
-        threading.Thread(target=self._run, args=(cookies,), daemon=True).start()
-        return dict(self.st)
+    def _step(self, n):
+        self._set(step=n, label=self.STEPS[n - 1])
+
+    def _end(self, ok, label, shot=""):
+        self._set(state="done" if ok else "failed", step=len(self.STEPS), label=label, shot=shot)
+
+    def start(self, value):
+        with self.lock:
+            if self.st.get("state") == "running":
+                return dict(self.st)
+            self.st = {"state": "running", "step": 1, "label": self.STEPS[0], "started": time.time(), "steps": self.STEPS}
+            st = dict(self.st)
+        control.login_wanted.set()
+        threading.Thread(target=self._go, args=(value,), daemon=True).start()
+        return st
 
     def status(self):
         with self.lock:
@@ -239,157 +92,226 @@ class Importer:
             st["elapsed"] = int(time.time() - st["started"])
         return st
 
-    def _run(self, cookies):
-        from .browser import Browser
+    def _go(self, value):
+        self._mark(time.time())
         try:
-            if MANAGER.active_session():      # 前の「自動入力ログイン」のブラウザが残っていたら閉じる
-                MANAGER.handle("cancel", None)
-            self._set(step=2, label=STEPS[1])
-            with Browser() as b:
+            self._turn()
+            self._work(value)
+        except Exception as e:  # noqa: BLE001
+            store.log("error", "login", f"{self.NAME}：うまくいきませんでした（{_why(e)}）")
+            self._end(False, f"うまくいきませんでした：{_why(e)}")
+        finally:
+            control.login_wanted.clear()
+            self._mark(0)
+
+    @staticmethod
+    def _mark(at):
+        """お店のボットに、作業中と知らせる（始めた時刻。0＝していない）。作業中は、版の入れ替えを待ってもらう。"""
+        for _ in range(3):
+            try:
+                return store.update_status(login_busy=at)
+            except sqlite3.Error:       # 台帳がふさがっていた：もう一度
+                pass
+
+    def _turn(self):
+        """いまの仕事が終わるのを待つ（失敗にはしない）。"""
+        from .browser import PROFILE_LOCK
+        end = time.time() + TURN_WAIT
+        while True:
+            if control.stop.is_set():
+                raise RuntimeError("X 自動化を入れ直しているところです。1〜2分待ってから、もう一度お願いします")
+            if not PROFILE_LOCK.locked():
+                return
+            if time.time() > end:
+                raise RuntimeError("いまの仕事が長引いています。数分待ってから、もう一度お願いします")
+            self._set(label="いま動いている仕事が終わるのを待っています")
+            time.sleep(1)
+
+    def _work(self, value):
+        raise NotImplementedError
+
+
+class Importer(Job):
+    """Cookie の取り込み。だめだったら、前のログインに戻す。"""
+    NAME = "ログイン情報の取り込み"
+    STEPS = ["受け付けました", "ブラウザを起動しています", "x.com を開いて、ログインできているか確認しています", "結果"]
+
+    def _work(self, cookies):
+        from .browser import AccountLocked, Browser, LayoutChanged, NotLoggedIn
+        self._step(2)
+        with Browser() as b:
+            old = b.ctx.cookies()
+            err, first, back, new = None, False, True, []
+            try:
                 b.ctx.clear_cookies()
                 b.ctx.add_cookies(cookies)
                 cookies = None
-                self._set(step=3, label=STEPS[2])
-                ok = b.logged_in()
-                time.sleep(4)
-                ok2 = b.logged_in()          # 少し待ってもう一度（すぐに切られていないか）
-                names = sorted({c["name"] for c in b.ctx.cookies("https://x.com")})
-                shot = Session._shot(b)
-                exit_ = b.exit_info()
-                engine = "iPhone（WebKit）" if getattr(b, "engine_used", "") == "iphone" else "パソコン（Chromium）"
-            store.log("info", "login", f"取り込み後の確認：1回目={'OK' if ok else 'NG'} 2回目={'OK' if ok2 else 'NG'} "
-                      f"auth_token={'あり' if 'auth_token' in names else 'なし'} kdt={'あり' if 'kdt' in names else 'なし'} 残っている項目={len(names)}件 "
-                      f"ブラウザ={engine} {exit_}")
-            if ok and not ok2:
-                self._set(state="failed", step=4, shot=shot,
-                          label="一度はログインできましたが、すぐに X 側でログインが切られました。Cookie-Editor の「Export → JSON」で全部まとめてコピーして（A の欄）貼り直してください。")
-                return
-            ok = ok and ok2
-            store.update_status(logged_in=ok, login_checked=time.time())
-            store.log("info" if ok else "warn", "login", "ログイン情報を取り込みました：" + ("Xにログインできています" if ok else "ログインできていません"))
-            self._set(state="done" if ok else "failed", step=4, shot=shot,
-                      label="ログインできました。予約投稿・DM返信が使えます。" if ok else
-                      "ログインできませんでした。値が古いか、コピーが途中で切れている可能性があります。Orion で x.com を開き直してから、もう一度コピーして貼ってください。")
-        except Exception as e:  # noqa: BLE001
-            store.log("error", "login", f"ログイン情報を取り込めませんでした: {e}")
-            self._set(state="failed", step=4, label=f"うまくいきませんでした：{str(e)[:200]}")
+                self._step(3)
+                b.require_login()
+                first = True
+                time.sleep(SETTLE)
+                b.require_login()       # 少し待ってもう一度（すぐに切られていないか）
+                new = b.ctx.cookies()
+            except Exception as e:  # noqa: BLE001
+                err, back = e, self._put_back(b, old)      # 何よりも先に戻す
+            shot = _shot(b)
+        for _ in range(2):              # ブラウザが落ちていた：プロフィールを開き直して戻す
+            if back:
+                break
+            try:
+                with Browser() as b:
+                    back = self._put_back(b, old)
+            except Exception:  # noqa: BLE001
+                pass
+        who = [next((c["value"] for c in jar if c["name"] == "twid"), "") for jar in (old, new)]
+        if err is None:
+            store.update_status(logged_in=True, login_checked=time.time())
+            health.ok("x")
+            if who[0] and who[1] and who[0] != who[1]:      # 別のアカウントになった：前のユーザー名を使わない
+                store.put("my_handle", "")
+            store.log("info", "login", "ログイン情報を取り込みました：X にログインできています")
+            self._end(True, "ログインできました。予約投稿の続きから動きます。", shot)
+            return
+        if back:
+            store.log("warn", "login", f"ログイン情報を取り込めませんでした（{_why(err)}）。前のログインに戻しました")
+        else:
+            store.log("error", "login", f"ログイン情報を取り込めず（{_why(err)}）、前のログインにも戻せませんでした。「🔑 ログイン」から、もう一度入れてください")
+        out = isinstance(err, NotLoggedIn) and not isinstance(err, LayoutChanged)
+        if out and first:
+            label = "一度はログインできましたが、すぐに X 側でログインが切られました。Cookie-Editor の「Export → JSON」で全部まとめてコピーして、貼り直してください。"
+        elif out:
+            label = "この値ではログインできませんでした。値が古いか、コピーが途中で切れている可能性があります。x.com を開き直してから、もう一度コピーして貼ってください。"
+        elif isinstance(err, AccountLocked):
+            label = _why(err)
+        else:
+            label = f"貼った値が正しいかを確かめられませんでした：{_why(err)}。値のせいとは限りません。30分ほど待ってから、もう一度お願いします。"
+        self._end(False, label + ("（前のログインは、そのまま残しています）" if back else
+                                  "（前のログインに戻せませんでした。いまはログインが切れているかもしれません。もう一度入れてください）"), shot)
 
-
-PIN_STEPS = ["受け付けました", "サーバーのブラウザでチャットを開いています", "暗証番号を入力しています", "結果"]
-
-
-class PinJob(Importer):
-    """チャットの暗証番号を入れる（番号は保存しない）。"""
-
-    def start(self, pin):
-        if self.running():
-            return dict(self.st)
-        self.st = {"state": "running", "step": 1, "label": PIN_STEPS[0], "started": time.time(), "steps": PIN_STEPS}
-        threading.Thread(target=self._run_pin, args=(str(pin or ""),), daemon=True).start()
-        return dict(self.st)
-
-    def _run_pin(self, pin):
-        from .browser import CHAT, DMBrowser, chat_pin_visible
+    @staticmethod
+    def _put_back(b, old) -> bool:
+        """前の Cookie に戻す。戻ったことを確かめられたら True。"""
+        def key(jar):
+            return sorted(c["value"] for c in jar if c["name"] == "auth_token")
         try:
-            self._set(step=2, label=PIN_STEPS[1])
-            with DMBrowser() as b:
-                p = b.page
-                b.goto(CHAT)
-                for _ in range(30):
-                    if chat_pin_visible(p):
-                        break
-                    time.sleep(1)
-                if not chat_pin_visible(p):
-                    shot = Session._shot(b)
-                    self._set(state="done", step=4, shot=shot, label="暗証番号の画面は出ませんでした（すでに入力済みか、不要です）。")
-                    store.update_status(chat_unlocked=True)
-                    return
-                self._set(step=3, label=PIN_STEPS[2])
-                boxes = [e for e in p.query_selector_all('[data-testid="pin-code-input-container"] input') if e.is_visible()]
-                if boxes:
-                    boxes[0].click()
-                p.keyboard.type(pin, delay=150)
-                pin = None
-                for _ in range(20):
-                    time.sleep(1)
-                    if not chat_pin_visible(p):
-                        break
-                time.sleep(4)
-                ok = not chat_pin_visible(p)
-                shot = Session._shot(b)
-            store.update_status(chat_unlocked=ok)
-            store.log("info" if ok else "warn", "dm", "チャットの暗証番号：" + ("通りました（このサーバーで DM を読めるようになりました）" if ok else "通りませんでした"))
-            self._set(state="done" if ok else "failed", step=4, shot=shot,
-                      label="通りました。これで DM を読めるようになりました。" if ok else
-                      "通りませんでした。番号が違う可能性があります。X アプリの「設定 → チャット」で暗証番号を確認してください（何度も間違えるとロックされることがあります）。")
-        except Exception as e:  # noqa: BLE001
-            store.log("error", "dm", f"チャットの暗証番号を入れられませんでした: {e}")
-            self._set(state="failed", step=4, label=f"うまくいきませんでした：{str(e)[:200]}")
+            b.ctx.clear_cookies()
+            if old:
+                b.ctx.add_cookies(old)
+            return key(b.ctx.cookies()) == key(old)
+        except Exception:  # noqa: BLE001  ブラウザが落ちている
+            return False
+
+
+class PinJob(Job):
+    """チャットの暗証番号を入れる。間違いは 1 回で止める（何度も間違えると X 側でロックされるため）。"""
+    NAME = "チャットの暗証番号"
+    STEPS = ["受け付けました", "チャットを開いています", "暗証番号を入力しています", "結果"]
+
+    def _work(self, pin):
+        from .dmpage import PIN, DMPage, chat_pin_visible
+        pin = str(pin or "").strip()
+        if not re.fullmatch(r"[0-9]{4,8}", pin):
+            self._end(False, "暗証番号は、数字だけで入れてください。")
+            return
+        self._step(2)
+        with DMPage() as b:
+            if b.open_inbox() != "pin":      # 断られた・ログイン切れ・読めない は、ここで例外になる
+                self._passed("暗証番号は、もう入っています。DM を読めます。")
+                return
+            self._step(3)
+            boxes = [e for e in b.page.query_selector_all(PIN + " input") if e.is_visible()]
+            if boxes:
+                boxes[0].click()
+            b.page.keyboard.type(pin, delay=150)
+            pin = None
+            end = time.time() + PIN_WAIT
+            while chat_pin_visible(b.page) and time.time() < end:
+                time.sleep(1)
+            if chat_pin_visible(b.page):
+                store.update_status(chat_unlocked=False)
+                store.log("warn", "dm", "チャットの暗証番号：通りませんでした")
+                self._end(False, "通りませんでした。番号が違う可能性があります。X アプリの「設定 → チャット」で確かめてから、もう一度入れてください"
+                          "（何度も間違えると、X 側でロックされることがあります）。", _shot(b))
+                return
+            time.sleep(SETTLE)
+            if b.open_inbox() == "pin":      # 開き直しても残っているか（次の確認でまた聞かれないか）
+                store.update_status(chat_unlocked=False)
+                store.log("warn", "dm", "チャットの暗証番号：通りましたが、開き直すとまた聞かれました")
+                self._end(False, "番号は通りましたが、開き直すとまた聞かれました。少し待ってから、もう一度入れてください。", _shot(b))
+                return
+        self._passed("通りました。これで DM を読めるようになりました。")
+
+    def _passed(self, label):
+        store.update_status(chat_unlocked=True)
+        health.reopen("dm")
+        store.log("info", "dm", "チャットの暗証番号：通っています（DM を読めます）")
+        self._end(True, label)
 
 
 IMPORTER = Importer()
 PINJOB = PinJob()
+STEPS, PIN_STEPS = Importer.STEPS, PinJob.STEPS
 
 
 class Manager:
     def __init__(self):
-        self.s = None
         self.lock = threading.Lock()
 
-    def active_session(self):
-        return bool(self.s and self.s.alive)
-
     def active(self):
-        return self.active_session() or IMPORTER.running() or PINJOB.running()
+        return IMPORTER.running() or PINJOB.running()
+
+    def stuck(self) -> float:
+        """固まったとみえる作業を始めた時刻（無ければ 0）。"""
+        return next((t for j in (IMPORTER, PINJOB) if j.running() and time.time() - (t := float(j.st.get("started") or 0)) > JOB_LIMIT), 0.0)
+
+    def finish(self):
+        """常駐を止める前に、作業が終わるのを待つ（途中で消えると、前のログインを失う）。長引くときは、ブラウザだけを止めて後始末をさせる。"""
+        from . import browser
+        end, cut = time.time() + FINISH_WAIT, False
+        while self.active() and time.time() < end:
+            if not cut and (self.stuck() or time.time() >= end - CUT_LEFT):
+                cut = True
+                browser.kill_running()
+            time.sleep(0.2)
 
     def handle(self, op, value):
-        if op == "cookies":
-            return IMPORTER.start(value or [])
         if op == "cookie_status":
             return IMPORTER.status()
-        if op == "pin":
-            return PINJOB.start(value)
         if op == "pin_status":
             return PINJOB.status()
+        job, other = (IMPORTER, PINJOB) if op == "cookies" else (PINJOB, IMPORTER)
         with self.lock:
-            if op == "start":
-                if not self.active_session():
-                    self.s = Session()
-                return self.s.call("state", timeout=90)
-            if not self.active_session():
-                return {"state": "closed", "label": "ログインの画面は閉じています。"}
-            res = self.s.call(op, value, timeout=90)
-            if op == "cancel":
-                self.s.done.wait(30)
-            return res
+            if other.running():
+                return {"state": "failed", "label": f"「{other.NAME}」が終わるまで待ってから、もう一度お願いします。"}
+            return job.start(value)
 
 
 MANAGER = Manager()
+OPS = ("cookies", "cookie_status", "pin", "pin_status")
 
 
 class Handler(BaseHTTPRequestHandler):
+    timeout = 30
+
     def log_message(self, *a):   # 入力内容をログに出さない
         pass
 
     def do_POST(self):
-        if self.headers.get("X-Token") != token():
-            self.send_response(403)
-            self.end_headers()
-            return
-        n = int(self.headers.get("Content-Length") or 0)
+        if not hmac.compare_digest(str(self.headers.get("X-Token") or "").encode(), token().encode()):
+            return self._reply(403)
         try:
-            body = json.loads(self.rfile.read(n) or b"{}")
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
         except ValueError:
             body = {}
-        op = body.get("op")
-        if op not in ("cancel", "cookies", "cookie_status", "pin", "pin_status"):   # 自動入力ログインは使わない（X に止められるため）
-            self.send_response(400)
-            self.end_headers()
-            return
+        op = body.get("op") if isinstance(body, dict) else None
+        if op not in OPS:
+            return self._reply(400)
         res = MANAGER.handle(op, body.get("value"))
         body = None   # 入力内容をすぐ手放す
-        data = json.dumps(res).encode()
-        self.send_response(200)
+        return self._reply(200, json.dumps(res).encode())
+
+    def _reply(self, code, data=b""):
+        self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -404,7 +326,7 @@ def serve():
 
 
 def call(op, value=None):
-    """管理サイト側から使う。"""
+    """お店のボット側から使う。"""
     import urllib.request
     req = urllib.request.Request(f"http://127.0.0.1:{PORT}/", data=json.dumps({"op": op, "value": value}).encode(),
                                  headers={"X-Token": token(), "Content-Type": "application/json"}, method="POST")
