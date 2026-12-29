@@ -1,32 +1,38 @@
-# 自宅Mac（Discord のお店）が壊れたときの復元用。VPS のバックアップを、新しい Mac の公開鍵で包み直して成果物にする。
-# 手で起動するだけ（自動では動かない）。使い方は discord-free ブランチの tools/mac_restore_github.py。
-name: Mac restore (rewrap backup)
+# 自宅 Mac が丸ごと壊れたときの復元用。控えを開く鍵を、新しい Mac の公開鍵で包んで成果物にする（控えは、別の非公開リポジトリから新しい Mac が自分で取る）。
+# 手で起動するだけ（自動では動かない）。使うのは、Sala のリポジトリの scripts/restore-key.mjs（公開鍵づくり・起動・受け取りまで、これがする）。
+name: Mac restore (wrap key)
+run-name: Mac restore ${{ inputs.tag }}
 on:
   workflow_dispatch:
     inputs:
       pubkey:
         description: "新しい Mac の公開鍵（PEM を base64 にしたもの。公開鍵なので見えても問題ない）"
         required: true
+      tag:
+        description: "どの頼みかの目印（道具が付ける。空でよい）"
+        required: false
+        default: ""
 permissions:
   contents: read
 jobs:
-  rewrap:
+  wrap:
+    if: github.actor == github.repository_owner      # 鍵を渡す相手は、持ち主だけ
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - run: pip install -q cryptography
-      - name: Rewrap
+      - name: Wrap
         env:
-          NEW_MAC_PUBKEY: ${{ github.event.inputs.pubkey }}
-          SITE_DOMAIN: ${{ secrets.SITE_DOMAIN }}
-          MAC_LINK_TOKEN: ${{ secrets.MAC_LINK_TOKEN }}
+          NEW_MAC_PUBKEY: ${{ inputs.pubkey }}
           MAC_BACKUP_KEY: ${{ secrets.MAC_BACKUP_KEY }}
         run: python tools/mac_backup_rewrap.py
       - uses: actions/upload-artifact@v4
         with:
-          name: mac-backup
-          path: out/
+          name: mac-key
+          path: out/key.bin
           retention-days: 1
+          if-no-files-found: error
